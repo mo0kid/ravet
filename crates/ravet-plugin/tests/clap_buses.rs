@@ -159,3 +159,132 @@ fn auxiliary_buses_are_clap_audio_ports() {
     let stopped = started.stop_processing();
     instance.deactivate(stopped);
 }
+
+/// A stereo instrument with sixteen stereo output-only auxiliary buses:
+/// stem `n` (1..=16) carries `n`, the main output 0.5.
+#[derive(Default)]
+struct Stems {
+    config: Option<ProcessConfig>,
+}
+impl Processor<f32> for Stems {
+    fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+        self.config = Some(config);
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        if let Err(error) = self.config.unwrap().validate_block(block) {
+            block.clear_outputs();
+            return ProcessStatus::Fault(error);
+        }
+        for channel in 0..2 {
+            block.audio.output_mut(channel).unwrap().fill(0.5);
+        }
+        let auxiliary = block.auxiliary.as_deref_mut().unwrap();
+        for (index, bus) in auxiliary.iter_mut().enumerate() {
+            for channel in 0..2 {
+                bus.output_mut(channel).unwrap().fill(index as f32 + 1.0);
+            }
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {
+        self.config = None;
+    }
+}
+
+const STEM_NAMES: [&str; 16] = [
+    "Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6", "Out 7", "Out 8", "Out 9", "Out 10",
+    "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16",
+];
+const STEM_BUSES: [AuxiliaryBus<'static>; 16] = {
+    let mut buses = [AuxiliaryBus::output("", 2); 16];
+    let mut index = 0;
+    while index < 16 {
+        buses[index] = AuxiliaryBus::output(STEM_NAMES[index], 2);
+        index += 1;
+    }
+    buses
+};
+
+struct StemsPlugin;
+impl PluginExport for StemsPlugin {
+    type Processor = Stems;
+    const PRODUCT: Product<'static> = Product::new(
+        "Stems Test",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.stems-test",
+        Category::Instrument,
+        StateFormat {
+            tag: *b"RVTSTM01",
+            version: 1,
+        },
+    )
+    .with_auxiliary_buses(&STEM_BUSES);
+    fn create() -> Stems {
+        Stems::default()
+    }
+}
+
+#[test]
+fn sixteen_stereo_output_buses_are_clap_audio_ports() {
+    let entry =
+        PluginEntry::load_from_clack::<SinglePluginEntry<ClapPlugin<StemsPlugin>>>(c"stems.clap")
+            .unwrap();
+    let mut instance = ravet_clap_smoke::instance(&entry, c"org.ravet.stems-test").unwrap();
+    let handle = instance.plugin_handle();
+    let ports = handle.get_extension::<PluginAudioPorts>().unwrap();
+    assert_eq!(ports.count(&handle, true), 0);
+    let mut listed = Vec::new();
+    for index in 0..ports.count(&handle, false) {
+        let mut buffer = AudioPortInfoBuffer::new();
+        let port = ports.get(&handle, index, false, &mut buffer).unwrap();
+        listed.push((
+            port.id.get(),
+            String::from_utf8_lossy(port.name).into_owned(),
+            port.channel_count,
+            port.flags.contains(AudioPortFlags::IS_MAIN),
+        ));
+    }
+    let mut expected = vec![(0, "Output".to_owned(), 2, true)];
+    for (index, name) in STEM_NAMES.iter().enumerate() {
+        expected.push((index as u32 + 1, (*name).to_owned(), 2, false));
+    }
+    assert_eq!(listed, expected);
+
+    let stopped = instance
+        .activate(
+            |_, _| (),
+            PluginAudioConfiguration {
+                sample_rate: 48000.0,
+                min_frames_count: 1,
+                max_frames_count: BLOCK as u32,
+            },
+        )
+        .unwrap();
+    let mut started = stopped.start_processing().unwrap();
+    let mut storage = [[[f32::NAN; BLOCK]; 2]; 17];
+    let mut output_ports = AudioPorts::with_capacity(34, 17);
+    let mut outputs =
+        output_ports.with_output_buffers(storage.iter_mut().map(|port| AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(port.iter_mut().map(slice)),
+        }));
+    started
+        .process(
+            &InputAudioBuffers::empty(),
+            &mut outputs,
+            &InputEvents::empty(),
+            &mut OutputEvents::void(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(storage[0], [[0.5; BLOCK]; 2]);
+    for (index, port) in storage.iter().enumerate().skip(1) {
+        assert_eq!(*port, [[index as f32; BLOCK]; 2], "stem {index}");
+    }
+    let stopped = started.stop_processing();
+    instance.deactivate(stopped);
+}

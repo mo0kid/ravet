@@ -31,8 +31,8 @@ impl EditorTarget for ClapTarget<'_> {
     fn edit_queue(&self) -> &EditQueue {
         self.shared.edit_queue()
     }
-    fn editor_message(&self, data: &serde_json::Value) -> Option<serde_json::Value> {
-        self.shared.handle_editor_message(data)
+    fn editor_session(&self) -> Option<Box<dyn crate::EditorSession>> {
+        self.shared.editor_session()
     }
     fn queued(&self, _: &[Edit]) {
         ClapMain::request_flush(&self.host, self.params);

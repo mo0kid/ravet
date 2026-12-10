@@ -53,8 +53,13 @@ by the product's [auxiliary buses](plugin-export.md#auxiliary-buses-and-sidechai
 as `kAux` buses (inactive until the host activates them, one fixed arrangement
 each; `setBusArrangements` accepts a complete bus list or the main bus only,
 which leaves auxiliary buses at their arrangement; inactive or missing buses get
-silence or discarded scratch, prepared outside the audio thread). f32 only,
-1..65,536 frames and at most 1,024 combined parameter/note input records and
+silence or discarded scratch, prepared outside the audio thread). Sample
+size follows the product's [processing precision](plugin-export.md#processing-precision):
+`canProcessSampleSize` accepts `kSample64` only for `F64` and `Both` products
+whose table has `prepare_precision`/`process64`, and a 64-bit
+`setupProcessing` then routes main and auxiliary double buffers to
+`process64`. Blocks of the other sample size reject with silence. f32-only
+products and older tables keep `kSample32`. 1..65,536 frames and at most 1,024 combined parameter/note input records and
 1,024 output records are supported. Expanded note tuning counts toward capacity.
 Queues merge stably by sample offset, with parameters before notes at ties.
 Unknown parameter IDs are ignored after validating their points. Malformed or
@@ -97,6 +102,17 @@ tokens and reject calls after controller termination. macOS/Windows use the SDK
 main-loop timer; Linux uses the host's `IRunLoop` from the factory/context or
 view frame. Linux editor idling and latency notifications require that host
 interface. There is no worker-thread fallback.
+
+The controller's table instance mirrors parameter values for the host. So that
+product editors reach the processing instance, with its
+[instance state and editor sessions](plugin-export.md#instance-state-and-editor-sessions),
+the component registers its table instance in a per-process registry and
+announces it with a `RAVET.Instance` message carrying a process-unique token
+(the controller asks with `RAVET.Hello` when it connects later). A controller
+that receives its own process's token opens the editor on that instance and
+collects editor edits from both instances. Without a connection, or with the
+component in another process, the editor runs on the mirror
+([decision 0300](decisions/0300-plugin-instance-state.md)).
 
 Local macOS arm64 evidence: the C++ mock, real Delay and real Gain bundles each
 pass the SDK validator with **47 passed, 0 failed**. The mock focused CTest

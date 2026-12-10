@@ -573,15 +573,39 @@ fn product_validation_requires_a_bypass_parameter() {
             "{buses:?}"
         );
     }
-    let nine: Vec<_> = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    let names: Vec<String> = (0..17).map(|index| format!("Bus {index}")).collect();
+    let seventeen: Vec<_> = names
         .iter()
         .map(|name| AuxiliaryBus::sidechain(name, 1))
         .collect();
     assert_eq!(
-        product.with_auxiliary_buses(&nine).resolve().unwrap_err(),
+        product
+            .with_auxiliary_buses(&seventeen)
+            .resolve()
+            .unwrap_err(),
         ProductError::TooManyAuxiliaryBuses
     );
-    assert!(product.with_auxiliary_buses(&nine[..8]).resolve().is_ok());
+    assert!(
+        product
+            .with_auxiliary_buses(&seventeen[..16])
+            .resolve()
+            .is_ok()
+    );
+    // Sixteen stereo output-only buses, as a multi-output instrument declares.
+    let stems: Vec<_> = names[..16]
+        .iter()
+        .map(|name| AuxiliaryBus::output(name, 2))
+        .collect();
+    assert!(product.with_auxiliary_buses(&stems).resolve().is_ok());
+    // At most MAXIMUM_TOTAL_CHANNELS per direction, main bus included.
+    let wide: Vec<_> = names[..9]
+        .iter()
+        .map(|name| AuxiliaryBus::output(name, 64))
+        .collect();
+    assert_eq!(
+        product.with_auxiliary_buses(&wide).resolve().unwrap_err(),
+        ProductError::TooManyAuxiliaryBuses
+    );
     let latency = product
         .with_parameters(WITH)
         .with_bypass(BypassPolicy::Hard);
@@ -668,5 +692,95 @@ fn processing_allocates_nothing() {
             measured.count_total, 0,
             "{automation:?} {bypass:?} latency {latency}"
         );
+    }
+}
+
+/// Doubles its f64 input delayed by `LAG` samples and reports that latency.
+#[derive(Default)]
+struct Lagged64 {
+    history: [[f64; LAG]; 2],
+    position: usize,
+}
+impl Processor<f64> for Lagged64 {
+    fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f64>) -> ProcessStatus {
+        for frame in 0..block.audio.frames() {
+            for channel in 0..2 {
+                let input = block.audio.input(channel).unwrap()[frame];
+                let delayed = std::mem::replace(&mut self.history[channel][self.position], input);
+                block.audio.output_mut(channel).unwrap()[frame] = 2.0 * delayed;
+            }
+            self.position = (self.position + 1) % LAG;
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {
+        self.history = [[0.0; LAG]; 2];
+    }
+    fn deactivate(&mut self) {}
+    fn latency_samples(&self) -> u32 {
+        LAG as u32
+    }
+}
+
+fn run64<P: Processor<f64>>(
+    processor: &mut PolicyProcessor<P>,
+    input: &[f64],
+    events: &[Event],
+) -> [Vec<f64>; 2] {
+    let frames = input.len();
+    let mut output = [vec![9.0; frames], vec![9.0; frames]];
+    let inputs = [input, input];
+    let mut outputs = output.each_mut().map(|c| &mut c[..]);
+    let audio = AudioBuffer::separate(&inputs, &mut outputs, frames).unwrap();
+    let status = processor.process(&mut ProcessBlock::new(audio, events, Transport::default()));
+    assert_eq!(status, ProcessStatus::Continue);
+    output
+}
+
+#[test]
+fn policies_run_at_f64_with_latency_compensated_dry_signal() {
+    // Values one part in 1e12 apart are not representable in f32.
+    let fine = |n: usize| 1.0 + n as f64 * 1.0e-12;
+    let input: Vec<f64> = (1..=8).map(fine).collect();
+    for bypass in [
+        BypassPolicy::Hard,
+        BypassPolicy::Crossfade {
+            milliseconds: 0.125,
+        },
+        BypassPolicy::Frozen,
+    ] {
+        let mut processor = PolicyProcessor::with_policies(
+            Lagged64::default(),
+            AutomationPolicy::SampleAccurate,
+            bypass,
+            Some(BYPASS),
+        );
+        Processor::<f64>::prepare(
+            &mut processor,
+            ProcessConfig::new(RATE, 64, 64, AudioLayout::STEREO).unwrap(),
+        )
+        .unwrap();
+        let output = run64(&mut processor, &input, &[]);
+        assert_eq!(
+            output[0][3..],
+            [
+                2.0 * fine(1),
+                2.0 * fine(2),
+                2.0 * fine(3),
+                2.0 * fine(4),
+                2.0 * fine(5)
+            ]
+        );
+        // Bypassed from the start of the next block; the crossfade (one
+        // sample at 8 kHz) completes on its first frame. The dry signal is
+        // delayed by the latency, in f64.
+        let input: Vec<f64> = (9..=16).map(fine).collect();
+        let output = run64(&mut processor, &input, &[value(0, BYPASS, 1.0)]);
+        let dry: Vec<f64> = (6..=13).map(fine).collect();
+        assert_eq!(output[0], dry, "{bypass:?}");
+        assert_eq!(output[1], dry, "{bypass:?}");
     }
 }

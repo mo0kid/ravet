@@ -11,8 +11,9 @@ track which capabilities are ready to use. Public Rust APIs remain provisional.
 |---|---|
 | [Live documentation site](documentation-site.md) | Searchable portal, automatic rebuilding and integrated API reference |
 | [0.0.1 source preview](releases/0.0.1.md) | Release scope, licensing and publication limits |
-| [0.1.0 release plan](releases/0.1.0.md) | Criteria for the next release; not yet released |
-| [0.1.0 draft release notes](releases/0.1.0-notes.md) | Highlights, limits and upgrade steps; not released |
+| [0.1.0 release plan](releases/0.1.0.md) | Release criteria and evidence; released 5 November 2026 |
+| [0.1.0 release notes](releases/0.1.0-notes.md) | Highlights, limits and upgrade steps |
+| [0.2.0 release plan](releases/0.2.0.md) | Proposed criteria: MPE/MIDI 2.0, configurable precision, standalone runner; ARA deferred to 0.3.0 |
 | [Changelog](../CHANGELOG.md) | User-facing changes since 0.0.1 |
 | [Support matrix](support-matrix.md) | Dated named-host evidence, validators and provisional platforms |
 | [Build and bundle plug-ins](bundle-plugin.md) | One product build, selected format bundles, SDK settings, signing hooks and validation |

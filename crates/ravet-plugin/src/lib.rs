@@ -59,7 +59,21 @@ pub mod product;
 pub mod state;
 pub mod text;
 
-pub use export::{Edit, EditQueue, FnHooks, ParameterCache, PluginExport};
+pub use export::{
+    Edit, EditQueue, EditorSession, FnHooks, Instance, InstanceState, ParameterCache, PluginExport,
+};
+
+/// The processing precision an export runs, selected at compile time from the
+/// product's declared [`Precision`] (`0` f32, `1` f64, `2` both). Used by
+/// [`export_plugin!`]; not intended for direct use.
+#[doc(hidden)]
+pub struct Kernel<const PRECISION: u8>;
+
+/// The kernel code of a product description, for [`export_plugin!`].
+#[doc(hidden)]
+pub const fn precision_code(product: &Product<'_>) -> u8 {
+    product.precision() as u8
+}
 pub use identity::{Identities, IdentityOverrides};
 pub use policy::{AutomationPolicy, BypassPolicy, PolicyProcessor};
 pub use product::{
@@ -89,6 +103,11 @@ pub mod __private {
 /// adapters load. The calling crate must not `forbid(unsafe_code)`: the entry
 /// points are foreign functions. `deny` is fine.
 ///
+/// The product's declared [`Precision`] selects the processing path at compile
+/// time: the processor must implement `Processor<f32>` for [`Precision::F32`],
+/// `Processor<f64>` for [`Precision::F64`], and both for [`Precision::Both`],
+/// or the export does not compile.
+///
 /// ```ignore
 /// ravet_plugin::export_plugin!(MyPlugin);
 /// ```
@@ -113,7 +132,12 @@ macro_rules! __export_clap {
     ($plugin:ty) => {
         $crate::__private::clack_plugin::clack_export_entry!(
             $crate::__private::clack_plugin::entry::SinglePluginEntry<
-                $crate::clap::ClapPlugin<$plugin>,
+                $crate::clap::ClapPlugin<
+                    $plugin,
+                    $crate::Kernel<
+                        { $crate::precision_code(&<$plugin as $crate::PluginExport>::PRODUCT) },
+                    >,
+                >,
             >
         );
     };
@@ -134,6 +158,9 @@ macro_rules! __export_native {
         pub struct NativeExport;
         impl $crate::native::NativeExport for NativeExport {
             type Plugin = $plugin;
+            type Kernel = $crate::Kernel<
+                { $crate::precision_code(&<$plugin as $crate::PluginExport>::PRODUCT) },
+            >;
             fn statics() -> ::core::option::Option<&'static $crate::native::NativeStatics> {
                 static STATICS: ::std::sync::OnceLock<
                     ::core::option::Option<$crate::native::NativeStatics>,

@@ -23,7 +23,8 @@
 use crate::ResolvedProduct;
 use ravet_foundation::{
     AudioBuffer, Event, EventData, MAXIMUM_AUXILIARY_BUSES, OutputEvents, ParameterId,
-    PrepareError, ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Tail,
+    PrepareError, ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Sample,
+    Tail,
 };
 
 /// Longest accepted [`BypassPolicy::Crossfade`] time in milliseconds.
@@ -105,10 +106,11 @@ pub struct PolicyProcessor<P> {
     /// Generated events of the inner block, copied to the caller's output.
     generated: Vec<Event>,
     /// Dry input copy per output channel (Hard and Crossfade; Frozen with a
-    /// delay line).
-    dry: Vec<Vec<f32>>,
-    /// Latency-compensating history of the dry input per output channel.
-    delay: DryDelay,
+    /// delay line), in the prepared precision.
+    dry: DryStorage,
+    /// Latency-compensating history of the dry input per output channel, in
+    /// the prepared precision.
+    delay: DelayStorage,
     /// Wet gain per frame of the current block (Hard and Crossfade only).
     gains: Vec<f32>,
     /// The bypass state requested by the latest bypass event.
@@ -155,8 +157,8 @@ impl<P> PolicyProcessor<P> {
             events: Vec::new(),
             switches: Vec::new(),
             generated: Vec::new(),
-            dry: Vec::new(),
-            delay: DryDelay::default(),
+            dry: DryStorage::default(),
+            delay: DelayStorage::default(),
             gains: Vec::new(),
             bypassed: false,
             wet: 1.0,
@@ -251,9 +253,9 @@ fn is_parameter(data: &EventData) -> bool {
 
 /// Run `processor` on the caller's audio with `events`, collecting generated
 /// events in `generated` and copying them to the caller's output.
-fn run_inner<P: Processor<f32>>(
+fn run_inner<S: Sample, P: Processor<S>>(
     processor: &mut P,
-    block: &mut ProcessBlock<'_, '_, '_, f32>,
+    block: &mut ProcessBlock<'_, '_, '_, S>,
     events: &[Event],
     generated: &mut [Event],
 ) -> ProcessStatus {
@@ -282,7 +284,10 @@ fn run_inner<P: Processor<f32>>(
     status
 }
 
-fn copy_generated(block: &mut ProcessBlock<'_, '_, '_, f32>, generated: Option<&OutputEvents>) {
+fn copy_generated<S: Sample>(
+    block: &mut ProcessBlock<'_, '_, '_, S>,
+    generated: Option<&OutputEvents>,
+) {
     if let (Some(output), Some(generated)) = (block.output_events.as_mut(), generated) {
         for event in generated.as_slice() {
             // Same capacity and frames; zero-frame events sit at offset 0.
@@ -291,7 +296,7 @@ fn copy_generated(block: &mut ProcessBlock<'_, '_, '_, f32>, generated: Option<&
     }
 }
 
-impl<P: Processor<f32>> Processor<f32> for PolicyProcessor<P> {
+impl<S: PolicySample, P: Processor<S>> Processor<S> for PolicyProcessor<P> {
     fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
         self.config = None;
         let layout = config.layout();
@@ -320,15 +325,18 @@ impl<P: Processor<f32>> Processor<f32> for PolicyProcessor<P> {
                 .max(self.maximum_latency)
                 .min(MAXIMUM_BYPASS_LATENCY) as usize,
         };
-        self.delay = DryDelay::new(layout.output_channels(), capacity);
+        // Storage of the other precision is released; only one is prepared.
+        self.delay = DelayStorage::default();
+        self.dry = DryStorage::default();
+        *S::delay(&mut self.delay) = DryDelay::new(layout.output_channels(), capacity);
         let mixes = match self.bypass {
             BypassPolicy::Hard | BypassPolicy::Crossfade { .. } => true,
             BypassPolicy::Frozen => capacity > 0,
             BypassPolicy::Processor => false,
         };
-        self.dry = if mixes {
+        *S::dry(&mut self.dry) = if mixes {
             (0..layout.output_channels())
-                .map(|_| vec![0.0; config.maximum_frames()])
+                .map(|_| vec![S::default(); config.maximum_frames()])
                 .collect()
         } else {
             Vec::new()
@@ -356,7 +364,7 @@ impl<P: Processor<f32>> Processor<f32> for PolicyProcessor<P> {
     fn stop_audio(&mut self) {
         self.processor.stop_audio();
     }
-    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, S>) -> ProcessStatus {
         let Some(config) = self.config else {
             block.clear_outputs();
             return ProcessStatus::Fault(ProcessError::NotPrepared);
@@ -389,7 +397,7 @@ impl<P: Processor<f32>> Processor<f32> for PolicyProcessor<P> {
     }
     fn try_reset(&mut self) -> Result<(), ProcessError> {
         self.wet = if self.bypassed { 0.0 } else { 1.0 };
-        self.delay.clear();
+        S::delay(&mut self.delay).clear();
         self.processor.try_reset()
     }
     fn deactivate(&mut self) {
@@ -404,21 +412,24 @@ impl<P: Processor<f32>> Processor<f32> for PolicyProcessor<P> {
     }
 }
 
-impl<P: Processor<f32>> PolicyProcessor<P> {
-    fn process_frozen(
+impl<P> PolicyProcessor<P> {
+    fn process_frozen<S: PolicySample>(
         &mut self,
         config: ProcessConfig,
-        block: &mut ProcessBlock<'_, '_, '_, f32>,
+        block: &mut ProcessBlock<'_, '_, '_, S>,
         count: usize,
         switches: usize,
-    ) -> ProcessStatus {
+    ) -> ProcessStatus
+    where
+        P: Processor<S>,
+    {
         if let Some(&(_, bypassed)) = self.switches[..switches].last() {
             self.bypassed = bypassed;
         }
         let frames = block.audio.frames();
         if !self.bypassed {
             // Keep the delayed history current so that bypass continues it.
-            self.delay.write(&block.audio);
+            S::delay(&mut self.delay).write(&block.audio);
             return run_inner(
                 &mut self.processor,
                 block,
@@ -431,12 +442,14 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
                 bus.clear_outputs();
             }
         }
-        if self.delay.is_empty() {
+        let delay = S::delay(&mut self.delay);
+        if delay.is_empty() {
             block.audio.pass_through();
         } else {
             let latency = self.processor.latency_samples();
-            self.delay.read(&block.audio, latency, &mut self.dry);
-            for (channel, dry) in self.dry.iter().enumerate() {
+            let dry = S::dry(&mut self.dry);
+            delay.read(&block.audio, latency, dry);
+            for (channel, dry) in dry.iter().enumerate() {
                 // One dry buffer per validated output channel, so this never skips.
                 if let Some(output) = block.audio.output_mut(channel) {
                     output.copy_from_slice(&dry[..frames]);
@@ -459,8 +472,8 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
             return ProcessStatus::Continue;
         }
         let layout = config.layout();
-        let inputs: [&[f32]; MAXIMUM_CHANNELS] = [&[]; MAXIMUM_CHANNELS];
-        let mut outputs: [&mut [f32]; MAXIMUM_CHANNELS] = std::array::from_fn(|_| &mut [][..]);
+        let inputs: [&[S]; MAXIMUM_CHANNELS] = [&[]; MAXIMUM_CHANNELS];
+        let mut outputs: [&mut [S]; MAXIMUM_CHANNELS] = std::array::from_fn(|_| &mut [][..]);
         // `prepare` rejects Frozen layouts over MAXIMUM_CHANNELS, and zero-frame
         // channels always validate; matching keeps the audio path free of panics.
         let (Some(inputs), Some(outputs)) = (
@@ -475,20 +488,22 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
             return ProcessStatus::Fault(ProcessError::LayoutMismatch);
         };
         // Zero-frame auxiliary buses with the prepared layouts.
-        const AUXILIARY_CHANNELS: usize = MAXIMUM_AUXILIARY_BUSES * MAXIMUM_CHANNELS;
+        // Bounded by the total over all buses (not buses × 64), so more buses
+        // do not grow this audio-thread stack use.
+        const AUXILIARY_CHANNELS: usize = ravet_foundation::MAXIMUM_TOTAL_CHANNELS;
         let auxiliary_layouts = config.auxiliary_buses();
-        let auxiliary_inputs: [&[f32]; AUXILIARY_CHANNELS] = [&[]; AUXILIARY_CHANNELS];
-        let mut auxiliary_outputs: [&mut [f32]; AUXILIARY_CHANNELS] =
+        let auxiliary_inputs: [&[S]; AUXILIARY_CHANNELS] = [&[]; AUXILIARY_CHANNELS];
+        let mut auxiliary_outputs: [&mut [S]; AUXILIARY_CHANNELS] =
             std::array::from_fn(|_| &mut [][..]);
         let mut remaining_inputs = &auxiliary_inputs[..];
         let mut remaining_outputs = &mut auxiliary_outputs[..];
-        let mut auxiliary: [AudioBuffer<'_, '_, f32>; MAXIMUM_AUXILIARY_BUSES] =
+        let mut auxiliary: [AudioBuffer<'_, '_, S>; MAXIMUM_AUXILIARY_BUSES] =
             std::array::from_fn(|index| {
                 let (ins, outs) = auxiliary_layouts
                     .get(index)
                     .map_or((0, 0), |b| (b.input_channels(), b.output_channels()));
-                // Each layout has at most MAXIMUM_CHANNELS per direction, so the
-                // arrays always hold every prepared bus.
+                // The prepared buses carry at most MAXIMUM_TOTAL_CHANNELS per
+                // direction, so the arrays always hold every prepared bus.
                 let (input, rest) = remaining_inputs.split_at(ins.min(remaining_inputs.len()));
                 remaining_inputs = rest;
                 let outs = outs.min(remaining_outputs.len());
@@ -519,21 +534,24 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
         }
     }
 
-    fn process_mixed(
+    fn process_mixed<S: PolicySample>(
         &mut self,
-        block: &mut ProcessBlock<'_, '_, '_, f32>,
+        block: &mut ProcessBlock<'_, '_, '_, S>,
         count: usize,
         switches: usize,
-    ) -> ProcessStatus {
+    ) -> ProcessStatus
+    where
+        P: Processor<S>,
+    {
         let frames = block.audio.frames();
         let mix = self.bypassed || self.wet != 1.0 || switches > 0;
         if mix && frames > 0 {
             // `validate_block` matched the channels to the prepared layout and
             // bounded `frames` by the prepared length of each `dry` buffer.
             let latency = self.processor.latency_samples();
-            self.delay.read(&block.audio, latency, &mut self.dry);
+            S::delay(&mut self.delay).read(&block.audio, latency, S::dry(&mut self.dry));
         } else {
-            self.delay.write(&block.audio);
+            S::delay(&mut self.delay).write(&block.audio);
         }
         let status = run_inner(
             &mut self.processor,
@@ -566,13 +584,13 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
         for &(_, bypassed) in &self.switches[next..switches] {
             self.bypassed = bypassed;
         }
-        for (channel, dry) in self.dry.iter().enumerate() {
+        for (channel, dry) in S::dry(&mut self.dry).iter().enumerate() {
             // One dry buffer per validated output channel, so this never skips.
             let Some(output) = block.audio.output_mut(channel) else {
                 continue;
             };
             for ((sample, dry), gain) in output.iter_mut().zip(&dry[..frames]).zip(&self.gains) {
-                *sample = *sample * gain + dry * (1.0 - gain);
+                *sample = S::mix(*sample, *dry, *gain);
             }
         }
         // Auxiliary outputs have no dry signal: they fade to silence.
@@ -581,7 +599,7 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
                 for channel in 0..bus.output_channels() {
                     if let Some(output) = bus.output_mut(channel) {
                         for (sample, gain) in output.iter_mut().zip(&self.gains) {
-                            *sample *= gain;
+                            *sample = S::scale(*sample, *gain);
                         }
                     }
                 }
@@ -591,8 +609,60 @@ impl<P: Processor<f32>> PolicyProcessor<P> {
     }
 }
 
+/// Storage kept for one of the two processing precisions; only the prepared
+/// precision's storage is allocated.
+#[derive(Default)]
+pub(crate) struct PerPrecision<A, B> {
+    f32: A,
+    f64: B,
+}
+
+/// Sample arithmetic for the bypass policies, in the block's own precision.
+/// Gains stay `f32`; f32 blocks compute exactly as before f64 support.
+pub(crate) trait PolicySample: Sample {
+    fn dry(storage: &mut DryStorage) -> &mut Vec<Vec<Self>>;
+    fn delay(storage: &mut DelayStorage) -> &mut DryDelay<Self>;
+    /// `wet * gain + dry * (1 - gain)`.
+    fn mix(wet: Self, dry: Self, gain: f32) -> Self;
+    fn scale(self, gain: f32) -> Self;
+}
+
+type DryStorage = PerPrecision<Vec<Vec<f32>>, Vec<Vec<f64>>>;
+type DelayStorage = PerPrecision<DryDelay<f32>, DryDelay<f64>>;
+
+impl PolicySample for f32 {
+    fn dry(storage: &mut DryStorage) -> &mut Vec<Vec<f32>> {
+        &mut storage.f32
+    }
+    fn delay(storage: &mut DelayStorage) -> &mut DryDelay<f32> {
+        &mut storage.f32
+    }
+    fn mix(wet: f32, dry: f32, gain: f32) -> f32 {
+        wet * gain + dry * (1.0 - gain)
+    }
+    fn scale(self, gain: f32) -> f32 {
+        self * gain
+    }
+}
+
+impl PolicySample for f64 {
+    fn dry(storage: &mut DryStorage) -> &mut Vec<Vec<f64>> {
+        &mut storage.f64
+    }
+    fn delay(storage: &mut DelayStorage) -> &mut DryDelay<f64> {
+        &mut storage.f64
+    }
+    fn mix(wet: f64, dry: f64, gain: f32) -> f64 {
+        let gain = f64::from(gain);
+        wet * gain + dry * (1.0 - gain)
+    }
+    fn scale(self, gain: f32) -> f64 {
+        self * f64::from(gain)
+    }
+}
+
 /// A buffer without channels or frames.
-fn empty_buffer<'c, 's>() -> AudioBuffer<'c, 's, f32> {
+fn empty_buffer<'c, 's, S: Sample>() -> AudioBuffer<'c, 's, S> {
     match AudioBuffer::separate(&[], &mut [], 0) {
         Ok(buffer) => buffer,
         // A buffer without channels or frames always validates.
@@ -602,7 +672,7 @@ fn empty_buffer<'c, 's>() -> AudioBuffer<'c, 's, f32> {
 
 /// Input channel feeding dry output `channel`: the same input, the last input
 /// when there are fewer inputs, or `None` (silence) without inputs.
-fn dry_input<'b>(audio: &'b AudioBuffer<'_, '_, f32>, channel: usize) -> Option<&'b [f32]> {
+fn dry_input<'b, S: Sample>(audio: &'b AudioBuffer<'_, '_, S>, channel: usize) -> Option<&'b [S]> {
     audio
         .input_channels()
         .checked_sub(1)
@@ -611,20 +681,30 @@ fn dry_input<'b>(audio: &'b AudioBuffer<'_, '_, f32>, channel: usize) -> Option<
 
 /// One ring of past dry input per output channel, all sharing a write
 /// position. Prepared with a fixed capacity; never allocates afterwards.
-#[derive(Default)]
-struct DryDelay {
-    lines: Vec<Vec<f32>>,
+pub(crate) struct DryDelay<S> {
+    lines: Vec<Vec<S>>,
     /// Next write index into every line.
     position: usize,
 }
 
-impl DryDelay {
+impl<S> Default for DryDelay<S> {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            position: 0,
+        }
+    }
+}
+
+impl<S: Sample> DryDelay<S> {
     fn new(channels: usize, capacity: usize) -> Self {
         Self {
             lines: if capacity == 0 {
                 Vec::new()
             } else {
-                (0..channels).map(|_| vec![0.0; capacity]).collect()
+                (0..channels)
+                    .map(|_| vec![S::default(); capacity])
+                    .collect()
             },
             position: 0,
         }
@@ -637,12 +717,12 @@ impl DryDelay {
     }
     fn clear(&mut self) {
         for line in &mut self.lines {
-            line.fill(0.0);
+            line.fill(S::default());
         }
         self.position = 0;
     }
     /// Record the block's dry input without producing output.
-    fn write(&mut self, audio: &AudioBuffer<'_, '_, f32>) {
+    fn write(&mut self, audio: &AudioBuffer<'_, '_, S>) {
         let capacity = self.capacity();
         let frames = audio.frames();
         if capacity == 0 || frames == 0 {
@@ -661,8 +741,8 @@ impl DryDelay {
                     line[..kept - first].copy_from_slice(&input[first..]);
                 }
                 None => {
-                    line[start..start + first].fill(0.0);
-                    line[..kept - first].fill(0.0);
+                    line[start..start + first].fill(S::default());
+                    line[..kept - first].fill(S::default());
                 }
             }
         }
@@ -670,7 +750,7 @@ impl DryDelay {
     }
     /// Fill `dry[channel][..frames]` with the block's dry input delayed by
     /// `latency` samples (at most the capacity), recording the input.
-    fn read(&mut self, audio: &AudioBuffer<'_, '_, f32>, latency: u32, dry: &mut [Vec<f32>]) {
+    fn read(&mut self, audio: &AudioBuffer<'_, '_, S>, latency: u32, dry: &mut [Vec<S>]) {
         let frames = audio.frames();
         let capacity = self.capacity();
         let delay = (latency as usize).min(capacity);
@@ -680,7 +760,7 @@ impl DryDelay {
             let Some(line) = self.lines.get_mut(channel).filter(|_| delay > 0) else {
                 match input {
                     Some(input) => dry.copy_from_slice(input),
-                    None => dry.fill(0.0),
+                    None => dry.fill(S::default()),
                 }
                 continue;
             };
@@ -690,7 +770,7 @@ impl DryDelay {
             let mut read = (write + capacity - delay) % capacity;
             for (frame, out) in dry.iter_mut().enumerate() {
                 *out = line[read];
-                line[write] = input.map_or(0.0, |input| input[frame]);
+                line[write] = input.map_or(S::default(), |input| input[frame]);
                 write = if write + 1 == capacity { 0 } else { write + 1 };
                 read = if read + 1 == capacity { 0 } else { read + 1 };
             }
@@ -716,10 +796,7 @@ pub(crate) type Wrapped<P> = ravet_native_dsp::DenormalProcessor<PolicyProcessor
 /// Wrap a product processor for export; `None` when the platform cannot
 /// control denormal handling.
 #[cfg(any(feature = "clap", feature = "native"))]
-pub(crate) fn wrap<P: Processor<f32>>(
-    processor: P,
-    product: &ResolvedProduct<'_>,
-) -> Option<Wrapped<P>> {
+pub(crate) fn wrap<P>(processor: P, product: &ResolvedProduct<'_>) -> Option<Wrapped<P>> {
     ravet_native_dsp::DenormalProcessor::new(
         PolicyProcessor::new(processor, product),
         ravet_native_dsp::DenormalMode::FlushBoth,

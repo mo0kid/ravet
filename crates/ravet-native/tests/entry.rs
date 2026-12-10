@@ -119,7 +119,7 @@ fixture!(f32);
 fixture!(f64);
 export_native_processor_v1!(ravet_test_native_processor_v1, Fixture, Fixture);
 fn config() -> NativeProcessorConfigV1 {
-    let mut buses = [NativeBusLayoutV1::default(); 9];
+    let mut buses = [NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES];
     buses[..3].copy_from_slice(&[
         NativeBusLayoutV1 {
             inputs: 1,
@@ -585,6 +585,15 @@ fn configuration_limits_and_control_panics_are_contained_and_sticky() {
             ..config
         },
         NativeProcessorConfigV1 {
+            version: 3,
+            ..config
+        },
+        NativeProcessorConfigV1 {
+            version: 2,
+            bus_count: 18,
+            ..config
+        },
+        NativeProcessorConfigV1 {
             maximum_frames: 0,
             ..config
         },
@@ -613,6 +622,12 @@ fn configuration_limits_and_control_panics_are_contained_and_sticky() {
     bad.buses[3].inputs = 1;
     assert!(bad.to_configuration().is_none());
     assert_eq!(unsafe { (entry.prepare)(handle, &bad) }, 1);
+    // Version 1 holds nine entries: later ones are ignored, version 2 checks them.
+    let mut beyond = config;
+    beyond.buses[9].inputs = 1;
+    assert!(beyond.to_configuration().is_some());
+    beyond.version = 2;
+    assert!(beyond.to_configuration().is_none());
     let mut bad = config;
     bad.buses[0].inputs = 65;
     assert!(bad.to_configuration().is_none());
@@ -663,7 +678,16 @@ fn configuration_limits_and_control_panics_are_contained_and_sticky() {
 #[test]
 fn native_entry_record_offsets_and_sizes_match_c_contract() {
     use std::mem::{offset_of, size_of};
-    assert_eq!(size_of::<NativeProcessorConfigV1>(), 104);
+    assert_eq!(size_of::<NativeProcessorConfigV1>(), 168);
+    assert_eq!(
+        offset_of!(NativeProcessorConfigV1, buses)
+            + NATIVE_PROCESSOR_CONFIG_V1_BUSES * size_of::<NativeBusLayoutV1>(),
+        104,
+        "a version-1 record is the original 104-byte prefix"
+    );
+    assert_eq!(NATIVE_PROCESSOR_MAXIMUM_BUSES, 17);
+    assert_eq!(native_processor_config_version(9), 1);
+    assert_eq!(native_processor_config_version(10), 2);
     assert_eq!(offset_of!(NativeProcessorConfigV1, sample_rate), 24);
     assert_eq!(offset_of!(NativeProcessorConfigV1, buses), 32);
     assert_eq!(
@@ -981,4 +1005,177 @@ impl Processor<f32> for FactoryPanic {
 #[test]
 fn factory_panics_return_null_without_crossing_c_boundary() {
     assert!((NativeProcessor::<FactoryPanic, f32>::entry().create)().is_null());
+}
+
+/// A stereo instrument writing `bus + 1` to every channel of each output-only
+/// stereo auxiliary bus and `0.5` to the main bus.
+#[derive(Default)]
+struct Stems {
+    config: Option<ProcessConfig>,
+}
+impl Processor<f32> for Stems {
+    fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+        if config.layout() != AudioLayout::STEREO_INSTRUMENT
+            || config
+                .auxiliary_buses()
+                .iter()
+                .any(|bus| *bus != AudioLayout::new(0, 2).unwrap())
+        {
+            return Err(PrepareError::UnsupportedLayout);
+        }
+        self.config = Some(config);
+        Ok(())
+    }
+    fn deactivate(&mut self) {
+        self.config = None;
+    }
+    fn reset(&mut self) {}
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        self.config.unwrap().validate_block(block).unwrap();
+        for channel in 0..2 {
+            block.audio.output_mut(channel).unwrap().fill(0.5);
+        }
+        for (index, bus) in block.auxiliary.as_mut().unwrap().iter_mut().enumerate() {
+            for channel in 0..2 {
+                bus.output_mut(channel).unwrap().fill(index as f32 + 1.);
+            }
+        }
+        ProcessStatus::Continue
+    }
+}
+
+fn stems_config(auxiliaries: usize) -> NativeProcessorConfigV1 {
+    let mut config = NativeProcessorConfigV1 {
+        version: native_processor_config_version(1 + auxiliaries as u32),
+        maximum_frames: 8,
+        bus_count: 1 + auxiliaries as u32,
+        sample_rate: 48000.,
+        ..Default::default()
+    };
+    for bus in &mut config.buses[..=auxiliaries] {
+        *bus = NativeBusLayoutV1 {
+            inputs: 0,
+            outputs: 2,
+        };
+    }
+    config
+}
+
+#[test]
+fn sixteen_stereo_output_only_auxiliary_buses_process_through_the_entry() {
+    let entry = NativeProcessor::<Stems, f32>::entry();
+    let handle = (entry.create)();
+    let config = stems_config(16);
+    assert_eq!(config.version, 2);
+    assert_eq!(
+        config.to_configuration().unwrap().auxiliary_buses().len(),
+        16
+    );
+    // Version 1 cannot describe seventeen buses.
+    assert_eq!(
+        unsafe {
+            (entry.prepare)(
+                handle,
+                &NativeProcessorConfigV1 {
+                    version: 1,
+                    ..config
+                },
+            )
+        },
+        1
+    );
+    assert_eq!(unsafe { (entry.prepare)(handle, &config) }, 0);
+    let mut storage = [[0f32; 4]; 34];
+    let mut pointers: Vec<*mut f32> = storage.iter_mut().map(|c| c.as_mut_ptr()).collect();
+    let buses: Vec<NativeProcessorBusV1> = pointers
+        .chunks_mut(2)
+        .map(|pair| NativeProcessorBusV1 {
+            input_channels: 0,
+            output_channels: 2,
+            inputs: ptr::null(),
+            outputs: pair.as_mut_ptr().cast_const().cast(),
+        })
+        .collect();
+    assert_eq!(buses.len(), 17);
+    let mut result = NativeProcessorResultV1 {
+        status: 9,
+        event_count: 9,
+    };
+    let code = unsafe {
+        (entry.process)(
+            handle,
+            buses.as_ptr(),
+            17,
+            4,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+            &mut result,
+        )
+    };
+    assert_eq!((code, result.status), (0, 0));
+    assert_eq!(storage[0], [0.5; 4]);
+    assert_eq!(storage[1], [0.5; 4]);
+    for bus in 1..17 {
+        assert_eq!(storage[2 * bus], [bus as f32; 4], "auxiliary {bus} left");
+        assert_eq!(
+            storage[2 * bus + 1],
+            [bus as f32; 4],
+            "auxiliary {bus} right"
+        );
+    }
+    // Eighteen buses never reach the processor.
+    assert_eq!(
+        unsafe {
+            (entry.process)(
+                handle,
+                buses.as_ptr(),
+                18,
+                4,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                &mut result,
+            )
+        },
+        1
+    );
+    // Eight auxiliaries still use a version-1 record built against the
+    // original nine-entry header: the bytes after it are never read.
+    #[repr(C)]
+    struct Legacy {
+        version: u32,
+        maximum_frames: u32,
+        maximum_events: u32,
+        maximum_output_events: u32,
+        bus_count: u32,
+        reserved: u32,
+        sample_rate: f64,
+        buses: [NativeBusLayoutV1; 9],
+        after: [u32; 16],
+    }
+    let nine = stems_config(8);
+    assert_eq!(nine.version, 1);
+    let mut legacy = Legacy {
+        version: 1,
+        maximum_frames: nine.maximum_frames,
+        maximum_events: 0,
+        maximum_output_events: 0,
+        bus_count: 9,
+        reserved: 0,
+        sample_rate: nine.sample_rate,
+        buses: nine.buses[..9].try_into().unwrap(),
+        after: [u32::MAX; 16],
+    };
+    let record = ptr::from_ref(&legacy).cast::<NativeProcessorConfigV1>();
+    assert_eq!(unsafe { (entry.prepare)(handle, record) }, 0);
+    // The same bytes read as version 2 expose the nonzero tail and reject.
+    legacy.version = 2;
+    let record = ptr::from_ref(&legacy).cast::<NativeProcessorConfigV1>();
+    assert_eq!(unsafe { (entry.prepare)(handle, record) }, 1);
+    unsafe { (entry.destroy)(handle) };
 }

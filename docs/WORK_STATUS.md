@@ -6,6 +6,86 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="instance-state"></a>
+
+## Per-instance product state and editor sessions — 9 November 2026
+
+Products can keep state beside their parameters in an instance object, and the
+generic exports save it as the envelope's extra data
+([decision 0300](decisions/0300-plugin-instance-state.md),
+[plug-in export](plugin-export.md#instance-state-and-editor-sessions)). Offline
+evidence, macOS arm64 only:
+
+- **Rust:** `cargo test -p ravet-plugin --features native,clap,editor` passed
+  (43 unit tests, all integration tests). New tests:
+  - Native table, with a product whose processors count blocks into their
+    instance:
+    - extra state round-trips with the parameters, and the restored processor
+      shares the restored instance;
+    - a copy returns the bytes its size query encoded although the instance
+      changed in between, and a too-small buffer keeps them;
+    - rejected extra state applies nothing, and state without extra data
+      keeps the instance;
+    - a processor recreated after a fault keeps its instance;
+    - editor sessions: replies, updates, parameter precedence and a new
+      session on `ready`.
+  - An in-process CLAP host: processors from two activations belong to one
+    instance, extra state saves and loads, and a rejection is an error that
+    leaves the instance unchanged.
+- **VST3:** with Steinberg's VST 3 SDK 3.8.1, the mock contracts passed. They
+  now check that a connected controller opens the editor on the component's
+  table instance and that an unconnected one uses its own.
+- `cargo clippy -p ravet-plugin --features native,clap,editor --all-targets`
+  and `cargo check --workspace --all-targets` passed with no warnings.
+
+No host has saved or reloaded product extra state yet. AUv2, AAX and LV2 pass
+the envelope through unchanged and were not rebuilt for this change.
+
+<a id="export-precision"></a>
+
+## Configurable export processing precision — 9 November 2026
+
+Products choose `Precision::F32` (default), `F64` or `Both`, and the generic
+exports now honour it ([decision 0299](decisions/0299-configurable-export-precision.md),
+[0.2.0 plan](releases/0.2.0.md#2-configurable-processing-precision)). Offline
+evidence, macOS arm64 only:
+
+- **Rust:** `cargo test -p ravet-plugin --features clap,native,editor` passed,
+  and `cargo test` passed for `ravet-native`, `ravet-clap`, `ravet-native-dsp`
+  and the Gain, Delay and Synth plug-in examples. New tests:
+  - Native table:
+    - f64 behind f32 buffers, checking exact widening and nearest narrowing;
+    - f64 buffers taken directly, keeping precision beyond f32;
+    - `Both` following the prepared host precision across re-preparation;
+    - f32 products rejecting 64-bit preparation;
+    - the precision record.
+  - The policies at f64, with latency-compensated dry signals for `Hard`,
+    `Crossfade` and `Frozen`.
+  - `ravet-native` conversion in both directions, in place.
+  - An in-process CLAP host: an f64 product flags 64-bit ports, processes f64
+    buffers directly and converts f32 buffers.
+- **C header:** the Rust/C layout test covers the new `precision` field and
+  the appended `prepare_precision`/`process64`.
+- **VST3:** with Steinberg's VST 3 SDK 3.8.1 build 84, the mock contracts
+  passed. They now cover:
+  - 64-bit setup and processing, including auxiliary buses;
+  - rejection of the other sample size;
+  - an older-size table staying f32-only.
+
+  The SDK validator passed 47/0 on a mock built with the new
+  `RAVET_VST3_MOCK_F64` option; its "Double Precision (64 bit)" suite ran. On
+  the f32 mock that suite reports "64bit Audio Processing not supported" and
+  the run still passes 47/0.
+- **Other adapters:** after relaxing table-size checks to
+  `RAVET_PLUGIN_ENTRY_V1_BASE_SIZE`:
+  - LV2 CTest passed 3/3 with Homebrew LV2.
+  - The AUv2 metadata tool and mock library built.
+  - The plug-in metadata tool built.
+  - The AAX adapter was not rebuilt: no Avid AAX SDK on this machine.
+
+No DAW has run f64 processing through the generic exports. Windows and Linux
+builds were not run for this change.
+
 <a id="plugin-auxiliary-buses"></a>
 
 ## Plug-in auxiliary buses and sidechains — 6 November 2026
@@ -61,6 +141,24 @@ macOS arm64 only:
 
 No host or DAW routing, no Windows or Linux adapter builds, and no real product
 with auxiliary buses in the native formats.
+
+**Sixteen auxiliary buses (10 December 2026).** The limit rose from eight to
+sixteen (decision 0298 amendment; `RavetNativeProcessorConfigV1` gains a
+version-2, 17-bus record). Offline evidence, macOS arm64, with a stereo main
+bus plus sixteen stereo output-only buses at each layer:
+- **Rust:** `ravet-foundation`, `ravet-native` (entry, including a version-1
+  record built against the old 9-entry layout), `ravet-clap` (`MultiBusBridge`,
+  no heap) and `ravet-plugin --all-features` (native table and in-process CLAP
+  ports) pass.
+- **VST3** (SDK 3.8.1): mock contracts pass, including a 16-stem component;
+  the SDK validator passes 47/0 on a module built with `RAVET_VST3_MOCK_STEMS`.
+- **AUv2** (AudioUnitSDK 1.4.0): a new `--mock stems` passes its contracts
+  (17 output elements, one process per cycle in any pull order) and auval;
+  the other seven mocks still pass their contracts.
+- **LV2:** a new `ravet_lv2_mock_stems` bundle passes the generic contracts and
+  the lilv check; existing suites and the golden Turtle are unchanged.
+- **AAX** (external AAX SDK): the adapter tests describe and run a
+  0x2 instrument with sixteen named stereo aux output stems.
 
 <a id="latency-compensated-bypass"></a>
 
@@ -9962,3 +10060,4 @@ underpaid session left unissued, a single issue under repeated webhooks, no
 activation licence minted, and partial versus full refunds), the website's
 full Node API suite of 130 tests and the 6 licence page tests. The PHP checks
 listed above describe the superseded implementation.
+

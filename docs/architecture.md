@@ -72,13 +72,13 @@ requested parameter values while snapping smoothing to the latest request.
 Deactivation preserves that request for the next activation.
 
 The reference gain accepts mono/stereo effects. Foundation also represents
-no-input instruments and up to 64 channels per direction, plus eight auxiliary buses; contract tests exercise those boundaries,
+no-input instruments and up to 64 channels per direction, plus sixteen auxiliary buses (576 channels per direction in total); contract tests exercise those boundaries,
 the separate public sine/performance references and CLAP/VST3/LV2 profiles
 exercise their stated subsets. See [MIDI](midi.md) and the format guides.
 
 ## Audio and event contract
 
-Audio is borrowed planar `f32` or `f64`, specialized per processor, on one main bus and up to eight auxiliary buses. Separate-buffer views borrow immutable
+Audio is borrowed planar `f32` or `f64`, specialized per processor, on one main bus and up to sixteen auxiliary buses. Separate-buffer views borrow immutable
 inputs and mutable outputs; in-place views borrow mutable channels. Constructors
 validate channel lengths, and accessors expose only active frames. Zero frames
 are legal; unused backing tails remain untouched.

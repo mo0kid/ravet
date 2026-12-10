@@ -20,8 +20,10 @@ part of the 0.1.0 export layer.
 - **Product model.** `Product::with_auxiliary_buses(&[AuxiliaryBus])`. Each bus
   has a name and input and output channel counts (0..64 each, at least one
   channel). An input-only bus is a sidechain; there is no separate flag. The
-  same buses apply to every main layout. At most eight buses
-  (`MAXIMUM_AUXILIARY_BUSES`). New errors `TooManyAuxiliaryBuses` and
+  same buses apply to every main layout. At most sixteen buses
+  (`MAXIMUM_AUXILIARY_BUSES`; see the amendment below), and at most
+  `MAXIMUM_TOTAL_CHANNELS` (576) channels per direction over the main and
+  auxiliary buses. New errors `TooManyAuxiliaryBuses` and
   `InvalidAuxiliaryBus(index)`.
 - **One processor contract.** The processor always receives every declared bus,
   in declaration order and with the declared channel counts. Formats where a
@@ -68,3 +70,34 @@ part of the 0.1.0 export layer.
   source. The buses belong to version 1 as a late 0.1.0 feature.
 - **Letting processors see which buses are connected.** This would vary the bus
   set per block and per format. The fixed set with silence keeps one contract.
+
+## Amendment: sixteen auxiliary buses (10 December 2026)
+
+A multi-output instrument needs a stereo main bus plus sixteen stereo
+output-only stems in every format, so the limit rises from eight to sixteen.
+
+- **Foundation.** `MAXIMUM_AUXILIARY_BUSES` is 16. A new
+  `MAXIMUM_TOTAL_CHANNELS` (576, nine full 64-channel buses, the previous worst
+  case) bounds the channels per direction over the main and auxiliary buses;
+  `ProcessConfig::with_auxiliary_buses` rejects more with `UnsupportedLayout`
+  and `Product::resolve` with `TooManyAuxiliaryBuses`. The native adapter, the
+  CLAP `MultiBusBridge` and the `Frozen` bypass size their per-block channel
+  tables by this total rather than by buses × 64, so their audio-thread stack
+  use does not grow with the bus count.
+- **`RavetNativeProcessorConfigV1`.** `buses` grows from 9 to 17 entries (104
+  to 168 bytes). The `version` field states how many entries the caller's
+  record holds: 1 means the first nine (bus count 1..9), exactly the original
+  record, and 2 means all seventeen (bus count 1..17). Preparation reads only
+  the entries the version guarantees, so a record built against the old
+  header is never over-read, and a table built before this change rejects a
+  version-2 record instead of misreading it. Writers use
+  `RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count)` (Rust:
+  `native_processor_config_version`), which keeps version 1 for up to nine
+  buses so old product libraries still accept them. The adapters link the
+  product library from the same build, but VST3, AUv2 and LV2 load it as a
+  separate dynamic library, so this keeps a mismatched pair failing cleanly.
+  The struct keeps its name; `RavetPluginEntryV1` and its `byte_size` are
+  unchanged, and `RavetPluginProductV1.auxiliary_count` now allows 0..16.
+- **Formats.** CLAP, VST3, AUv2 and LV2 present all sixteen buses as before.
+  AAX keeps its single mono side-chain input; each mono or stereo output-only
+  bus becomes an aux output stem, up to sixteen.

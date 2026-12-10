@@ -9,13 +9,21 @@
 //! buses](crate::AuxiliaryBus) with channels in that direction, in declaration
 //! order (ID 1 + declaration index, named after the bus).
 //!
-//! Current limits: the first declared layout is used, processing is f32,
-//! product extra state is not exported.
+//! Precision follows the product's [`Precision`](crate::Precision):
+//! [`F64`](crate::Precision::F64) products flag every audio port as supporting
+//! and preferring 64-bit buffers, process in f64, and convert f32 host buffers
+//! while copying them; [`F32`](crate::Precision::F32) and
+//! [`Both`](crate::Precision::Both) products offer f32 buffers only and
+//! process in f32.
+//!
+//! Current limits: the first declared layout is used.
 use crate::{
-    Category, ParameterRole, ResolvedProduct,
-    export::{Edit, EditQueue, FnHooks, MAXIMUM_STATE_BYTES, ParameterCache, PluginExport},
+    Category, Kernel, ParameterRole, ResolvedProduct,
+    export::{
+        Edit, EditQueue, FnHooks, Instance, InstanceState, MAXIMUM_STATE_BYTES, ParameterCache,
+        PluginExport, load_instance, save_instance,
+    },
     policy::{Wrapped, wrap},
-    state,
 };
 use clack_extensions::{
     audio_ports::{
@@ -45,20 +53,61 @@ use clack_plugin::{
     prelude::*,
     utils::Cookie,
 };
-use ravet_clap::{MAXIMUM_EVENTS, MultiBusBridge};
-use ravet_foundation::{ProcessConfig, Processor as _, Tail};
+use ravet_clap::{ClapSample, MAXIMUM_EVENTS, MultiBusBridge};
+use ravet_foundation::{ProcessConfig, Processor, Tail};
 use std::{
+    any::Any,
     ffi::CStr,
     io::{Read, Write as _},
     marker::PhantomData,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
 };
 
-/// The CLAP plug-in type for processor `P`.
-pub struct ClapPlugin<P>(PhantomData<fn() -> P>);
+/// The CLAP processing path of one export precision ([`Kernel`]).
+/// Implemented by RAVET for each [`Precision`](crate::Precision); not intended
+/// for direct use.
+#[doc(hidden)]
+pub trait ClapKernel<P>: 'static {
+    /// The internal sample precision.
+    type Sample: ClapSample + Send;
+    /// Flag ports as supporting and preferring 64-bit buffers, and convert
+    /// host buffers of the other precision.
+    const F64: bool;
+}
+impl<P: Processor<f32>> ClapKernel<P> for Kernel<0> {
+    type Sample = f32;
+    const F64: bool = false;
+}
+impl<P: Processor<f64>> ClapKernel<P> for Kernel<1> {
+    type Sample = f64;
+    const F64: bool = true;
+}
+/// CLAP hosts choose buffer precision per block rather than before
+/// activation, so products implementing both precisions process f32 here.
+impl<P: Processor<f32>> ClapKernel<P> for Kernel<2> {
+    type Sample = f32;
+    const F64: bool = false;
+}
 
-impl<P: PluginExport> Plugin for ClapPlugin<P> {
-    type AudioProcessor<'a> = ClapAudio<'a, P>;
+/// The internal sample type of export `P` with kernel `K`.
+type SampleOf<P, K> = <K as ClapKernel<<P as PluginExport>::Processor>>::Sample;
+
+/// The CLAP plug-in type for export `P`, processing with kernel `K`.
+///
+/// [`crate::export_plugin!`] selects `K` from the product's precision. The
+/// default, `Kernel<0>`, is the f32 path; to host another precision in
+/// process, name it as `ClapPlugin<P, Kernel<{ precision_code(&P::PRODUCT) }>>`
+/// with the concrete export type `P` ([`crate::precision_code`]).
+pub struct ClapPlugin<P, K = Kernel<0>>(PhantomData<fn() -> (P, K)>);
+
+impl<P: PluginExport, K: ClapKernel<P::Processor>> Plugin for ClapPlugin<P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
+    type AudioProcessor<'a> = ClapAudio<'a, P, K>;
     type Shared<'a> = ClapShared;
     type MainThread<'a> = ClapMain<'a>;
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _: Option<&ClapShared>) {
@@ -82,7 +131,10 @@ impl<P: PluginExport> Plugin for ClapPlugin<P> {
     }
 }
 
-impl<P: PluginExport> DefaultPluginFactory for ClapPlugin<P> {
+impl<P: PluginExport, K: ClapKernel<P::Processor>> DefaultPluginFactory for ClapPlugin<P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
     fn get_descriptor() -> PluginDescriptor {
         use clack_plugin::plugin::features::{
             AUDIO_EFFECT, INSTRUMENT, MONO, NOTE_EFFECT, STEREO, SYNTHESIZER,
@@ -118,16 +170,20 @@ impl<P: PluginExport> DefaultPluginFactory for ClapPlugin<P> {
         let product = P::PRODUCT
             .resolve()
             .map_err(|_| PluginError::Message("invalid RAVET product description"))?;
-        if product.product().precision() == crate::Precision::F64 {
-            return Err(PluginError::Message("CLAP export processes f32"));
-        }
         let parameters = ParameterCache::new(&product);
+        let instance = P::create_instance();
         Ok(ClapShared {
             product,
+            port_flags: if K::F64 {
+                AudioPortFlags::SUPPORTS_64BITS | AudioPortFlags::PREFERS_64BITS
+            } else {
+                AudioPortFlags::empty()
+            },
             parameters,
             hooks: FnHooks::of::<P>(),
             edits: EditQueue::new(),
-            editor_message: P::editor_message,
+            instance: instance.clone(),
+            processors: Box::new(instance),
             latency: AtomicU32::new(0),
             restart: AtomicBool::new(false),
             fault: AtomicBool::new(false),
@@ -156,18 +212,17 @@ impl<P: PluginExport> DefaultPluginFactory for ClapPlugin<P> {
 /// State shared by every thread of one plug-in instance.
 pub struct ClapShared {
     product: ResolvedProduct<'static>,
+    /// Precision flags of every audio port.
+    port_flags: AudioPortFlags,
     parameters: ParameterCache,
     hooks: FnHooks,
     /// Editor edits waiting to be delivered to the host and processor.
     edits: EditQueue,
-    #[cfg_attr(
-        not(all(
-            feature = "editor",
-            any(target_os = "macos", target_os = "windows", target_os = "linux")
-        )),
-        allow(dead_code)
-    )]
-    editor_message: fn(&serde_json::Value) -> Option<serde_json::Value>,
+    /// The product side of the instance: extra state and editor sessions.
+    instance: Arc<dyn InstanceState>,
+    /// The same instance as `Arc<dyn Instance<P::Processor>>`, which creates
+    /// processors; erased because the shared state is not generic.
+    processors: Box<dyn Any + Send + Sync>,
     /// Latency of the active processor.
     latency: AtomicU32,
     /// The processor's latency changed while active; the main thread requests a restart.
@@ -201,11 +256,8 @@ impl ClapShared {
         )),
         allow(dead_code)
     )]
-    pub(crate) fn handle_editor_message(
-        &self,
-        data: &serde_json::Value,
-    ) -> Option<serde_json::Value> {
-        (self.editor_message)(data)
+    pub(crate) fn editor_session(&self) -> Option<Box<dyn crate::EditorSession>> {
+        self.instance.editor_session()
     }
     /// Whether the last processing call failed.
     pub fn faulted(&self) -> bool {
@@ -391,11 +443,12 @@ impl PluginAudioPortsImpl for ClapMain<'_> {
             id: ClapId::new(id),
             name,
             channel_count: channels as u32,
-            flags: if main {
-                AudioPortFlags::IS_MAIN
-            } else {
-                AudioPortFlags::empty()
-            },
+            flags: self.shared.port_flags
+                | if main {
+                    AudioPortFlags::IS_MAIN
+                } else {
+                    AudioPortFlags::empty()
+                },
             port_type: port_type(channels),
             in_place_pair: None,
         });
@@ -528,9 +581,8 @@ fn global_value(event: &UnknownEvent) -> Option<(ClapId, f64)> {
 
 impl PluginStateImpl for ClapMain<'_> {
     fn save(&self, output: &mut clack_plugin::stream::OutputStream) -> Result<(), PluginError> {
-        let mut values = vec![0.0; self.shared.parameters.len()];
-        self.shared.parameters.read_into(&mut values);
-        let bytes = state::encode(&self.shared.product, &values, &[])
+        let shared = self.shared;
+        let bytes = save_instance(&shared.product, &shared.parameters, &*shared.instance)
             .map_err(|_| PluginError::Message("RAVET state could not be encoded"))?;
         output.write_all(&bytes)?;
         Ok(())
@@ -543,9 +595,15 @@ impl PluginStateImpl for ClapMain<'_> {
         if bytes.len() as u64 > MAXIMUM_STATE_BYTES {
             return Err(PluginError::Message("RAVET state is too large"));
         }
-        let restored = state::restore(&self.shared.product, &bytes, &self.shared.hooks)
-            .map_err(|_| PluginError::Message("RAVET state was rejected"))?;
-        self.shared.parameters.restore(&restored.values);
+        let shared = self.shared;
+        load_instance(
+            &shared.product,
+            &shared.parameters,
+            &*shared.instance,
+            &shared.hooks,
+            &bytes,
+        )
+        .map_err(|_| PluginError::Message("RAVET state was rejected"))?;
         self.host.request_process();
         self.rescan_values();
         Ok(())
@@ -559,16 +617,19 @@ impl PluginLatencyImpl for ClapMain<'_> {
 }
 
 /// Audio-thread side of one active plug-in instance.
-pub struct ClapAudio<'a, P: PluginExport> {
+pub struct ClapAudio<'a, P: PluginExport, K: ClapKernel<P::Processor>> {
     host: HostAudioProcessorHandle<'a>,
     shared: &'a ClapShared,
-    bridge: MultiBusBridge<Wrapped<P::Processor>>,
+    bridge: MultiBusBridge<Wrapped<P::Processor>, SampleOf<P, K>>,
     /// Canonicalized copy of the host's input events.
     events: EventBuffer,
     generation: u64,
 }
 
-impl<P: PluginExport> ClapAudio<'_, P> {
+impl<P: PluginExport, K: ClapKernel<P::Processor>> ClapAudio<'_, P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
     /// Resend every cached value to the processor after a restore or activation.
     fn synchronize(&mut self) {
         let generation = self.shared.parameters.generation();
@@ -630,7 +691,11 @@ impl<P: PluginExport> ClapAudio<'_, P> {
     }
 }
 
-impl<'a, P: PluginExport> PluginAudioProcessor<'a, ClapShared, ClapMain<'a>> for ClapAudio<'a, P> {
+impl<'a, P: PluginExport, K: ClapKernel<P::Processor>>
+    PluginAudioProcessor<'a, ClapShared, ClapMain<'a>> for ClapAudio<'a, P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
     fn activate(
         host: HostAudioProcessorHandle<'a>,
         main: &ClapMain<'a>,
@@ -650,7 +715,13 @@ impl<'a, P: PluginExport> PluginAudioProcessor<'a, ClapShared, ClapMain<'a>> for
         } else {
             0
         });
-        let processor = wrap(P::create(), &shared.product)
+        let processors = shared
+            .processors
+            .downcast_ref::<Arc<dyn Instance<P::Processor>>>()
+            .ok_or(PluginError::Message(
+                "RAVET instance does not match the plug-in",
+            ))?;
+        let processor = wrap(processors.processor(), &shared.product)
             .ok_or(PluginError::Message("denormal flushing is unavailable"))?;
         let note_port = product.notes().input.then_some(0);
         let bridge = MultiBusBridge::prepare(
@@ -659,7 +730,8 @@ impl<'a, P: PluginExport> PluginAudioProcessor<'a, ClapShared, ClapMain<'a>> for
             note_port,
             product.notes().output.then_some(0),
         )
-        .map_err(|_| PluginError::Message("RAVET processor rejected activation"))?;
+        .map_err(|_| PluginError::Message("RAVET processor rejected activation"))?
+        .with_host_precision_conversion(K::F64);
         let mut audio = Self {
             host,
             shared,
@@ -714,7 +786,11 @@ impl<'a, P: PluginExport> PluginAudioProcessor<'a, ClapShared, ClapMain<'a>> for
     }
 }
 
-impl<P: PluginExport> PluginAudioProcessorParams for ClapAudio<'_, P> {
+impl<P: PluginExport, K: ClapKernel<P::Processor>> PluginAudioProcessorParams
+    for ClapAudio<'_, P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
     fn flush(&mut self, input: &InputEvents, output: &mut OutputEvents) {
         self.synchronize();
         self.events.clear();
@@ -729,7 +805,10 @@ impl<P: PluginExport> PluginAudioProcessorParams for ClapAudio<'_, P> {
     }
 }
 
-impl<P: PluginExport> PluginTailImpl for ClapAudio<'_, P> {
+impl<P: PluginExport, K: ClapKernel<P::Processor>> PluginTailImpl for ClapAudio<'_, P, K>
+where
+    Wrapped<P::Processor>: Processor<SampleOf<P, K>>,
+{
     fn get(&self) -> TailLength {
         match self.bridge.processor().tail() {
             Tail::None => TailLength::Finite(0),

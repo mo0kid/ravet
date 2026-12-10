@@ -149,7 +149,7 @@ processor!(f32);
 processor!(f64);
 export_native_audio_state_v1!(ravet_test_native_audio_state_v1, Fixture, Fixture, 3);
 fn config() -> NativeProcessorConfigV1 {
-    let mut buses = [NativeBusLayoutV1::default(); 9];
+    let mut buses = [NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES];
     buses[0].outputs = 1;
     NativeProcessorConfigV1 {
         version: 1,

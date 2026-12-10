@@ -528,4 +528,6 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0296](0296-skip-unqueryable-devices.md) | Leave unqueryable devices out of device lists | Implemented; Arch Linux PipeWire/ALSA list with a busy hardware PCM |
 | [0297](0297-latency-compensated-bypass.md) | Latency-compensated dry signal for plug-in bypass policies | Implemented in ravet-plugin; offline unit evidence only |
 | [0298](0298-plugin-auxiliary-buses.md) | Auxiliary buses and sidechains in the plug-in export layer | Prototype in ravet-plugin and the VST3, AUv2, LV2 and AAX adapters; offline macOS evidence only |
+| [0299](0299-configurable-export-precision.md) | Configurable processing precision in the plug-in export layer | Prototype in ravet-plugin, ravet-native, ravet-clap and the VST3 adapter; offline macOS evidence only |
+| [0300](0300-plugin-instance-state.md) | Per-instance product state and editor sessions in the plug-in export layer | Prototype in ravet-plugin and the VST3 adapter; offline macOS evidence only |
 | [0301](0301-commercial-licensing-launch.md) | Open commercial licensing | Accepted; ordering implemented and enabled on djwaudio.co, live on deploy |

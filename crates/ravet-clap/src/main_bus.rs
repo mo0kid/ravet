@@ -17,8 +17,12 @@ use ravet_foundation::{
     ProcessError, ProcessStatus, Processor, Sample, Transport,
 };
 
-/// Sealed native sample dispatch for f32/f64 CLAP buffers. No conversion occurs.
-/// Host buffers containing both precisions reject rather than selecting one.
+/// Sealed native sample dispatch for f32/f64 CLAP buffers. Without conversion
+/// the host buffer precision must match exactly, and host buffers containing
+/// both precisions reject rather than selecting one. The multi-bus port
+/// functions take `convert`: when set, buffers of the other precision convert
+/// while copying (f32 widens exactly; f64 narrows to the nearest f32 with Rust
+/// `as` semantics), and a port offering both precisions uses the matching one.
 pub trait ClapSample: Sample {
     #[doc(hidden)]
     fn read_port(
@@ -26,12 +30,14 @@ pub trait ClapSample: Sample {
         port: usize,
         scratch: &mut [Vec<Self>],
         frames: usize,
+        convert: bool,
     ) -> Result<(), BridgeError>;
     #[doc(hidden)]
     fn validate_port(
         audio: &mut Audio<'_>,
         port: usize,
         channels: usize,
+        convert: bool,
     ) -> Result<(), BridgeError>;
     #[doc(hidden)]
     fn write_port(
@@ -39,6 +45,7 @@ pub trait ClapSample: Sample {
         port: usize,
         scratch: &[Vec<Self>],
         frames: usize,
+        convert: bool,
     ) -> Result<(), BridgeError>;
     #[doc(hidden)]
     fn read(
@@ -56,24 +63,52 @@ pub trait ClapSample: Sample {
     ) -> Result<(), BridgeError>;
 }
 macro_rules! sample {
-    ($ty:ty, $variant:ident) => {
+    (@pick F32, $f32:ident, $f64:ident) => {
+        $f32
+    };
+    (@pick F64, $f32:ident, $f64:ident) => {
+        $f64
+    };
+    ($ty:ty, $variant:ident, $other:ident, $widen:expr, $narrow:expr) => {
         impl ClapSample for $ty {
             fn read_port(
                 audio: &Audio<'_>,
                 port: usize,
                 scratch: &mut [Vec<Self>],
                 frames: usize,
+                convert: bool,
             ) -> Result<(), BridgeError> {
                 let port = audio.input_port(port).ok_or(BridgeError::LayoutMismatch)?;
-                let channels = match port.channels().map_err(|_| BridgeError::InvalidAudio)? {
-                    SampleType::$variant(channels) => channels,
+                match port.channels().map_err(|_| BridgeError::InvalidAudio)? {
+                    SampleType::$variant(channels) => {
+                        if channels.channel_count() as usize != scratch.len() {
+                            return Err(BridgeError::LayoutMismatch);
+                        }
+                        for (source, dest) in channels.iter().zip(scratch) {
+                            dest[..frames].copy_from_slice(source);
+                        }
+                    }
+                    SampleType::Both(f32_channels, f64_channels) if convert => {
+                        let _ = (&f32_channels, &f64_channels);
+                        let channels = sample!(@pick $variant, f32_channels, f64_channels);
+                        if channels.channel_count() as usize != scratch.len() {
+                            return Err(BridgeError::LayoutMismatch);
+                        }
+                        for (source, dest) in channels.iter().zip(scratch) {
+                            dest[..frames].copy_from_slice(source);
+                        }
+                    }
+                    SampleType::$other(channels) if convert => {
+                        if channels.channel_count() as usize != scratch.len() {
+                            return Err(BridgeError::LayoutMismatch);
+                        }
+                        for (source, dest) in channels.iter().zip(scratch) {
+                            for (sample, value) in dest[..frames].iter_mut().zip(source) {
+                                *sample = $widen(*value);
+                            }
+                        }
+                    }
                     _ => return Err(BridgeError::UnsupportedSampleType),
-                };
-                if channels.channel_count() as usize != scratch.len() {
-                    return Err(BridgeError::LayoutMismatch);
-                }
-                for (source, dest) in channels.iter().zip(scratch) {
-                    dest[..frames].copy_from_slice(source);
                 }
                 Ok(())
             }
@@ -81,13 +116,19 @@ macro_rules! sample {
                 audio: &mut Audio<'_>,
                 port: usize,
                 count: usize,
+                convert: bool,
             ) -> Result<(), BridgeError> {
                 let mut port = audio.output_port(port).ok_or(BridgeError::LayoutMismatch)?;
                 let channels = match port.channels().map_err(|_| BridgeError::InvalidAudio)? {
-                    SampleType::$variant(channels) => channels,
+                    SampleType::$variant(channels) => channels.channel_count(),
+                    SampleType::Both(f32_channels, f64_channels) if convert => {
+                        let _ = (&f32_channels, &f64_channels);
+                        sample!(@pick $variant, f32_channels, f64_channels).channel_count()
+                    }
+                    SampleType::$other(channels) if convert => channels.channel_count(),
                     _ => return Err(BridgeError::UnsupportedSampleType),
                 };
-                if channels.channel_count() as usize != count {
+                if channels as usize != count {
                     return Err(BridgeError::LayoutMismatch);
                 }
                 Ok(())
@@ -97,14 +138,30 @@ macro_rules! sample {
                 port: usize,
                 scratch: &[Vec<Self>],
                 frames: usize,
+                convert: bool,
             ) -> Result<(), BridgeError> {
                 let mut port = audio.output_port(port).ok_or(BridgeError::LayoutMismatch)?;
-                let mut channels = match port.channels().map_err(|_| BridgeError::InvalidAudio)? {
-                    SampleType::$variant(channels) => channels,
+                match port.channels().map_err(|_| BridgeError::InvalidAudio)? {
+                    SampleType::$variant(mut channels) => {
+                        for (source, dest) in scratch.iter().zip(channels.iter_mut()) {
+                            dest.copy_from_slice(&source[..frames]);
+                        }
+                    }
+                    SampleType::Both(f32_channels, f64_channels) if convert => {
+                        let _ = (&f32_channels, &f64_channels);
+                        let mut channels = sample!(@pick $variant, f32_channels, f64_channels);
+                        for (source, dest) in scratch.iter().zip(channels.iter_mut()) {
+                            dest.copy_from_slice(&source[..frames]);
+                        }
+                    }
+                    SampleType::$other(mut channels) if convert => {
+                        for (source, dest) in scratch.iter().zip(channels.iter_mut()) {
+                            for (sample, value) in dest.iter_mut().zip(&source[..frames]) {
+                                *sample = $narrow(*value);
+                            }
+                        }
+                    }
                     _ => return Err(BridgeError::UnsupportedSampleType),
-                };
-                for (source, dest) in scratch.iter().zip(channels.iter_mut()) {
-                    dest.copy_from_slice(&source[..frames]);
                 }
                 port.set_constant_mask(ConstantMask::from_bits(0));
                 Ok(())
@@ -156,8 +213,8 @@ macro_rules! sample {
         }
     };
 }
-sample!(f32, F32);
-sample!(f64, F64);
+sample!(f32, F32, F64, |value: f64| value as f32, f64::from);
+sample!(f64, F64, F32, f64::from, |value: f64| value as f32);
 /// Successful audio progression plus separately reported generated-event delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BridgeReport {

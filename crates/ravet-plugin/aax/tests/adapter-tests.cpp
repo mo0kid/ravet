@@ -17,6 +17,7 @@ void *ravet_mock_editor_parent(void *);
 uint32_t ravet_mock_editor_kind(void *);
 uint32_t ravet_mock_editor_idle(void *);
 const RavetPluginEntryV1 *ravet_mock_auxiliary_v1(void);
+const RavetPluginEntryV1 *ravet_mock_stems_v1(void);
 }
 AAX_Result GetEffectDescriptions(AAX_ICollection *);
 
@@ -287,6 +288,44 @@ struct TableCopy {
     explicit TableCopy(const RavetPluginEntryV1 &source) : product(*source.product), table(source) { table.product = &product; }
 };
 
+// A 0x2 instrument with sixteen stereo output-only buses: sixteen named
+// stereo aux output stems after the main outputs, a version-2 configuration
+// with seventeen buses, and every stem written.
+void sixteenStems() {
+    setEntryForTesting(ravet_mock_stems_v1());
+    fake::Collection collection;
+    require(GetEffectDescriptions(&collection) == AAX_SUCCESS && collection.effects.size() == 1 &&
+                collection.effects[0].first == "org.ravet.mock.stems.aax.0x2",
+            "describe the sixteen-stem instrument");
+    auto &descriptor = *collection.effects[0].second;
+    const auto &component = descriptor.component;
+    require(component.aux.size() == 16, "sixteen aux output stems");
+    for (uint32_t b = 0; b < 16; ++b)
+        require(component.aux[b].stem == AAX_eStemFormat_Stereo &&
+                    component.aux[b].name == "Out " + std::to_string(b + 1) + " Stereo",
+                "stem " + std::to_string(b + 1));
+    // The 0-input instrument declares its output stem as its input (see busPlan).
+    require(component.properties->at(AAX_eProperty_InputStemFormat) == AAX_eStemFormat_Stereo &&
+                component.properties->at(AAX_eProperty_OutputStemFormat) == AAX_eStemFormat_Stereo,
+            "instrument stems");
+    Instance synth(descriptor, collection.effects[0].first, AAX_eStemFormat_Stereo, AAX_eStemFormat_Stereo);
+    const auto &plan = synth.parameters->owner()->plan;
+    require(plan.count == 16 && !plan.sideChain && plan.hostInputs == 2 && plan.hostOutputs == 34, "plan");
+    for (uint32_t b = 0; b < 16; ++b)
+        require(plan.buses[b].route == AuxiliaryRoute::Output && plan.buses[b].hostChannel == 2 + 2 * b, "stem route");
+    auto &context = *synth.context;
+    require(context.outputs.size() == 34, "host provides every stem channel");
+    for (auto &channel : context.outputs) std::fill(channel.begin(), channel.end(), 9.f);
+    context.run(128);
+    require(ravet_mock_blocks(synth.instance()) == 1, "seventeen buses prepared and processed");
+    require(context.outputs[0][0] == 0.f && context.outputs[1][127] == 0.f, "main outputs");
+    for (uint32_t b = 1; b <= 16; ++b)
+        require(context.outputs[2 * b][0] == float(b) / 32.f && context.outputs[2 * b + 1][127] == float(b) / 32.f,
+                "stem " + std::to_string(b) + " written");
+    setEntryForTesting(nullptr);
+    std::cout << "sixteen stems: ok\n";
+}
+
 void stemNames() {
     require(stemName("Monitor", AAX_eStemFormat_Stereo) == "Monitor Stereo" && stemName("Direct", AAX_eStemFormat_Mono) == "Direct Mono",
             "stem format appended");
@@ -500,9 +539,13 @@ void auxiliary() {
         fake::Collection missing;
         require(GetEffectDescriptions(&missing) == AAX_ERROR_INVALID_ARGUMENT, "missing auxiliary array refused");
         product.auxiliaries = good.product->auxiliaries;
-        product.auxiliary_count = 9;
+        RavetPluginAuxiliaryBusV1 seventeen[17]{};
+        for (uint32_t i = 0; i < 17; ++i) seventeen[i] = {product.auxiliaries[0].name, 0, 1};
+        product.auxiliaries = seventeen;
+        product.auxiliary_count = 17;
         fake::Collection many;
-        require(GetEffectDescriptions(&many) == AAX_ERROR_INVALID_ARGUMENT, "more than 8 auxiliary buses refused");
+        require(GetEffectDescriptions(&many) == AAX_ERROR_INVALID_ARGUMENT, "more than 16 auxiliary buses refused");
+        product.auxiliaries = good.product->auxiliaries;
         // A 64-byte name is the longest allowed.
         const RavetPluginAuxiliaryBusV1 longest[] = {{"0123456789012345678901234567890123456789012345678901234567890123", 1, 0}};
         product.auxiliary_count = 1;
@@ -536,6 +579,7 @@ int main() {
         stereo(*collection.effects[1].second);
         stemNames();
         auxiliary();
+        sixteenStems();
         std::cout << "PASS\n";
         return 0;
     } catch (const std::exception &error) {

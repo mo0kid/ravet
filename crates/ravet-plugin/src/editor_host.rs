@@ -8,7 +8,7 @@
 use crate::{
     Editor, ResolvedProduct,
     editor::{self, EditorMessage, Gestures},
-    export::{Edit, EditQueue, ParameterCache},
+    export::{Edit, EditQueue, EditorSession, ParameterCache},
 };
 use ravet_webview::{Asset, Callbacks, WebView};
 use std::{collections::VecDeque, ffi::c_void, ptr::NonNull};
@@ -21,7 +21,8 @@ pub(crate) trait EditorTarget {
     fn product(&self) -> &ResolvedProduct<'static>;
     fn parameters(&self) -> &ParameterCache;
     fn edit_queue(&self) -> &EditQueue;
-    fn editor_message(&self, data: &serde_json::Value) -> Option<serde_json::Value>;
+    /// The product channel for a newly loaded page.
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>>;
     /// `edits` were queued and their values written to the cache.
     fn queued(&self, edits: &[Edit]);
 }
@@ -118,6 +119,8 @@ impl<'a> EditorHost<'a> {
 /// Main-thread bridge between the web view and the export.
 struct Bridge<T: EditorTarget> {
     target: T,
+    /// The product channel of the loaded page.
+    session: Option<Box<dyn EditorSession>>,
     gestures: Gestures,
     /// Messages waiting for delivery before the next snapshot.
     outgoing: VecDeque<String>,
@@ -140,6 +143,7 @@ impl<T: EditorTarget> Bridge<T> {
         let gestures = Gestures::new(target.product());
         Self {
             target,
+            session: None,
             gestures,
             outgoing: VecDeque::new(),
             ready: false,
@@ -169,6 +173,8 @@ impl<T: EditorTarget> Bridge<T> {
             EditorMessage::Ready => {
                 self.ready = true;
                 self.snapshot = None;
+                // A (re)loaded page starts a new session, which sends it everything.
+                self.session = self.target.editor_session();
                 let info = editor::info(self.target.product());
                 if info.len() <= editor::MAXIMUM_INCOMING_BYTES {
                     self.outgoing.push_back(info);
@@ -197,7 +203,7 @@ impl<T: EditorTarget> Bridge<T> {
                 ]);
             }
             EditorMessage::Product(data) => {
-                if let Some(reply) = self.target.editor_message(&data) {
+                if let Some(reply) = self.session.as_mut().and_then(|s| s.message(&data)) {
                     self.outgoing.push_back(editor::product_message(&reply));
                 }
             }
@@ -221,6 +227,13 @@ impl<T: EditorTarget> Callbacks for Bridge<T> {
         let parameters = self.target.parameters();
         let changed = (0..parameters.len())
             .any(|index| parameters.get(index).to_bits() != self.values[index].to_bits());
+        // One message per poll: parameter changes first, then product updates.
+        if !changed
+            && self.snapshot.is_some()
+            && let Some(update) = self.session.as_mut().and_then(|s| s.update())
+        {
+            return Some(editor::product_message(&update));
+        }
         if changed || self.snapshot.is_none() {
             parameters.read_into(&mut self.values);
             self.sequence += 1;

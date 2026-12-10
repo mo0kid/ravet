@@ -19,13 +19,30 @@ pub enum Category {
     MidiEffect,
 }
 
-/// Processing precisions the product implements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The precision the product's processor runs at in the generic exports.
+///
+/// The processor must implement [`Processor<f32>`](ravet_foundation::Processor),
+/// [`Processor<f64>`](ravet_foundation::Processor) or both to match; a product
+/// whose processor lacks the declared precision does not compile with
+/// [`export_plugin!`](crate::export_plugin). Internal precision is independent
+/// of the host's buffer precision: where the two differ, the export converts
+/// samples while copying them into and out of its prepared scratch (f32
+/// inputs widen exactly; f64 results narrow to the nearest f32, so values
+/// beyond the f32 range become infinities).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Precision {
-    F32,
-    F64,
-    /// Both precisions; hosts choose.
-    Both,
+    /// 32-bit float processing (the default). Hosts are offered f32 buffers only.
+    #[default]
+    F32 = 0,
+    /// 64-bit float processing in every format. CLAP and VST3 hosts are
+    /// offered f64 buffers; other formats, and hosts that keep f32 buffers,
+    /// are converted at the format boundary.
+    F64 = 1,
+    /// The processor implements both precisions and runs at the host's: f64
+    /// when a VST3 host selects 64-bit processing, f32 otherwise (CLAP, AUv2,
+    /// AAX and LV2 hosts are offered f32 buffers).
+    Both = 2,
 }
 
 /// Note and MIDI ports the product exposes.
@@ -437,10 +454,12 @@ impl<'a> Product<'a> {
         self
     }
     /// Audio buses beyond the main bus, in the order the processor receives
-    /// them (at most [`MAXIMUM_AUXILIARY_BUSES`]); see [`AuxiliaryBus`]. Every
-    /// main layout uses the same auxiliary buses.
+    /// them (at most [`MAXIMUM_AUXILIARY_BUSES`], with at most
+    /// [`MAXIMUM_TOTAL_CHANNELS`] per direction including the main bus); see
+    /// [`AuxiliaryBus`]. Every main layout uses the same auxiliary buses.
     ///
     /// [`MAXIMUM_AUXILIARY_BUSES`]: ravet_foundation::MAXIMUM_AUXILIARY_BUSES
+    /// [`MAXIMUM_TOTAL_CHANNELS`]: ravet_foundation::MAXIMUM_TOTAL_CHANNELS
     pub const fn with_auxiliary_buses(mut self, buses: &'a [AuxiliaryBus<'a>]) -> Self {
         self.auxiliary_buses = buses;
         self
@@ -538,7 +557,7 @@ impl<'a> Product<'a> {
     pub fn notes(&self) -> NotePorts {
         self.notes
     }
-    pub fn precision(&self) -> Precision {
+    pub const fn precision(&self) -> Precision {
         self.precision
     }
     pub fn parameters(&self) -> &'a [Parameter<'a>] {
@@ -637,6 +656,16 @@ impl<'a> Product<'a> {
             {
                 return Err(ProductError::InvalidAuxiliaryBus(index));
             }
+        }
+        let (inputs, outputs) = self
+            .auxiliary_buses
+            .iter()
+            .fold((0, 0), |(i, o), bus| (i + bus.inputs, o + bus.outputs));
+        if self.layouts.iter().any(|layout| {
+            layout.input_channels() + inputs > ravet_foundation::MAXIMUM_TOTAL_CHANNELS
+                || layout.output_channels() + outputs > ravet_foundation::MAXIMUM_TOTAL_CHANNELS
+        }) {
+            return Err(ProductError::TooManyAuxiliaryBuses);
         }
         if self.parameters.len() > MAXIMUM_PARAMETERS {
             return Err(ProductError::TooManyParameters);
@@ -784,7 +813,9 @@ pub enum ProductError {
     /// [`Parameter::bypass`] parameter.
     BypassPolicyWithoutParameter,
     /// More than [`MAXIMUM_AUXILIARY_BUSES`](ravet_foundation::MAXIMUM_AUXILIARY_BUSES)
-    /// auxiliary buses.
+    /// auxiliary buses, or more than
+    /// [`MAXIMUM_TOTAL_CHANNELS`](ravet_foundation::MAXIMUM_TOTAL_CHANNELS) channels
+    /// in a direction across a main layout and the auxiliary buses.
     TooManyAuxiliaryBuses,
     /// An auxiliary bus has no channels or more than 64 in a direction, or an
     /// invalid or repeated name.

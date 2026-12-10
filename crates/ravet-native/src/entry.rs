@@ -4,8 +4,8 @@ use crate::{
     encode_native_events,
 };
 use ravet_foundation::{
-    AudioLayout, Event, EventData, ParameterId, ProcessConfig, ProcessStatus, Processor, Sample,
-    Tail, Transport,
+    AudioLayout, Event, EventData, MAXIMUM_AUXILIARY_BUSES, ParameterId, ProcessConfig,
+    ProcessStatus, Processor, Sample, Tail, Transport,
 };
 use std::{
     ffi::c_void,
@@ -19,8 +19,26 @@ pub struct NativeBusLayoutV1 {
     pub inputs: u32,
     pub outputs: u32,
 }
-/// Fixed configuration: version=1, reserved=0, bus count 1..=9; main first.
-/// Rate/capacities/layouts follow NativeAudioAdapter limits. Unused buses are zero.
+/// Bus layouts in a version-1 configuration record: main plus eight auxiliaries
+/// (the original 104-byte record).
+pub const NATIVE_PROCESSOR_CONFIG_V1_BUSES: usize = 9;
+/// Bus layouts in the current record (version 2): main plus
+/// [`MAXIMUM_AUXILIARY_BUSES`] auxiliaries (a 168-byte record).
+pub const NATIVE_PROCESSOR_MAXIMUM_BUSES: usize = 1 + MAXIMUM_AUXILIARY_BUSES;
+/// The record version a caller writes for `bus_count` buses: 1 up to nine buses,
+/// so tables built before the 17-bus record still accept it, else 2.
+pub const fn native_processor_config_version(bus_count: u32) -> u32 {
+    if bus_count as usize > NATIVE_PROCESSOR_CONFIG_V1_BUSES {
+        2
+    } else {
+        1
+    }
+}
+/// Fixed configuration: reserved=0, main first, unused buses zero. The version
+/// states how many `buses` entries the caller's record holds: version 1 holds
+/// the first nine (bus count 1..=9; a record built against the 9-entry header),
+/// version 2 all seventeen (bus count 1..=17). Entries past the version's
+/// capacity are never read. Rate/capacities/layouts follow NativeAudioAdapter limits.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NativeProcessorConfigV1 {
@@ -31,14 +49,54 @@ pub struct NativeProcessorConfigV1 {
     pub bus_count: u32,
     pub reserved: u32,
     pub sample_rate: f64,
-    pub buses: [NativeBusLayoutV1; 9],
+    pub buses: [NativeBusLayoutV1; NATIVE_PROCESSOR_MAXIMUM_BUSES],
 }
 impl NativeProcessorConfigV1 {
+    /// Bus entries a record of `version` holds, or `None` for unknown versions.
+    fn capacity(version: u32) -> Option<usize> {
+        match version {
+            1 => Some(NATIVE_PROCESSOR_CONFIG_V1_BUSES),
+            2 => Some(NATIVE_PROCESSOR_MAXIMUM_BUSES),
+            _ => None,
+        }
+    }
+    /// Copy a caller's record, reading only the bus entries its version holds
+    /// (a version-1 record may be the original 104-byte layout); the rest are
+    /// zero. Unknown versions copy no bus entries and fail validation.
+    ///
+    /// # Safety
+    /// `config` is nonnull, aligned and points to a live record of at least the
+    /// size its version states.
+    pub unsafe fn read(config: *const Self) -> Self {
+        // SAFETY: the caller guarantees the record header; no reference to the
+        // whole (possibly shorter) record is formed.
+        let mut copy = unsafe {
+            Self {
+                version: ptr::addr_of!((*config).version).read(),
+                maximum_frames: ptr::addr_of!((*config).maximum_frames).read(),
+                maximum_events: ptr::addr_of!((*config).maximum_events).read(),
+                maximum_output_events: ptr::addr_of!((*config).maximum_output_events).read(),
+                bus_count: ptr::addr_of!((*config).bus_count).read(),
+                reserved: ptr::addr_of!((*config).reserved).read(),
+                sample_rate: ptr::addr_of!((*config).sample_rate).read(),
+                buses: [NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES],
+            }
+        };
+        let capacity = Self::capacity(copy.version).unwrap_or(0);
+        // SAFETY: the record's version guarantees `capacity` bus entries.
+        let buses = unsafe { ptr::addr_of!((*config).buses).cast::<NativeBusLayoutV1>() };
+        for (index, bus) in copy.buses[..capacity].iter_mut().enumerate() {
+            // SAFETY: `index < capacity`, within the record (see above).
+            *bus = unsafe { buses.add(index).read() };
+        }
+        copy
+    }
     /// Validate the complete native configuration without mutating a processor.
+    /// Bus entries past the version's capacity are ignored.
     pub fn to_configuration(self) -> Option<ProcessConfig> {
-        if self.version != 1
-            || self.reserved != 0
-            || !(1..=9).contains(&self.bus_count)
+        let capacity = Self::capacity(self.version)?;
+        if self.reserved != 0
+            || !(1..=capacity as u32).contains(&self.bus_count)
             || !(1..=65536).contains(&self.maximum_frames)
             || self.maximum_events > 1024
             || self.maximum_output_events > 1024
@@ -46,7 +104,7 @@ impl NativeProcessorConfigV1 {
             return None;
         }
         let count = self.bus_count as usize;
-        if self.buses[count..]
+        if self.buses[count..capacity]
             .iter()
             .any(|b| *b != NativeBusLayoutV1::default())
         {
@@ -55,7 +113,7 @@ impl NativeProcessorConfigV1 {
         let layout =
             |b: NativeBusLayoutV1| AudioLayout::new(b.inputs as usize, b.outputs as usize).ok();
         let main = layout(self.buses[0])?;
-        let mut auxiliaries = [AudioLayout::MONO; 8];
+        let mut auxiliaries = [AudioLayout::MONO; MAXIMUM_AUXILIARY_BUSES];
         for (out, bus) in auxiliaries.iter_mut().zip(&self.buses[1..count]) {
             *out = layout(*bus)?;
         }
@@ -246,8 +304,11 @@ impl<P: Processor<S> + Default + Send + 'static, S: Sample + Send + 'static> Nat
                 owner.processor.deactivate();
                 return 1;
             }
-            // SAFETY: checked nonnull and aligned above; the caller owns the record.
-            let Some(config) = (unsafe { *config }).to_configuration() else {
+            // SAFETY: checked nonnull and aligned above; the caller owns the record,
+            // sized as its version states.
+            let Some(config) =
+                (unsafe { NativeProcessorConfigV1::read(config) }).to_configuration()
+            else {
                 owner.processor.deactivate();
                 return 1;
             };
@@ -336,12 +397,13 @@ impl<P: Processor<S> + Default + Send + 'static, S: Sample + Send + 'static> Nat
             output_channels: 0,
             inputs: ptr::null(),
             outputs: ptr::null(),
-        }; 9];
+        }; NATIVE_PROCESSOR_MAXIMUM_BUSES];
         let count = bus_count as usize;
         // Never dereference an unsupported raw bus count or missing array.
-        let valid_buses = count <= 9 && (count == 0 || (!buses.is_null() && aligned(buses)));
+        let valid_buses = count <= NATIVE_PROCESSOR_MAXIMUM_BUSES
+            && (count == 0 || (!buses.is_null() && aligned(buses)));
         if valid_buses && count > 0 {
-            // SAFETY: `buses` is nonnull and aligned and the caller passes `count` (at most 9)
+            // SAFETY: `buses` is nonnull and aligned and the caller passes `count` (at most 17)
             // records.
             let raw = unsafe { slice::from_raw_parts(buses, count) };
             for (out, bus) in native.iter_mut().zip(raw) {

@@ -61,7 +61,17 @@ struct RavetMockProbe {
 
 namespace {
 constexpr uint32_t parameterCount = 4;
-#if RAVET_MOCK_AUXILIARY
+#if RAVET_MOCK_AUXILIARY == 2
+// Sixteen stereo output-only buses, as a multi-output instrument's stems.
+constexpr uint32_t auxiliaryCount = 16;
+const RavetPluginAuxiliaryBusV1 auxiliaries[auxiliaryCount] = {
+    {"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2}, {"Out 5", 0, 2}, {"Out 6", 0, 2},
+    {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2}, {"Out 11", 0, 2}, {"Out 12", 0, 2},
+    {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2}};
+#define MOCK_NAME "RAVET Mock Stems"
+#define MOCK_ID "org.ravet.mock-stems"
+#define MOCK_LEVEL_KEY "level"
+#elif RAVET_MOCK_AUXILIARY
 constexpr uint32_t auxiliaryCount = 2;
 const RavetPluginAuxiliaryBusV1 auxiliaries[auxiliaryCount] = {{"Sidechain", 2, 0}, {"Direct", 0, 1}};
 #define MOCK_NAME "RAVET Mock Aux"
@@ -201,7 +211,8 @@ int32_t loadState(void *handle, const uint8_t *data, uint32_t length) {
 uint32_t latencyFor(const Instance &instance) { return 32u * uint32_t(instance.values[2].load()); }
 int32_t prepare(void *handle, const RavetNativeProcessorConfigV1 *config) {
     auto *instance = static_cast<Instance *>(handle);
-    if (!config || config->version != 1 || config->bus_count != 1 + auxiliaryCount || !(config->sample_rate > 0)) return 1;
+    if (!config || config->version != RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(config->bus_count) ||
+        config->bus_count != 1 + auxiliaryCount || !(config->sample_rate > 0)) return 1;
     for (uint32_t i = 0; i < auxiliaryCount; ++i)
         if (config->buses[1 + i].inputs != auxiliaries[i].inputs || config->buses[1 + i].outputs != auxiliaries[i].outputs)
             return 1;
@@ -283,7 +294,11 @@ int32_t process(void *handle, const RavetNativeProcessorBusV1 *buses, uint32_t b
         }
     }
     instance->values[3] = std::min(1.0, double(peak));
-#if RAVET_MOCK_AUXILIARY
+#if RAVET_MOCK_AUXILIARY == 2
+    // Stem b (1..16) carries b / 32 on both channels.
+    for (uint32_t b = 1; b < busCount && frames; ++b)
+        for (uint32_t c = 0; c < 2; ++c) std::fill_n(static_cast<float *const *>(buses[b].outputs)[c], frames, float(b) / 32.f);
+#elif RAVET_MOCK_AUXILIARY
     if (frames) {
         const auto *const *sidechain = static_cast<const float *const *>(buses[1].inputs);
         float *direct = static_cast<float *const *>(buses[2].outputs)[0];

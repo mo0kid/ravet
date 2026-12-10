@@ -43,6 +43,17 @@ extern "C" {
 
 enum { RAVET_PLUGIN_VERSION_1 = 1 };
 
+/* The product's internal processing precision (RavetPluginProductV1::precision).
+   The processor runs at this precision whatever the host's buffers are:
+   process converts f32 host samples and process64 f64 host samples while
+   copying them (f32 widens exactly; f64 narrows to the nearest float, so
+   values beyond the float range become infinities). */
+enum RavetPluginPrecisionV1 {
+    RAVET_PLUGIN_PRECISION_F32 = 0,  /* f32 only: f64 host buffers are rejected */
+    RAVET_PLUGIN_PRECISION_F64 = 1,  /* f64 for every host precision */
+    RAVET_PLUGIN_PRECISION_BOTH = 2  /* the host's precision */
+};
+
 enum RavetPluginCategoryV1 {
     RAVET_PLUGIN_EFFECT = 0,
     RAVET_PLUGIN_INSTRUMENT = 1,
@@ -82,7 +93,7 @@ typedef struct RavetPluginProductV1 {
     uint32_t layout_count;        /* >= 1; preferred first */
     const RavetPluginLayoutV1 *layouts;
     /* Auxiliary buses, the same for every layout, in processing order. */
-    uint32_t auxiliary_count;     /* 0..8 */
+    uint32_t auxiliary_count;     /* 0..16 */
     const RavetPluginAuxiliaryBusV1 *auxiliaries; /* NULL when auxiliary_count is 0 */
     uint32_t parameter_count;     /* <= 1024 */
     int32_t bypass_index;         /* index of the host bypass parameter, or -1 */
@@ -94,7 +105,10 @@ typedef struct RavetPluginProductV1 {
     uint32_t aax_manufacturer, aax_product;
     const char *lv2_uri;
     /* Web editor; editor_width/height are 0 when the product has no editor. */
-    uint32_t editor_width, editor_height, editor_resizable, reserved;
+    uint32_t editor_width, editor_height, editor_resizable;
+    /* RavetPluginPrecisionV1. Zero (f32) in tables built before 0.2.0, where
+       this field was reserved. */
+    uint32_t precision;
 } RavetPluginProductV1;
 
 typedef struct RavetPluginParameterV1 {
@@ -156,21 +170,28 @@ typedef struct RavetPluginEntryV1 {
     int32_t (*set_value)(void *instance, uint32_t index, double physical);
 
     /* ---- State (MAIN) ----
-       save_state writes the versioned envelope. With data NULL it only reports
-       the required size in *length; otherwise capacity must be at least that.
+       save_state writes the versioned envelope: parameter values and the
+       product instance's extra state. With data NULL it only reports the
+       required size in *length; otherwise capacity must be at least that. A
+       size query keeps the encoded bytes, and the next call with data returns
+       exactly those bytes (a capacity too small reports the size and keeps
+       them), so the two calls agree while the product runs.
        load_state accepts current and earlier envelopes and the product's import
-       format; it applies all values or none, and the processor receives every
-       value and a reset before its next block. */
+       format; it applies all values or none (the product's extra state first),
+       and the processor receives every value and a reset before its next block. */
     int32_t (*save_state)(void *instance, uint8_t *data, uint32_t capacity, uint32_t *length);
     int32_t (*load_state)(void *instance, const uint8_t *data, uint32_t length);
 
     /* ---- Processing ----
        prepare (MAIN): config as RavetNativeProcessorConfigV1 with bus_count
-       1 + product->auxiliary_count: buses[0] is one of product->layouts and
-       buses[1 + i] equals auxiliaries[i] (inputs and outputs).
+       1 + product->auxiliary_count and version
+       RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count): buses[0] is one of
+       product->layouts and buses[1 + i] equals auxiliaries[i] (inputs and outputs).
        process (AUDIO): bus_count equals the prepared count; bus 0 is the main
        bus, then every auxiliary bus in order, each with the prepared channel
-       counts; samples are 32-bit float. The adapter passes every bus even when
+       counts; samples are 32-bit float (process64 below takes double samples).
+       The processor runs at product->precision, converting host samples where
+       the precisions differ. The adapter passes every bus even when
        the host leaves one disconnected or inactive: it supplies silent inputs
        and discards that bus's outputs. Input
        events carry host automation (RAVET_NATIVE_PARAMETER_VALUE with the
@@ -207,7 +228,8 @@ typedef struct RavetPluginEntryV1 {
        editor_open attaches the product's web editor to a host native view of
        the given kind and size in logical pixels (on Windows, the parent's
        physical pixels). RAVET injects the editor client and runs the editor
-       protocol. One editor per instance. A view kind the platform cannot host
+       protocol, including the product instance's editor session. One editor
+       per instance. A view kind the platform cannot host
        returns 1: the table hosts RAVET_PLUGIN_VIEW_COCOA on macOS,
        RAVET_PLUGIN_VIEW_WIN32 (an HWND) on Windows and RAVET_PLUGIN_VIEW_X11
        (an X11 Window ID, cast to the pointer; the parent need not be an XEmbed
@@ -222,7 +244,30 @@ typedef struct RavetPluginEntryV1 {
        the cache itself; on Linux this also dispatches pending GTK work, which
        hosts that run no GLib main loop need. Nothing on macOS and Windows. */
     void (*editor_idle)(void *instance);
+
+    /* ---- Host sample precision (0.2.0) ----
+       Present when byte_size >= offsetof(RavetPluginEntryV1, process64) +
+       sizeof(void *); earlier tables end at editor_idle and accept f32 only.
+       prepare_precision (MAIN) is prepare with the host's buffer precision:
+       host_sample_bits 32 (then use process; prepare is this call with 32) or
+       64 (then use process64). 64 is rejected (1) for f32-only products; any
+       other value is rejected. process64 (AUDIO) is process with double
+       samples; it rejects (1, outputs silenced) unless the instance was
+       prepared with 64, and process rejects unless prepared with 32. Adapters
+       offering 64-bit processing to the host should do so when product->precision
+       is RAVET_PLUGIN_PRECISION_F64 or RAVET_PLUGIN_PRECISION_BOTH. */
+    int32_t (*prepare_precision)(void *instance, const RavetNativeProcessorConfigV1 *config,
+                                 uint32_t host_sample_bits);
+    int32_t (*process64)(void *instance, const RavetNativeProcessorBusV1 *buses, uint32_t bus_count,
+                         uint32_t frames, const RavetNativeEventV1 *input, uint32_t input_count,
+                         const RavetNativeTransportV1 *transport, RavetNativeEventV1 *output,
+                         uint32_t output_capacity, RavetNativeProcessorResultV1 *result);
 } RavetPluginEntryV1;
+
+/* The smallest valid table: version 1 as built before 0.2.0, ending at
+   editor_idle. Adapters accept byte_size >= this and read the host sample
+   precision functions only when byte_size covers them. */
+#define RAVET_PLUGIN_ENTRY_V1_BASE_SIZE offsetof(RavetPluginEntryV1, prepare_precision)
 
 /* Current-thread floating-point scope, exported from the product library.
    mode: 0 preserve, 1 flush denormal operands and results (FTZ/DAZ or FZ).

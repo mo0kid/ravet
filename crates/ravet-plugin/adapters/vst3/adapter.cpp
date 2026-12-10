@@ -25,11 +25,15 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef RAVET_PRODUCT_LIBRARY_NAME
 #ifdef _WIN32
@@ -44,7 +48,9 @@ using namespace Steinberg::Vst;
 namespace ravet::plugin::vst3 {
 constexpr uint32_t capacity = 1024, stateLimit = 16 * 1024 * 1024;
 // Auxiliary buses after the main bus (RavetPluginProductV1::auxiliary_count).
-constexpr uint32_t maxAuxiliaries = 8;
+constexpr uint32_t maxAuxiliaries = RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1;
+// Channels per direction over the main and auxiliary buses together.
+constexpr uint32_t maxTotalChannels = RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS;
 // Hidden MIDI IDs use a deterministic free range without restricting product IDs.
 constexpr uint32_t midiControllers = 130;
 IPtr<FUnknown> factoryContext;
@@ -104,8 +110,10 @@ const RavetPluginEntryV1* entry() {
 #endif
 }
 
+// Tables from before 0.2.0 end at editor_idle; later fields are read only
+// when byte_size covers them.
 bool validTable(const RavetPluginEntryV1* e) {
-    if (!e || e->version != 1 || e->byte_size < sizeof(*e) || !e->product) return false;
+    if (!e || e->version != 1 || e->byte_size < RAVET_PLUGIN_ENTRY_V1_BASE_SIZE || !e->product) return false;
     const auto& p = *e->product;
     if (!p.name || !p.vendor || !p.version || !p.url || !p.layouts || !p.layout_count ||
         p.parameter_count > capacity || p.bypass_index < -1 ||
@@ -116,10 +124,15 @@ bool validTable(const RavetPluginEntryV1* e) {
         if (l.inputs > 64 || l.outputs > 64 || (!l.inputs && !l.outputs)) return false;
     }
     if (p.auxiliary_count > maxAuxiliaries || (p.auxiliary_count && !p.auxiliaries)) return false;
+    uint32_t auxiliaryInputs = 0, auxiliaryOutputs = 0;
     for (uint32_t i = 0; i < p.auxiliary_count; ++i) {
         auto a = p.auxiliaries[i];
         if (!a.name || !*a.name || a.inputs > 64 || a.outputs > 64 || (!a.inputs && !a.outputs)) return false;
+        auxiliaryInputs += a.inputs; auxiliaryOutputs += a.outputs;
     }
+    for (uint32_t i = 0; i < p.layout_count; ++i)
+        if (p.layouts[i].inputs + auxiliaryInputs > maxTotalChannels ||
+            p.layouts[i].outputs + auxiliaryOutputs > maxTotalChannels) return false;
     if (!e->parameter || !e->parameter_index || !e->normalize || !e->denormalize ||
         !e->value_to_text || !e->text_to_value || !e->create || !e->destroy ||
         !e->get_value || !e->set_value || !e->save_state || !e->load_state ||
@@ -170,6 +183,37 @@ struct Instance {
     void* handle = api->create();
     ~Instance() { if (handle) api->destroy(handle); }
 };
+// Components register their table instance here, so a controller in the same
+// process can open the product's editor on the processing instance (product
+// editor sessions and instance state live there) rather than on its own
+// parameter mirror. The token tells a link from another process apart.
+int64 processToken() {
+    static const int64 token = [] {
+        std::random_device random;
+        return int64((uint64(random()) << 32) ^ random()) | 1;
+    }();
+    return token;
+}
+struct Links {
+    std::mutex mutex;
+    std::unordered_map<int64, std::weak_ptr<Instance>> instances;
+    int64 next = 1;
+};
+Links& links() { static Links registry; return registry; }
+int64 registerLink(const std::shared_ptr<Instance>& instance) {
+    auto& registry = links(); std::lock_guard<std::mutex> lock(registry.mutex);
+    const int64 id = registry.next++; registry.instances[id] = instance; return id;
+}
+void unregisterLink(int64 id) {
+    auto& registry = links(); std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.instances.erase(id);
+}
+std::shared_ptr<Instance> findLink(int64 process, int64 id) {
+    if (process != processToken()) return nullptr;
+    auto& registry = links(); std::lock_guard<std::mutex> lock(registry.mutex);
+    auto found = registry.instances.find(id);
+    return found == registry.instances.end() ? nullptr : found->second.lock();
+}
 uint64 channelMask(uint32_t channels) { return channels == 64 ? ~uint64(0) : (uint64(1) << channels) - 1; }
 template <class T> bool aligned(const T* pointer) { return pointer && uintptr_t(pointer) % alignof(T) == 0; }
 // Silent inputs and scratch outputs for auxiliary buses the host leaves
@@ -177,25 +221,45 @@ template <class T> bool aligned(const T* pointer) { return pointer && uintptr_t(
 // silent input channels share one zero buffer (inputs may alias); every scratch
 // output channel is distinct (outputs must be disjoint). Scratch contents are
 // discarded.
+// Silent inputs and discarded outputs for auxiliary buses the host leaves out,
+// in the prepared host sample precision S.
+template <class S> struct AuxiliaryStorage {
+    std::vector<S> silence, scratch;
+    std::array<S*, 64> silent{};
+    std::array<std::array<S*, 64>, maxAuxiliaries> outputs{};
+    void allocate(const RavetPluginProductV1& p, uint32_t maximumFrames) {
+        size_t channels = 0;
+        for (uint32_t i = 0; i < p.auxiliary_count; ++i) channels += p.auxiliaries[i].outputs;
+        silence.assign(maximumFrames, S(0)); scratch.assign(channels * maximumFrames, S(0));
+        silent.fill(silence.data());
+        size_t next = 0;
+        for (uint32_t i = 0; i < p.auxiliary_count; ++i)
+            for (uint32_t c = 0; c < p.auxiliaries[i].outputs; ++c) outputs[i][c] = scratch.data() + maximumFrames * next++;
+    }
+};
 struct AuxiliaryBuffers {
-    std::vector<Sample32> silence, scratch;
-    std::array<Sample32*, 64> silent{};
-    std::array<std::array<Sample32*, 64>, maxAuxiliaries> outputs{};
+    AuxiliaryStorage<Sample32> f32;
+    AuxiliaryStorage<Sample64> f64;
     uint32_t frames = 0;
-    bool allocate(const RavetPluginProductV1& p, uint32_t maximumFrames) {
+    bool allocate(const RavetPluginProductV1& p, uint32_t maximumFrames, uint32_t bits) {
         return guarded(false, [&] {
             if (!p.auxiliary_count) return true;
-            size_t channels = 0;
-            for (uint32_t i = 0; i < p.auxiliary_count; ++i) channels += p.auxiliaries[i].outputs;
-            silence.assign(maximumFrames, 0.f); scratch.assign(channels * maximumFrames, 0.f);
-            silent.fill(silence.data());
-            size_t next = 0;
-            for (uint32_t i = 0; i < p.auxiliary_count; ++i)
-                for (uint32_t c = 0; c < p.auxiliaries[i].outputs; ++c) outputs[i][c] = scratch.data() + maximumFrames * next++;
+            if (bits == 64) f64.allocate(p, maximumFrames); else f32.allocate(p, maximumFrames);
             frames = maximumFrames; return true;
         });
     }
+    template <class S> const AuxiliaryStorage<S>& storage() const {
+        if constexpr (sizeof(S) == sizeof(Sample64)) return f64; else return f32;
+    }
 };
+
+// Whether the table processes f64 host buffers (prepare_precision with 64 and
+// process64), which the product requests with an f64 or both precision.
+bool supports64(const RavetPluginEntryV1* e) {
+    return e->byte_size >= offsetof(RavetPluginEntryV1, process64) + sizeof(e->process64) &&
+        e->prepare_precision && e->process64 &&
+        (e->product->precision == RAVET_PLUGIN_PRECISION_F64 || e->product->precision == RAVET_PLUGIN_PRECISION_BOTH);
+}
 
 // Runs on the host UI loop. No worker thread may call editor or host edit APIs.
 class MainTimer final : public FObject, public ITimerCallback
@@ -284,7 +348,7 @@ public:
     Component() { setControllerClass(cid(instance.api->product->vst3_controller_cid));
         processContextRequirements.flags = ravet::vst3::nativeTransportRequirements;
         reflected.fill(std::numeric_limits<double>::quiet_NaN()); }
-    ~Component() override { if (timer) timer->stop(); }
+    ~Component() override { if (timer) timer->stop(); if (linkId) unregisterLink(linkId); }
     static FUnknown* create(void*) {
         return guarded<FUnknown*>(nullptr, [] { return static_cast<IAudioProcessor*>(new Component); });
     }
@@ -309,7 +373,9 @@ public:
         if (timer) { timer->stop(); timer = nullptr; }
         return AudioEffect::terminate();
     }
-    tresult PLUGIN_API canProcessSampleSize(int32 size) override { return size == kSample32 ? kResultTrue : kResultFalse; }
+    tresult PLUGIN_API canProcessSampleSize(int32 size) override {
+        return size == kSample32 || (size == kSample64 && supports64(instance.api)) ? kResultTrue : kResultFalse;
+    }
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs, int32 ni, SpeakerArrangement* outputs, int32 no) override {
         return guarded<tresult>(kResultFalse, [&] { return arrangeBuses(inputs, ni, outputs, no); });
     }
@@ -362,7 +428,7 @@ public:
         return result;
     }
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override {
-        if (active || setup.symbolicSampleSize != kSample32 || setup.maxSamplesPerBlock < 1 ||
+        if (active || canProcessSampleSize(setup.symbolicSampleSize) != kResultTrue || setup.maxSamplesPerBlock < 1 ||
             setup.maxSamplesPerBlock > 65536 || !std::isfinite(setup.sampleRate) || setup.sampleRate <= 0.) return kResultFalse;
         // Product preparation is the authority for rates and resource limits.
         // Reject here without replacing the last accepted VST3 setup. The host
@@ -390,10 +456,29 @@ public:
             reflected.fill(std::numeric_limits<double>::quiet_NaN()); return kResultOk;
         });
     }
+    tresult PLUGIN_API connect(IConnectionPoint* other) override {
+        return guarded<tresult>(kResultFalse, [&] {
+            auto result = AudioEffect::connect(other);
+            if (result == kResultOk) announce();
+            return result;
+        });
+    }
     tresult PLUGIN_API notify(IMessage* message) override {
         return guarded<tresult>(kResultFalse, [&] { return receive(message); });
     }
+    // Tell the controller where this instance is, for its editor.
+    void announce() {
+        if (!getPeer() || !instance.handle) return;
+        if (!linkId) linkId = registerLink(shared);
+        auto message = owned(allocateMessage());
+        if (!message) return;
+        message->setMessageID("RAVET.Instance");
+        message->getAttributes()->setInt("process", processToken());
+        message->getAttributes()->setInt("instance", linkId);
+        sendMessage(message);
+    }
     tresult receive(IMessage* message) {
+        if (message && !std::strcmp(message->getMessageID(), "RAVET.Hello")) { announce(); return kResultOk; }
         if (message && !std::strcmp(message->getMessageID(), "RAVET.Value")) {
             int64 index = -1; double value = 0.;
             auto a = message->getAttributes();
@@ -423,7 +508,7 @@ public:
             main.numOutputs = std::min<int32>(data.numOutputs, layout.outputs ? 1 : 0);
         }
         auto fail = [&] { audio.silenceSupportedOutputs(main); silenceAuxiliaryOutputs(data); return kResultFalse; };
-        std::array<RavetNativeProcessorBusV1, 9> buses{}; RavetNativeTransportV1 transport{};
+        std::array<RavetNativeProcessorBusV1, RAVET_NATIVE_PROCESSOR_MAX_BUSES> buses{}; RavetNativeTransportV1 transport{};
         std::array<int32, maxAuxiliaries> mapped{};
         if (!active || !audio.map(main, buses) || !mapAuxiliary(data, buses, mapped) ||
             !ravet::vst3::nativeTransport(data.processContext, transport)) return fail();
@@ -481,7 +566,8 @@ public:
             }
         }
         RavetNativeProcessorResultV1 result{};
-        if (instance.api->process(instance.handle, buses.data(), 1 + auxiliaryCount, uint32_t(data.numSamples), input.data(), count,
+        const auto run = audio.sampleBits() == 64 ? instance.api->process64 : instance.api->process;
+        if (run(instance.handle, buses.data(), 1 + auxiliaryCount, uint32_t(data.numSamples), input.data(), count,
             data.processContext ? &transport : nullptr, output.data(), instance.api->product->note_output ? capacity : 0, &result) || result.status > 1 || result.event_count > capacity) return fail();
         const bool changed = instance.api->latency_changed(instance.handle) != 0;
         refreshTiming();
@@ -523,51 +609,63 @@ private:
     // the bus is inactive, omitted (hosts may pass fewer buses) or not exactly
     // shaped (channel count, nonnull aligned pointers); the caller then uses
     // prepared buffers. Zero-frame blocks always use prepared buffers.
-    Sample32** hostChannels(const ProcessData& data, BusDirection dir, int32 index, uint32_t aux, uint32_t channels) const {
+    template <class S> static S** channelBuffers(const AudioBusBuffers& bus) {
+        if constexpr (sizeof(S) == sizeof(Sample64)) return bus.channelBuffers64; else return bus.channelBuffers32;
+    }
+    template <class S> S** hostChannels(const ProcessData& data, BusDirection dir, int32 index, uint32_t aux, uint32_t channels) const {
         const int32 count = dir == kInput ? data.numInputs : data.numOutputs;
         const AudioBusBuffers* list = dir == kInput ? data.inputs : data.outputs;
+        const int32 size = sizeof(S) == sizeof(Sample64) ? kSample64 : kSample32;
         if (!auxiliaryActive[dir][aux].load(std::memory_order_relaxed) || data.numSamples <= 0 ||
-            uint32_t(data.numSamples) > auxiliary.frames || data.symbolicSampleSize != kSample32 ||
+            uint32_t(data.numSamples) > auxiliary.frames || data.symbolicSampleSize != size ||
             index >= count || !aligned(list)) return nullptr;
         const auto& bus = list[index];
-        if (bus.numChannels != int32(channels) || !aligned(bus.channelBuffers32)) return nullptr;
-        const auto bytes = uintptr_t(data.numSamples) * sizeof(Sample32);
+        S** buffers = channelBuffers<S>(bus);
+        if (bus.numChannels != int32(channels) || !aligned(buffers)) return nullptr;
+        const auto bytes = uintptr_t(data.numSamples) * sizeof(S);
         for (uint32_t c = 0; c < channels; ++c) {
-            const auto* pointer = bus.channelBuffers32[c];
+            const auto* pointer = buffers[c];
             if (!aligned(pointer) || uintptr_t(pointer) > std::numeric_limits<uintptr_t>::max() - bytes) return nullptr;
         }
-        return bus.channelBuffers32;
+        return buffers;
     }
     // AUDIO. Fills buses[1..] for every auxiliary bus with the prepared channel
     // counts: host buffers where hostChannels accepts them, otherwise silent
     // inputs and scratch outputs. mapped[i] is the SDK output index whose host
     // buffers bus i writes, or -1. Rejects host output ranges that overlap one
     // another or the main outputs (the table requires disjoint outputs).
-    bool mapAuxiliary(const ProcessData& data, std::array<RavetNativeProcessorBusV1, 9>& buses,
+    bool mapAuxiliary(const ProcessData& data, std::array<RavetNativeProcessorBusV1, RAVET_NATIVE_PROCESSOR_MAX_BUSES>& buses,
                       std::array<int32, maxAuxiliaries>& mapped) const {
         mapped.fill(-1);
         if (!auxiliaryCount) return true;
+        return audio.sampleBits() == 64 ? mapAuxiliaryAs<Sample64>(data, buses, mapped)
+                                        : mapAuxiliaryAs<Sample32>(data, buses, mapped);
+    }
+    template <class S> bool mapAuxiliaryAs(const ProcessData& data, std::array<RavetNativeProcessorBusV1, RAVET_NATIVE_PROCESSOR_MAX_BUSES>& buses,
+                                           std::array<int32, maxAuxiliaries>& mapped) const {
         struct Range { uintptr_t begin, end; };
-        std::array<Range, 64 * (1 + maxAuxiliaries)> ranges; size_t used = 0;
-        const auto bytes = uintptr_t(std::max<int32>(data.numSamples, 0)) * sizeof(Sample32);
-        auto collect = [&](Sample32* const* channels, uint32_t count) {
+        // The product's main and auxiliary outputs total at most maxTotalChannels.
+        std::array<Range, maxTotalChannels> ranges; size_t used = 0;
+        const auto bytes = uintptr_t(std::max<int32>(data.numSamples, 0)) * sizeof(S);
+        auto collect = [&](S* const* channels, uint32_t count) {
             for (uint32_t c = 0; c < count; ++c) ranges[used++] = {uintptr_t(channels[c]), uintptr_t(channels[c]) + bytes};
         };
-        if (bytes && layout.outputs && buses[0].outputs) collect(static_cast<Sample32* const*>(buses[0].outputs), layout.outputs);
+        const auto& storage = auxiliary.storage<S>();
+        if (bytes && layout.outputs && buses[0].outputs) collect(static_cast<S* const*>(buses[0].outputs), layout.outputs);
         const auto& p = *instance.api->product;
         int32 in = layout.inputs ? 1 : 0, out = layout.outputs ? 1 : 0;
         for (uint32_t i = 0; i < auxiliaryCount; ++i) {
             const auto& a = p.auxiliaries[i]; auto& bus = buses[1 + i];
             bus.input_channels = a.inputs; bus.output_channels = a.outputs;
             if (a.inputs) {
-                auto host = hostChannels(data, kInput, in++, i, a.inputs);
-                bus.inputs = host ? static_cast<const void*>(host) : static_cast<const void*>(auxiliary.silent.data());
+                auto host = hostChannels<S>(data, kInput, in++, i, a.inputs);
+                bus.inputs = host ? static_cast<const void*>(host) : static_cast<const void*>(storage.silent.data());
             }
             if (a.outputs) {
                 const int32 index = out++;
-                auto host = hostChannels(data, kOutput, index, i, a.outputs);
+                auto host = hostChannels<S>(data, kOutput, index, i, a.outputs);
                 if (host) { mapped[i] = index; collect(host, a.outputs); }
-                bus.outputs = host ? static_cast<const void*>(host) : static_cast<const void*>(auxiliary.outputs[i].data());
+                bus.outputs = host ? static_cast<const void*>(host) : static_cast<const void*>(storage.outputs[i].data());
             }
         }
         std::sort(ranges.begin(), ranges.begin() + used, [](const Range& a, const Range& b) { return a.begin < b.begin; });
@@ -576,33 +674,43 @@ private:
     }
     // AUDIO, on failure: silence the host outputs of active auxiliary buses.
     void silenceAuxiliaryOutputs(ProcessData& data) const {
+        if (data.symbolicSampleSize == kSample64) silenceAuxiliaryOutputsAs<Sample64>(data);
+        else silenceAuxiliaryOutputsAs<Sample32>(data);
+    }
+    template <class S> void silenceAuxiliaryOutputsAs(ProcessData& data) const {
         const auto& p = *instance.api->product;
         int32 out = layout.outputs ? 1 : 0;
         for (uint32_t i = 0; i < auxiliaryCount; ++i) {
             const auto& a = p.auxiliaries[i];
             if (!a.outputs) continue;
             const int32 index = out++;
-            if (auto host = hostChannels(data, kOutput, index, i, a.outputs)) {
-                for (uint32_t c = 0; c < a.outputs; ++c) std::fill_n(host[c], data.numSamples, 0.f);
+            if (auto host = hostChannels<S>(data, kOutput, index, i, a.outputs)) {
+                for (uint32_t c = 0; c < a.outputs; ++c) std::fill_n(host[c], data.numSamples, S(0));
                 data.outputs[index].silenceFlags = channelMask(a.outputs);
             }
         }
     }
+    // Prepares the table for the host's sample size: process with 32-bit
+    // buffers, process64 (after prepare_precision with 64) with 64-bit ones.
     bool prepareProduct(const ProcessSetup& setup) {
-        if (setup.symbolicSampleSize != kSample32 || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return false;
-        RavetNativeProcessorConfigV1 config{}; config.version = 1;
+        if (canProcessSampleSize(setup.symbolicSampleSize) != kResultTrue || setup.maxSamplesPerBlock < 1 ||
+            setup.maxSamplesPerBlock > 65536) return false;
+        const uint32_t bits = setup.symbolicSampleSize == kSample64 ? 64 : 32;
+        RavetNativeProcessorConfigV1 config{};
         config.maximum_frames = uint32_t(setup.maxSamplesPerBlock);
         config.maximum_events = capacity; config.maximum_output_events = instance.api->product->note_output ? capacity : 0;
         config.bus_count = 1 + auxiliaryCount; config.sample_rate = setup.sampleRate;
         config.buses[0] = {layout.inputs, layout.outputs};
         const auto& p = *instance.api->product;
         for (uint32_t i = 0; i < auxiliaryCount; ++i) config.buses[1 + i] = {p.auxiliaries[i].inputs, p.auxiliaries[i].outputs};
+        config.version = RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(config.bus_count);
         // The shared map covers the main bus; auxiliary buses use mapAuxiliary.
-        auto main = config; main.bus_count = 1;
-        for (uint32_t i = 1; i < 9; ++i) main.buses[i] = {};
+        auto main = config; main.bus_count = 1; main.version = 1;
+        for (uint32_t i = 1; i < RAVET_NATIVE_PROCESSOR_MAX_BUSES; ++i) main.buses[i] = {};
         ravet::vst3::NativeAudioBusMap candidate; AuxiliaryBuffers buffers;
-        if (!candidate.configure(main, 32) || !buffers.allocate(p, config.maximum_frames) ||
-            instance.api->prepare(instance.handle, &config)) return false;
+        if (!candidate.configure(main, bits) || !buffers.allocate(p, config.maximum_frames, bits) ||
+            (bits == 64 ? instance.api->prepare_precision(instance.handle, &config, 64)
+                        : instance.api->prepare(instance.handle, &config))) return false;
         audio = candidate; auxiliary = std::move(buffers); refreshTiming(); return true;
     }
     void refreshTiming() {
@@ -655,7 +763,10 @@ private:
             if (value != reflected[i] && sendValue(*this, i, value)) reflected[i] = value;
         }
     }
-    Instance instance;
+    // Shared with a linked controller's editor (see Links).
+    std::shared_ptr<Instance> shared = std::make_shared<Instance>();
+    Instance& instance = *shared;
+    int64 linkId = 0;
     const uint32_t auxiliaryCount = instance.api->product->auxiliary_count;
     const ParamID midiBegin = midiStart(); // Constructed on MAIN, never lazily on AUDIO.
     RavetPluginLayoutV1 layout{};
@@ -699,9 +810,26 @@ private:
 };
 struct EditorLife {
     Instance instance;
+    // The component's instance when it runs in this process (see Links).
+    std::weak_ptr<Instance> linked;
+    // The linked instance the open editor runs on; null for the own instance.
+    std::shared_ptr<Instance> target;
     bool alive = true, open = false;
     ~EditorLife() { close(); }
-    void close() { if (open) { instance.api->editor_close(instance.handle); open = false; } }
+    // The instance the editor runs on: the linked one while it exists.
+    Instance& editor() {
+        if (!open) target = linked.lock();
+        return target ? *target : instance;
+    }
+    bool openEditor(void* parent, uint32_t kind, uint32_t width, uint32_t height) {
+        auto& e = editor();
+        if (e.api->editor_open(e.handle, kind, parent, width, height)) { target = nullptr; return false; }
+        open = true; return true;
+    }
+    void close() {
+        if (open) { auto& e = editor(); e.api->editor_close(e.handle); open = false; }
+        target = nullptr;
+    }
 };
 class Controller;
 class View final : public CPluginView {
@@ -718,8 +846,8 @@ public:
     tresult PLUGIN_API attached(void* parent, FIDString type) override {
         auto l = life.lock();
         if (!l || !l->alive || l->open || !parent || isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
-        if (l->instance.api->editor_open(l->instance.handle, viewKind(), parent, uint32_t(rect.getWidth()), uint32_t(rect.getHeight()))) return kResultFalse;
-        l->open = true; attachedHere = true; systemWindow = parent;
+        if (!l->openEditor(parent, viewKind(), uint32_t(rect.getWidth()), uint32_t(rect.getHeight()))) return kResultFalse;
+        attachedHere = true; systemWindow = parent;
         return kResultTrue;
     }
     tresult PLUGIN_API removed() override {
@@ -734,7 +862,10 @@ public:
     tresult PLUGIN_API onSize(ViewRect* size) override {
         auto l = life.lock();
         if (!l || !l->alive || !validSize(size)) return kResultFalse;
-        if (attachedHere && l->instance.api->editor_resize(l->instance.handle, uint32_t(size->getWidth()), uint32_t(size->getHeight()))) return kResultFalse;
+        if (attachedHere) {
+            auto& e = l->editor();
+            if (e.api->editor_resize(e.handle, uint32_t(size->getWidth()), uint32_t(size->getHeight()))) return kResultFalse;
+        }
         rect = *size; return kResultTrue;
     }
     tresult PLUGIN_API canResize() override {
@@ -856,7 +987,8 @@ public:
     tresult PLUGIN_API connect(IConnectionPoint* other) override {
         return guarded<tresult>(kResultFalse, [&] {
             auto result = EditController::connect(other);
-            if (result == kResultOk) sendPending(); return result;
+            if (result == kResultOk) { sendMessageID("RAVET.Hello"); sendPending(); }
+            return result;
         });
     }
     tresult PLUGIN_API notify(IMessage* message) override {
@@ -864,6 +996,14 @@ public:
     }
     tresult receive(IMessage* message) {
         if (!message || !life->alive) return kResultFalse;
+        if (!std::strcmp(message->getMessageID(), "RAVET.Instance")) {
+            int64 process = 0, id = 0; auto a = message->getAttributes();
+            if (a->getInt("process", process) != kResultOk || a->getInt("instance", id) != kResultOk) return kResultFalse;
+            auto found = findLink(process, id);
+            // Only an instance of this same table; another process's link is ignored.
+            if (!found || found->api != life->instance.api || !found->handle) return kResultFalse;
+            life->linked = found; return kResultOk;
+        }
         if (!std::strcmp(message->getMessageID(), "RAVET.Latency")) {
             return componentHandler ? componentHandler->restartComponent(kLatencyChanged) : kResultFalse;
         }
@@ -902,9 +1042,18 @@ public:
         if (!life->alive) return;
         if (getPeer()) sendMessageID("RAVET.Poll");
         auto& instance = life->instance;
-        if (life->open) instance.api->editor_idle(instance.handle);
+        if (life->open) { auto& e = life->editor(); e.api->editor_idle(e.handle); }
+        // Edits come from the editor's instance: the linked one, or this one
+        // (including gestures a closed editor ended).
+        takeEdits(instance);
+        if (auto linked = life->linked.lock(); linked && life->alive) takeEdits(*linked);
+        if (life->alive) sendPending();
+    }
+private:
+    void takeEdits(Instance& source) {
+        auto& instance = life->instance;
         std::array<RavetPluginEditV1, 256> edits{};
-        auto count = instance.api->take_edits(instance.handle, edits.data(), uint32_t(edits.size()));
+        auto count = source.api->take_edits(source.handle, edits.data(), uint32_t(edits.size()));
         if (count > edits.size()) return;
         for (uint32_t i = 0; i < count; ++i) {
             if (!life->alive) return;
@@ -920,9 +1069,7 @@ public:
                 }
             }
         }
-        if (life->alive) sendPending();
     }
-private:
     void close() {
         if (timer) { timer->stop(); timer = nullptr; }
         life->alive = false; life->close();

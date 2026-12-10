@@ -19,16 +19,23 @@ namespace ravet::vst3 {
 // It leaves SDK samples/silence flags and failed native destinations unchanged.
 class NativeAudioBusMap final {
 public:
+    // Main plus sixteen auxiliaries; at most 576 output channels in total.
+    static constexpr uint32_t kMaxBuses = RAVET_NATIVE_PROCESSOR_MAX_BUSES;
+    static constexpr uint32_t kMaxTotalChannels = RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS;
     bool configure(const RavetNativeProcessorConfigV1 &config, uint32_t sampleBits) {
-        if (config.version != 1 || config.reserved || config.bus_count < 1 || config.bus_count > 9 ||
+        const uint32_t capacity = ravet_native_processor_config_buses(config.version);
+        if (config.reserved || config.bus_count < 1 || config.bus_count > capacity ||
             !config.maximum_frames || config.maximum_frames > 65536 || config.maximum_events > 1024 ||
             config.maximum_output_events > 1024 || !native::scalar::finite(config.sample_rate) || config.sample_rate <= 0. ||
             (sampleBits != 32 && sampleBits != 64)) return false;
         NativeAudioBusMap candidate; candidate.count_ = config.bus_count; candidate.frames_ = config.maximum_frames; candidate.bits_ = sampleBits;
-        for (uint32_t index = 0; index < 9; ++index) {
+        uint32_t totalInputs = 0, totalOutputs = 0;
+        for (uint32_t index = 0; index < capacity; ++index) {
             const auto layout = config.buses[index];
             if (index >= config.bus_count) { if (layout.inputs || layout.outputs) return false; continue; }
             if (layout.inputs > 64 || layout.outputs > 64 || (!layout.inputs && !layout.outputs)) return false;
+            totalInputs += layout.inputs; totalOutputs += layout.outputs;
+            if (totalInputs > kMaxTotalChannels || totalOutputs > kMaxTotalChannels) return false;
             candidate.layouts_[index] = layout;
             candidate.inputs_[index] = layout.inputs ? candidate.inputCount_++ : -1;
             candidate.outputs_[index] = layout.outputs ? candidate.outputCount_++ : -1;
@@ -67,7 +74,7 @@ public:
     // Inputs may alias outputs across any bus. All output sample prefixes must
     // be disjoint; pointer alignment/address overflow preflight precedes success.
     bool map(const Steinberg::Vst::ProcessData &data,
-             std::array<RavetNativeProcessorBusV1, 9> &output) const {
+             std::array<RavetNativeProcessorBusV1, kMaxBuses> &output) const {
         using namespace Steinberg::Vst;
         if (!valid() || data.numSamples < 0 || uint32_t(data.numSamples) > frames_ ||
             data.symbolicSampleSize != (bits_ == 32 ? kSample32 : kSample64) || data.numInputs < 0 || data.numOutputs < 0) return false;
@@ -75,8 +82,8 @@ public:
         if (!omitted && (data.numInputs != inputCount_ || data.numOutputs != outputCount_ ||
             (inputCount_ && !aligned(data.inputs, alignof(AudioBusBuffers))) ||
             (outputCount_ && !aligned(data.outputs, alignof(AudioBusBuffers))))) return false;
-        std::array<RavetNativeProcessorBusV1, 9> candidate{};
-        std::array<Range, 576> ranges; size_t used = 0;
+        std::array<RavetNativeProcessorBusV1, kMaxBuses> candidate{};
+        std::array<Range, kMaxTotalChannels> ranges; size_t used = 0;
         for (uint32_t index = 0; index < count_; ++index) {
             auto &bus = candidate[index]; const auto layout = layouts_[index];
             bus.input_channels = layout.inputs; bus.output_channels = layout.outputs;
@@ -127,7 +134,7 @@ private:
     }
     uint32_t count_ = 0, frames_ = 0, bits_ = 0;
     Steinberg::int32 inputCount_ = 0, outputCount_ = 0;
-    std::array<RavetNativeBusLayoutV1, 9> layouts_{};
-    std::array<Steinberg::int32, 9> inputs_{}, outputs_{};
+    std::array<RavetNativeBusLayoutV1, kMaxBuses> layouts_{};
+    std::array<Steinberg::int32, kMaxBuses> inputs_{}, outputs_{};
 };
 } // namespace ravet::vst3

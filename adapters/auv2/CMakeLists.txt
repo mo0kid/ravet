@@ -24,6 +24,8 @@ add_library(ravet_au_mock_midi_sidechain SHARED "${ROOT}/tools/au-plugin-validat
 target_compile_definitions(ravet_au_mock_midi_sidechain PRIVATE RAVET_MOCK_MIDI_SIDECHAIN=1)
 add_library(ravet_au_mock_midi_generator SHARED "${ROOT}/tools/au-plugin-validation/mock.cpp")
 target_compile_definitions(ravet_au_mock_midi_generator PRIVATE RAVET_MOCK_MIDI_GENERATOR=1)
+add_library(ravet_au_mock_stems SHARED "${ROOT}/tools/au-plugin-validation/mock.cpp")
+target_compile_definitions(ravet_au_mock_stems PRIVATE RAVET_MOCK_STEMS=1)
 add_executable(ravet_au_plugin_contracts "${ROOT}/tools/au-plugin-validation/contracts.mm")
 target_compile_options(ravet_au_plugin_contracts PRIVATE -fobjc-arc)
 target_link_libraries(ravet_au_plugin_contracts PRIVATE "-framework Cocoa" "-framework AudioToolbox" "-framework CoreMIDI")

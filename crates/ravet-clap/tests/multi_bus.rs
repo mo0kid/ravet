@@ -308,3 +308,74 @@ fn aggregate_scratch_limit_and_wrong_native_port_count_precede_dsp() {
     assert_eq!(samples, [0.; 8]);
     assert_eq!(bridge.processor().calls, 0);
 }
+/// Stereo instrument; auxiliary stem `n` (1..=16) carries `n`, main 0.5.
+struct Stems(Option<ProcessConfig>);
+impl Processor<f32> for Stems {
+    fn prepare(&mut self, c: ProcessConfig) -> Result<(), ravet_foundation::PrepareError> {
+        self.0 = Some(c);
+        Ok(())
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {
+        self.0 = None;
+    }
+    fn process(&mut self, b: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        if let Err(e) = self.0.unwrap().validate_block(b) {
+            b.clear_outputs();
+            return ProcessStatus::Fault(e);
+        }
+        for c in 0..2 {
+            b.audio.output_mut(c).unwrap().fill(0.5);
+        }
+        for (index, bus) in b.auxiliary.as_deref_mut().unwrap().iter_mut().enumerate() {
+            for c in 0..2 {
+                bus.output_mut(c).unwrap().fill(index as f32 + 1.);
+            }
+        }
+        ProcessStatus::Continue
+    }
+}
+#[test]
+fn sixteen_stereo_output_only_auxiliary_buses_map_to_ports_without_heap() {
+    let config = ProcessConfig::new(48000., 8, 0, AudioLayout::STEREO_INSTRUMENT)
+        .unwrap()
+        .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); 16])
+        .unwrap();
+    let mut bridge = MultiBusBridge::prepare(Stems(None), config, None, None).unwrap();
+    let mut storage = [[[99f32; 8]; 2]; 17];
+    let mut ports = AudioPorts::with_capacity(34, 17);
+    {
+        let outputs = ports.with_output_buffers(storage.iter_mut().map(|port| AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(
+                port.iter_mut().map(|c| c.as_mut_slice()),
+            ),
+        }));
+        let mut audio = outputs.to_plugin_audio();
+        let allocation = allocation_counter::measure(|| {
+            for _ in 0..100 {
+                bridge
+                    .process(
+                        &mut audio,
+                        &InputEvents::empty(),
+                        None,
+                        &mut OutputEvents::void(),
+                    )
+                    .unwrap();
+            }
+        });
+        assert_eq!(allocation.count_total, 0);
+    }
+    assert_eq!(storage[0], [[0.5; 8]; 2]);
+    for (index, port) in storage.iter().enumerate().skip(1) {
+        assert_eq!(*port, [[index as f32; 8]; 2], "stem {index}");
+    }
+    // Seventeen auxiliaries, or more channels than MAXIMUM_TOTAL_CHANNELS in a
+    // direction, cannot be prepared.
+    assert!(
+        ProcessConfig::new(48000., 8, 0, AudioLayout::STEREO_INSTRUMENT)
+            .unwrap()
+            .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); 17])
+            .is_err()
+    );
+}

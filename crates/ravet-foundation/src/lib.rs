@@ -38,8 +38,8 @@ pub use parameter::{
     ParameterState, parameter_record_version,
 };
 pub use processor::{
-    AudioLayout, MAXIMUM_AUXILIARY_BUSES, MAXIMUM_CHANNELS, PrepareError, ProcessBlock,
-    ProcessConfig, ProcessError, ProcessStatus, Processor, Tail,
+    AudioLayout, MAXIMUM_AUXILIARY_BUSES, MAXIMUM_CHANNELS, MAXIMUM_TOTAL_CHANNELS, PrepareError,
+    ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Tail,
 };
 
 #[cfg(target_has_atomic = "64")]

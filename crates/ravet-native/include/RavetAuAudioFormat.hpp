@@ -69,7 +69,7 @@ private:
     const RavetNativeProcessorEntryV1 *entry_ = nullptr;
     RavetNativeProcessorConfigV1 config_{};
     Map map_;
-    std::array<AudioStreamBasicDescription,9> inputs_{},outputs_{};
+    std::array<AudioStreamBasicDescription,kNativeAuMaxBuses> inputs_{},outputs_{};
 };
 using NativeAuAudioFormat = NativeAuAudioFormatProfile<float>;
 using NativeAuAudioFormat64 = NativeAuAudioFormatProfile<double>;

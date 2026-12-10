@@ -21,6 +21,8 @@ void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 namespace ravet_mock {
 extern std::array<RavetNativeEventV1, 1024> received;
 extern uint32_t receivedCount, processCalls, closed, idled, preparedBuses;
+extern std::vector<void*> created;
+extern void* opened;
 extern RavetPluginProductV1 product;
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
 }
@@ -127,6 +129,112 @@ static void auxiliaryContracts(FUnknown* host) {
     CHECK(component->getBusInfo(kAudio, kInput, 1, bus) == kResultOk && bus.busType == kAux && utf8(bus.name) == "Sidechain");
     CHECK(component->terminate() == kResultOk);
     ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
+}
+// Sixteen stereo output-only auxiliary buses (a multi-output instrument's
+// stems): seventeen output buses, a version-2 configuration with every bus, and
+// every host output buffer mapped; a seventeenth auxiliary bus is refused.
+static void sixteenOutputContracts(FUnknown* host) {
+    static const char* names[16] = {"Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6", "Out 7", "Out 8",
+        "Out 9", "Out 10", "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16"};
+    RavetPluginAuxiliaryBusV1 stems[17]{};
+    for (uint32_t i = 0; i < 17; ++i) stems[i] = {i < 16 ? names[i] : "Out 17", 0, 2};
+    ravet_mock::product.auxiliaries = stems;
+    ravet_mock::product.auxiliary_count = 17; CHECK(!validTable(entry()));
+    ravet_mock::product.auxiliary_count = 16; CHECK(validTable(entry()));
+    auto component = owned(new ravet::plugin::vst3::Component);
+    CHECK(component->initialize(host) == kResultOk);
+    CHECK(component->getBusCount(kAudio, kInput) == 1 && component->getBusCount(kAudio, kOutput) == 17);
+    BusInfo bus{};
+    for (int32 i = 1; i < 17; ++i)
+        CHECK(component->getBusInfo(kAudio, kOutput, i, bus) == kResultOk && bus.busType == kAux &&
+              bus.channelCount == 2 && utf8(bus.name) == names[i - 1]);
+    CHECK(component->getBusInfo(kAudio, kOutput, 17, bus) != kResultOk);
+    ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample32;
+    // The mock accepts only RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(17) == 2.
+    CHECK(component->setupProcessing(setup) == kResultOk && ravet_mock::preparedBuses == 17);
+    for (int32 i = 1; i < 17; ++i) CHECK(component->activateBus(kAudio, kOutput, i, true) == kResultTrue);
+    CHECK(component->setActive(true) == kResultOk && component->setProcessing(true) == kResultOk);
+    float mainIn[2][16], samples[17][2][16];
+    float* mainInputs[] = {mainIn[0], mainIn[1]};
+    float* pointers[17][2];
+    AudioBusBuffers inputs[1]{}, outputs[17]{};
+    inputs[0].numChannels = 2; inputs[0].channelBuffers32 = mainInputs;
+    for (int i = 0; i < 2; ++i) std::fill_n(mainIn[i], 16, 2.f);
+    for (int b = 0; b < 17; ++b) {
+        for (int c = 0; c < 2; ++c) { std::fill_n(samples[b][c], 16, 99.f); pointers[b][c] = samples[b][c]; }
+        outputs[b].numChannels = 2; outputs[b].channelBuffers32 = pointers[b];
+    }
+    ProcessData data{}; data.numSamples = 16; data.symbolicSampleSize = kSample32;
+    data.numInputs = 1; data.numOutputs = 17; data.inputs = inputs; data.outputs = outputs;
+    CHECK(component->process(data) == kResultOk);
+    CHECK(samples[0][0][0] == 2.f && samples[0][1][15] == 2.f);
+    // An auxiliary output aliasing another one is rejected and every output silenced.
+    pointers[16][1] = samples[15][0];
+    CHECK(component->process(data) == kResultFalse && samples[0][0][0] == 0.f && samples[15][0][15] == 0.f);
+    CHECK(component->setProcessing(false) == kResultOk && component->setActive(false) == kResultOk);
+    CHECK(component->terminate() == kResultOk);
+    ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
+}
+// 64-bit processing: offered only for f64/both products with a table that has
+// prepare_precision/process64; 64-bit buffers then reach process64 (including
+// auxiliary buses), and the other sample size is rejected with silence.
+static void precisionContracts(FUnknown* host) {
+    {
+        auto component = owned(new ravet::plugin::vst3::Component);
+        CHECK(component->initialize(host) == kResultOk);
+        CHECK(component->canProcessSampleSize(kSample32) == kResultTrue);
+        CHECK(component->canProcessSampleSize(kSample64) == kResultFalse);
+        ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample64;
+        CHECK(component->setupProcessing(setup) == kResultFalse);
+        CHECK(component->terminate() == kResultOk);
+    }
+    ravet_mock::product.precision = RAVET_PLUGIN_PRECISION_F64;
+    ravet_mock::product.auxiliary_count = 2; ravet_mock::product.auxiliaries = ravet_mock::auxiliaries;
+    // A table from before 0.2.0 (ending at editor_idle) stays f32-only.
+    RavetPluginEntryV1 old = *entry(); old.byte_size = uint32_t(offsetof(RavetPluginEntryV1, prepare_precision));
+    CHECK(validTable(&old) && !supports64(&old) && supports64(entry()));
+    auto component = owned(new ravet::plugin::vst3::Component);
+    CHECK(component->initialize(host) == kResultOk);
+    CHECK(component->canProcessSampleSize(kSample64) == kResultTrue);
+    SpeakerArrangement stereo = SpeakerArr::kStereo, ins[] = {stereo, stereo}, outs[] = {stereo, stereo};
+    CHECK(component->setBusArrangements(ins, 2, outs, 2) == kResultOk);
+    ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample64;
+    CHECK(component->setupProcessing(setup) == kResultOk);
+    CHECK(component->activateBus(kAudio, kInput, 1, true) == kResultTrue);
+    CHECK(component->activateBus(kAudio, kOutput, 1, true) == kResultTrue);
+    CHECK(component->setActive(true) == kResultOk && component->setProcessing(true) == kResultOk);
+    // 0.1 + 1e-12 is not a float: the main output keeps it (gain 1).
+    const double fine = 0.1 + 1e-12;
+    double mainL[16], mainR[16], outL[16], outR[16], sideL[16], sideR[16], auxL[16], auxR[16];
+    std::fill_n(mainL, 16, fine); std::fill_n(mainR, 16, -fine); std::fill_n(sideL, 16, 3.); std::fill_n(sideR, 16, 4.);
+    std::fill_n(outL, 16, 99.); std::fill_n(outR, 16, 99.); std::fill_n(auxL, 16, 99.); std::fill_n(auxR, 16, 99.);
+    double* mainInputs[] = {mainL, mainR}; double* mainOutputs[] = {outL, outR};
+    double* sidechain[] = {sideL, sideR}; double* auxOutputs[] = {auxL, auxR};
+    AudioBusBuffers inputs[2]{}, outputs[2]{};
+    inputs[0].numChannels = outputs[0].numChannels = inputs[1].numChannels = outputs[1].numChannels = 2;
+    inputs[0].channelBuffers64 = mainInputs; outputs[0].channelBuffers64 = mainOutputs;
+    inputs[1].channelBuffers64 = sidechain; outputs[1].channelBuffers64 = auxOutputs;
+    ProcessData data{}; data.numSamples = 16; data.symbolicSampleSize = kSample64; data.numInputs = data.numOutputs = 2;
+    data.inputs = inputs; data.outputs = outputs;
+    CHECK(component->process(data) == kResultOk);
+    CHECK(outL[0] == fine && outL[15] == fine && outR[15] == -fine && auxL[15] == 3. && auxR[0] == 4.);
+    // Inactive sidechain: double silence from prepared storage.
+    CHECK(component->activateBus(kAudio, kInput, 1, false) == kResultTrue);
+    CHECK(component->process(data) == kResultOk && auxL[0] == 0. && auxR[15] == 0.);
+    CHECK(component->activateBus(kAudio, kInput, 1, true) == kResultTrue);
+    // 32-bit data after a 64-bit setup is rejected and its outputs silenced.
+    float floatL[16], floatR[16]; std::fill_n(floatL, 16, 99.f); std::fill_n(floatR, 16, 99.f);
+    float* floatOutputs[] = {floatL, floatR};
+    std::fill_n(outL, 16, 99.); outputs[0].channelBuffers32 = floatOutputs; data.symbolicSampleSize = kSample32;
+    CHECK(component->process(data) == kResultFalse && outL[0] == 99.);
+    data.symbolicSampleSize = kSample64;
+    CHECK(component->setProcessing(false) == kResultOk && component->setActive(false) == kResultOk);
+    // Back to 32-bit processing through prepare.
+    setup.symbolicSampleSize = kSample32;
+    CHECK(component->setupProcessing(setup) == kResultOk);
+    CHECK(component->terminate() == kResultOk);
+    ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
+    ravet_mock::product.precision = RAVET_PLUGIN_PRECISION_F32;
 }
 int main() {
     CHECK(validTable(entry()));
@@ -242,6 +350,8 @@ int main() {
     const auto platform = kPlatformTypeX11EmbedWindowID;
 #endif
     CHECK(view->attached(reinterpret_cast<void*>(1), platform) == kResultOk);
+    // In process, the editor runs on the component's instance (created first).
+    CHECK(ravet_mock::opened == ravet_mock::created.front());
     ViewRect constraint(0, 0, 1, 9000); CHECK(view->checkSizeConstraint(&constraint) == kResultOk);
     CHECK(constraint.getWidth() == 400 && constraint.getHeight() == 960);
     ViewRect rect(0, 0, 600, 300); CHECK(view->onSize(&rect) == kResultOk);
@@ -253,6 +363,17 @@ int main() {
     CHECK(ravet_mock::closed == 1);
     CHECK(view->onSize(&rect) == kResultFalse); CHECK(view->removed() == kResultOk);
     CHECK(component->terminate() == kResultOk);
+    // A controller without a component opens the editor on its own instance.
+    {
+        auto lone = owned(new Controller); CHECK(lone->initialize(host) == kResultOk);
+        auto own = ravet_mock::created.back();
+        auto loneView = owned(lone->createView(ViewType::kEditor)); CHECK(loneView);
+        CHECK(loneView->attached(reinterpret_cast<void*>(1), platform) == kResultOk);
+        CHECK(ravet_mock::opened == own);
+        CHECK(loneView->removed() == kResultOk && lone->terminate() == kResultOk);
+    }
     auxiliaryContracts(host);
-    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
+    sixteenOutputContracts(host);
+    precisionContracts(host);
+    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
 }

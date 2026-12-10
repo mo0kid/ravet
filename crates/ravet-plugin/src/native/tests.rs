@@ -1,8 +1,9 @@
 //! The C table, exercised through its function pointers in-process.
 use super::*;
 use crate::{
-    AuxiliaryBus, BypassPolicy, Editor, Parameter, Product, StateFormat,
-    state::{SavedState, StateError},
+    AuxiliaryBus, BypassPolicy, Editor, EditorSession, InstanceState, Parameter, Product,
+    StateFormat,
+    state::{self, SavedState, StateError},
 };
 use ravet_foundation::{AudioLayout, PrepareError, ProcessBlock, ProcessError};
 use std::sync::OnceLock;
@@ -154,6 +155,7 @@ impl PluginExport for TestPlugin {
 struct Host;
 impl NativeExport for Host {
     type Plugin = TestPlugin;
+    type Kernel = crate::Kernel<0>;
     fn statics() -> Option<&'static NativeStatics> {
         static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
         STATICS.get_or_init(NativeStatics::new::<Host>).as_ref()
@@ -706,12 +708,10 @@ fn editor_edits_flow_to_take_edits_and_the_processor() {
     let table = table();
     let instance = instance();
     // SAFETY: test-only access to the instance's shared state.
-    let shared = unsafe { &*instance.cast::<Instance<TestPlugin>>() }
-        .shared
-        .clone();
+    let owner = unsafe { &*instance.cast::<Instance<TestPlugin>>() };
     let mut bridge = crate::editor_host::bridge(NativeTarget {
-        shared,
-        editor_message: TestPlugin::editor_message,
+        shared: owner.shared.clone(),
+        instance: owner.product.clone(),
     });
     bridge.message(r#"{"type":"ready","protocol":1}"#);
     assert!(bridge.snapshot().unwrap().contains("\"info\""));
@@ -796,7 +796,7 @@ fn rust_records_match_the_c_header() {
         parameter_count, bypass_index,
         clap_id, vst3_processor_cid, vst3_controller_cid, au_type, au_subtype, au_manufacturer,
         aax_manufacturer, aax_product, lv2_uri, editor_width, editor_height, editor_resizable,
-        reserved);
+        precision);
     check!("RavetPluginAuxiliaryBusV1", RavetPluginAuxiliaryBusV1; name, inputs, outputs);
     check!("RavetPluginParameterV1", RavetPluginParameterV1; id, flags, scale, steps, minimum,
         maximum, default_value, key, name, unit);
@@ -804,7 +804,8 @@ fn rust_records_match_the_c_header() {
     check!("RavetPluginEntryV1", RavetPluginEntryV1; version, byte_size, product, parameter,
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
-        latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle);
+        latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
+        prepare_precision, process64);
     check!("RavetNativeProcessorConfigV1", NativeProcessorConfigV1; version, maximum_frames,
         maximum_events, maximum_output_events, bus_count, reserved, sample_rate, buses);
     check!("RavetNativeProcessorBusV1", NativeProcessorBusV1; input_channels, output_channels,
@@ -916,6 +917,7 @@ impl PluginExport for SidechainPlugin {
 struct SidechainHost;
 impl NativeExport for SidechainHost {
     type Plugin = SidechainPlugin;
+    type Kernel = crate::Kernel<0>;
     fn statics() -> Option<&'static NativeStatics> {
         static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
         STATICS
@@ -1019,4 +1021,851 @@ fn auxiliary_buses_reach_the_processor_through_the_table() {
     assert_eq!(direct[1], direct[0]);
     // SAFETY: created by this table.
     unsafe { (table.destroy)(instance) };
+}
+
+/// A stereo instrument whose sixteen stereo output-only auxiliary buses carry
+/// `bus number` (1..=16) on every sample; the main bus carries 0.5.
+#[derive(Default)]
+struct Stems {
+    config: Option<ProcessConfig>,
+}
+impl Processor<f32> for Stems {
+    fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+        self.config = Some(config);
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        if let Err(error) = self.config.unwrap().validate_block(block) {
+            block.clear_outputs();
+            return ProcessStatus::Fault(error);
+        }
+        for channel in 0..2 {
+            block.audio.output_mut(channel).unwrap().fill(0.5);
+        }
+        for (index, bus) in block
+            .auxiliary
+            .as_deref_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            for channel in 0..2 {
+                bus.output_mut(channel).unwrap().fill(index as f32 + 1.0);
+            }
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {
+        self.config = None;
+    }
+}
+const STEM_BUSES: [AuxiliaryBus<'static>; 16] = {
+    const NAMES: [&str; 16] = [
+        "Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6", "Out 7", "Out 8", "Out 9", "Out 10",
+        "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16",
+    ];
+    let mut buses = [AuxiliaryBus::output("", 2); 16];
+    let mut index = 0;
+    while index < 16 {
+        buses[index] = AuxiliaryBus::output(NAMES[index], 2);
+        index += 1;
+    }
+    buses
+};
+struct StemsPlugin;
+impl PluginExport for StemsPlugin {
+    type Processor = Stems;
+    const PRODUCT: Product<'static> = Product::new(
+        "Stems Test",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.stems-test",
+        Category::Instrument,
+        StateFormat {
+            tag: *b"RVTSTM01",
+            version: 1,
+        },
+    )
+    .with_auxiliary_buses(&STEM_BUSES);
+    fn create() -> Stems {
+        Stems::default()
+    }
+}
+struct StemsHost;
+impl NativeExport for StemsHost {
+    type Plugin = StemsPlugin;
+    type Kernel = crate::Kernel<0>;
+    fn statics() -> Option<&'static NativeStatics> {
+        static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+        STATICS
+            .get_or_init(NativeStatics::new::<StemsHost>)
+            .as_ref()
+    }
+}
+
+#[test]
+fn sixteen_stereo_output_buses_reach_the_processor_through_the_table() {
+    // SAFETY: a nonnull table lives as long as the library.
+    let table = unsafe { entry::<StemsHost>().as_ref() }.expect("table");
+    // SAFETY: the record lives as long as the table.
+    let record = unsafe { &*table.product };
+    assert_eq!(record.auxiliary_count, 16);
+    // SAFETY: the record points at `auxiliary_count` buses for the table's lifetime.
+    let buses = unsafe { slice::from_raw_parts(record.auxiliaries, 16) };
+    for (index, bus) in buses.iter().enumerate() {
+        assert_eq!(
+            (text(bus.name), bus.inputs, bus.outputs),
+            (format!("Out {}", index + 1).as_str(), 0, 2)
+        );
+    }
+    let instance = (table.create)();
+    let mut prepare = config(64, (0, 2));
+    prepare.bus_count = 17;
+    for bus in &mut prepare.buses[1..17] {
+        *bus = NativeBusLayoutV1 {
+            inputs: 0,
+            outputs: 2,
+        };
+    }
+    // SAFETY: valid instance and configurations.
+    unsafe {
+        assert_eq!(
+            (table.prepare)(instance, &prepare),
+            1,
+            "version 1 holds nine buses"
+        );
+        prepare.version = ravet_native::native_processor_config_version(17);
+        assert_eq!(prepare.version, 2);
+        assert_eq!((table.prepare)(instance, &prepare), 0);
+    }
+    let mut storage = vec![[0.0f32; 4]; 34];
+    let pointers: Vec<*mut f32> = storage.iter_mut().map(|c| c.as_mut_ptr()).collect();
+    let native: Vec<NativeProcessorBusV1> = pointers
+        .chunks(2)
+        .map(|pair| NativeProcessorBusV1 {
+            input_channels: 0,
+            output_channels: 2,
+            inputs: ptr::null(),
+            outputs: pair.as_ptr().cast(),
+        })
+        .collect();
+    let mut result = NativeProcessorResultV1 {
+        status: 9,
+        event_count: 9,
+    };
+    let run = |count: u32, result: &mut NativeProcessorResultV1| {
+        // SAFETY: every pointer is valid for the declared shape.
+        unsafe {
+            (table.process)(
+                instance,
+                native.as_ptr(),
+                count,
+                4,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                result,
+            )
+        }
+    };
+    assert_eq!(run(9, &mut result), 1, "every prepared bus is required");
+    assert_eq!(run(17, &mut result), 0);
+    assert_eq!(result.status, 0);
+    assert_eq!(storage[0], [0.5; 4]);
+    assert_eq!(storage[1], [0.5; 4]);
+    for bus in 1..17 {
+        assert_eq!(storage[2 * bus], [bus as f32; 4], "stem {bus} left");
+        assert_eq!(storage[2 * bus + 1], [bus as f32; 4], "stem {bus} right");
+    }
+    // SAFETY: created by this table.
+    unsafe { (table.destroy)(instance) };
+}
+
+/// Products declaring f64 and both precisions through the same table.
+mod precisions {
+    use super::*;
+    use ravet_foundation::Sample;
+
+    /// Adds its sample width in bytes to every input sample, so the output
+    /// shows which precision ran: +4 for f32, +8 for f64.
+    #[derive(Default)]
+    struct Width {
+        config: Option<ProcessConfig>,
+    }
+
+    trait Arithmetic: Sample {
+        fn plus_width(self) -> Self;
+    }
+    impl Arithmetic for f32 {
+        fn plus_width(self) -> f32 {
+            self + 4.0
+        }
+    }
+    impl Arithmetic for f64 {
+        fn plus_width(self) -> f64 {
+            self + 8.0
+        }
+    }
+
+    fn run<S: Arithmetic>(
+        width: &mut Width,
+        block: &mut ProcessBlock<'_, '_, '_, S>,
+    ) -> ProcessStatus {
+        let Some(config) = width.config else {
+            block.clear_outputs();
+            return ProcessStatus::Fault(ProcessError::NotPrepared);
+        };
+        if let Err(error) = config.validate_block(block) {
+            block.clear_outputs();
+            return ProcessStatus::Fault(error);
+        }
+        for frame in 0..block.audio.frames() {
+            let input = block.audio.input(0).unwrap()[frame];
+            block.audio.output_mut(0).unwrap()[frame] = input.plus_width();
+        }
+        ProcessStatus::Continue
+    }
+
+    /// f64 only.
+    #[derive(Default)]
+    struct Wide(Width);
+    impl Processor<f64> for Wide {
+        fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+            self.0.config = Some(config);
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f64>) -> ProcessStatus {
+            run(&mut self.0, block)
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {
+            self.0.config = None;
+        }
+        fn latency_samples(&self) -> u32 {
+            64
+        }
+    }
+
+    /// Both precisions; latency reports the prepared one (32 or 64).
+    #[derive(Default)]
+    struct Dual {
+        width: Width,
+        bits: u32,
+    }
+    impl<S: Arithmetic> Processor<S> for Dual {
+        fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+            self.width.config = Some(config);
+            self.bits = 8 * size_of::<S>() as u32;
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, S>) -> ProcessStatus {
+            run(&mut self.width, block)
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {
+            self.width.config = None;
+        }
+        fn latency_samples(&self) -> u32 {
+            self.bits
+        }
+    }
+
+    const fn product(id: &'static str, precision: Precision) -> Product<'static> {
+        Product::new(
+            "Precision Test",
+            "RAVET",
+            "1.0.0",
+            id,
+            Category::Effect,
+            StateFormat {
+                tag: *b"RVTPRC01",
+                version: 1,
+            },
+        )
+        .with_layouts(&[AudioLayout::MONO])
+        .with_precision(precision)
+    }
+
+    struct WidePlugin;
+    impl PluginExport for WidePlugin {
+        type Processor = Wide;
+        const PRODUCT: Product<'static> = product("org.ravet.precision-f64", Precision::F64);
+        fn create() -> Wide {
+            Wide::default()
+        }
+    }
+    struct WideHost;
+    impl NativeExport for WideHost {
+        type Plugin = WidePlugin;
+        type Kernel = crate::Kernel<{ crate::precision_code(&WidePlugin::PRODUCT) }>;
+        fn statics() -> Option<&'static NativeStatics> {
+            static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+            STATICS.get_or_init(NativeStatics::new::<WideHost>).as_ref()
+        }
+    }
+
+    struct DualPlugin;
+    impl PluginExport for DualPlugin {
+        type Processor = Dual;
+        const PRODUCT: Product<'static> = product("org.ravet.precision-both", Precision::Both);
+        fn create() -> Dual {
+            Dual::default()
+        }
+    }
+    struct DualHost;
+    impl NativeExport for DualHost {
+        type Plugin = DualPlugin;
+        type Kernel = crate::Kernel<{ crate::precision_code(&DualPlugin::PRODUCT) }>;
+        fn statics() -> Option<&'static NativeStatics> {
+            static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+            STATICS.get_or_init(NativeStatics::new::<DualHost>).as_ref()
+        }
+    }
+
+    fn table_of<H: NativeExport>() -> &'static RavetPluginEntryV1 {
+        // SAFETY: a nonnull table lives as long as the library.
+        unsafe { entry::<H>().as_ref() }.expect("table")
+    }
+
+    fn prepared(table: &RavetPluginEntryV1, bits: u32) -> *mut c_void {
+        let instance = (table.create)();
+        assert!(!instance.is_null());
+        // SAFETY: valid instance and configuration.
+        let code = unsafe { (table.prepare_precision)(instance, &config(16, (1, 1)), bits) };
+        assert_eq!(code, 0, "prepare with {bits}-bit host buffers");
+        instance
+    }
+
+    /// Process one mono block of host samples `S`; returns the code and output.
+    fn block<S: Sample + From<f32>>(
+        table: &RavetPluginEntryV1,
+        instance: *mut c_void,
+        input: &[S],
+    ) -> (i32, Vec<S>) {
+        let mut output = vec![S::from(9.0); input.len()];
+        let inputs = [input.as_ptr()];
+        let outputs = [output.as_mut_ptr()];
+        let bus = NativeProcessorBusV1 {
+            input_channels: 1,
+            output_channels: 1,
+            inputs: inputs.as_ptr().cast(),
+            outputs: outputs.as_ptr().cast(),
+        };
+        let mut result = NativeProcessorResultV1 {
+            status: 9,
+            event_count: 9,
+        };
+        let process = if size_of::<S>() == 8 {
+            table.process64
+        } else {
+            table.process
+        };
+        // SAFETY: every pointer is valid for the declared shape and precision.
+        let code = unsafe {
+            process(
+                instance,
+                &bus,
+                1,
+                input.len() as u32,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                &mut result,
+            )
+        };
+        (code, output)
+    }
+
+    fn timing(table: &RavetPluginEntryV1, instance: *mut c_void) -> u32 {
+        let mut timing = NativeProcessorTimingV1::default();
+        // SAFETY: valid instance; processing has stopped.
+        assert_eq!(unsafe { (table.timing)(instance, &mut timing) }, 0);
+        timing.latency_samples
+    }
+
+    #[test]
+    fn records_report_the_declared_precision() {
+        // SAFETY: the records live as long as their tables.
+        let record = |table: &RavetPluginEntryV1| unsafe { (*table.product).precision };
+        assert_eq!(record(super::table()), crate::native::precision::F32);
+        assert_eq!(
+            record(table_of::<WideHost>()),
+            crate::native::precision::F64
+        );
+        assert_eq!(
+            record(table_of::<DualHost>()),
+            crate::native::precision::BOTH
+        );
+        for table in [
+            super::table(),
+            table_of::<WideHost>(),
+            table_of::<DualHost>(),
+        ] {
+            assert_eq!(table.byte_size as usize, size_of::<RavetPluginEntryV1>());
+        }
+    }
+
+    #[test]
+    fn f32_products_reject_f64_host_buffers() {
+        let table = super::table();
+        let instance = (table.create)();
+        // SAFETY: valid instance and configuration.
+        unsafe {
+            assert_eq!(
+                (table.prepare_precision)(instance, &config(16, (2, 2)), 64),
+                1
+            );
+            assert_eq!(
+                (table.prepare_precision)(instance, &config(16, (2, 2)), 48),
+                1
+            );
+            assert_eq!(
+                (table.prepare_precision)(instance, &config(16, (2, 2)), 32),
+                0
+            );
+            (table.destroy)(instance);
+        }
+    }
+
+    #[test]
+    fn f64_products_process_in_f64_behind_f32_host_buffers() {
+        let table = table_of::<WideHost>();
+        let instance = prepared(table, 32);
+        let input = [0.1f32, -1.5, 3.0e-3];
+        let (code, output) = block(table, instance, &input);
+        assert_eq!(code, 0);
+        // Widened exactly, processed in f64 (+8), narrowed to the nearest f32.
+        let expected: Vec<f32> = input.iter().map(|x| (f64::from(*x) + 8.0) as f32).collect();
+        assert_eq!(output, expected);
+        assert_eq!(timing(table, instance), 64);
+        // The prepared host precision is binding: f64 buffers are rejected.
+        let (code, output) = block(table, instance, &[0.1f64]);
+        assert_eq!((code, output), (1, vec![0.0]));
+        // SAFETY: created by this table.
+        unsafe { (table.destroy)(instance) };
+    }
+
+    #[test]
+    fn f64_products_take_f64_host_buffers_directly() {
+        let table = table_of::<WideHost>();
+        let instance = prepared(table, 64);
+        let input = [0.1f64, 1.0e-300, -2.0];
+        let (code, output) = block(table, instance, &input);
+        assert_eq!(code, 0);
+        assert_eq!(output, [0.1 + 8.0, 1.0e-300 + 8.0, 6.0]);
+        // Precision beyond f32 survives: 0.1 + 8 is not an f32 value.
+        assert_ne!(output[0], f64::from((0.1f64 + 8.0) as f32));
+        let (code, output) = block(table, instance, &[0.5f32]);
+        assert_eq!((code, output), (1, vec![0.0]));
+        // SAFETY: created by this table.
+        unsafe { (table.destroy)(instance) };
+    }
+
+    #[test]
+    fn both_follows_the_host_precision_and_switches_on_prepare() {
+        let table = table_of::<DualHost>();
+        let instance = prepared(table, 32);
+        assert_eq!(block(table, instance, &[1.0f32]), (0, vec![5.0]));
+        assert_eq!(timing(table, instance), 32);
+        // SAFETY: valid instance; processing has stopped.
+        let code = unsafe { (table.prepare_precision)(instance, &config(16, (1, 1)), 64) };
+        assert_eq!(code, 0);
+        assert_eq!(block(table, instance, &[1.0f64]), (0, vec![9.0]));
+        assert_eq!(timing(table, instance), 64);
+        // SAFETY: valid instance; processing has stopped.
+        let code = unsafe { (table.prepare)(instance, &config(16, (1, 1))) };
+        assert_eq!(code, 0);
+        assert_eq!(block(table, instance, &[1.0f32]), (0, vec![5.0]));
+        // SAFETY: created by this table.
+        unsafe { (table.destroy)(instance) };
+    }
+}
+
+/// Product data owned by a stateful instance: a block counter its processors
+/// advance, saved as extra state, and an editor session reporting it.
+#[derive(Default)]
+struct Machine {
+    blocks: std::sync::atomic::AtomicU64,
+    /// `load_extra` rejects state while set.
+    refuse: AtomicBool,
+}
+struct MachineSession {
+    machine: Arc<Machine>,
+    sent: Option<u64>,
+}
+impl EditorSession for MachineSession {
+    fn message(&mut self, data: &serde_json::Value) -> Option<serde_json::Value> {
+        let add = data["add"].as_u64()?;
+        let blocks = self.machine.blocks.fetch_add(add, Ordering::AcqRel) + add;
+        Some(serde_json::json!({ "added": add, "blocks": blocks }))
+    }
+    fn update(&mut self) -> Option<serde_json::Value> {
+        let blocks = self.machine.blocks.load(Ordering::Acquire);
+        (self.sent != Some(blocks)).then(|| {
+            self.sent = Some(blocks);
+            serde_json::json!({ "blocks": blocks })
+        })
+    }
+}
+struct MachineInstance(Arc<Machine>);
+impl InstanceState for MachineInstance {
+    fn save_extra(&self) -> Result<Vec<u8>, StateError> {
+        Ok(self.0.blocks.load(Ordering::Acquire).to_le_bytes().to_vec())
+    }
+    fn load_extra(&self, extra: &[u8]) -> Result<(), StateError> {
+        if self.0.refuse.load(Ordering::Acquire) {
+            return Err(StateError::Rejected);
+        }
+        // State without extra data leaves the machine as it is.
+        if !extra.is_empty() {
+            let bytes = <[u8; 8]>::try_from(extra).map_err(|_| StateError::Malformed)?;
+            self.0
+                .blocks
+                .store(u64::from_le_bytes(bytes), Ordering::Release);
+        }
+        Ok(())
+    }
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>> {
+        Some(Box::new(MachineSession {
+            machine: self.0.clone(),
+            sent: None,
+        }))
+    }
+}
+impl crate::Instance<Counter> for MachineInstance {
+    fn processor(&self) -> Counter {
+        Counter {
+            machine: self.0.clone(),
+            gain: 1.0,
+        }
+    }
+}
+/// Counts processed blocks into its instance's machine and applies gain.
+struct Counter {
+    machine: Arc<Machine>,
+    gain: f32,
+}
+impl Processor<f32> for Counter {
+    fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        for event in block.events.iter() {
+            if let EventData::ParameterValue { id, value } = event.data
+                && id.0 == GAIN
+            {
+                self.gain = value;
+            }
+        }
+        if block.audio.frames() > 0 {
+            self.machine.blocks.fetch_add(1, Ordering::AcqRel);
+        }
+        for channel in 0..block.audio.output_channels() {
+            for frame in 0..block.audio.frames() {
+                let input = block.audio.input(channel).map_or(0.0, |c| c[frame]);
+                block.audio.output_mut(channel).unwrap()[frame] = input * self.gain;
+            }
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {}
+}
+struct StatefulPlugin;
+impl PluginExport for StatefulPlugin {
+    type Processor = Counter;
+    const PRODUCT: Product<'static> = Product::new(
+        "Stateful Test",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.stateful-test",
+        Category::Effect,
+        StateFormat {
+            tag: *b"RVTSTF01",
+            version: 1,
+        },
+    )
+    .with_parameters(&[Parameter::linear("gain", "Gain", 0.0, 2.0, 1.0).with_id(GAIN)])
+    .with_editor(Editor {
+        html: "<p>test</p>",
+        width: 300,
+        height: 200,
+        resizable: false,
+    });
+    fn create() -> Counter {
+        Self::create_instance().processor()
+    }
+    fn create_instance() -> Arc<dyn crate::Instance<Counter>> {
+        Arc::new(MachineInstance(Arc::new(Machine::default())))
+    }
+}
+struct StatefulHost;
+impl NativeExport for StatefulHost {
+    type Plugin = StatefulPlugin;
+    type Kernel = crate::Kernel<0>;
+    fn statics() -> Option<&'static NativeStatics> {
+        static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+        STATICS
+            .get_or_init(NativeStatics::new::<StatefulHost>)
+            .as_ref()
+    }
+}
+
+mod stateful {
+    use super::*;
+
+    fn table() -> &'static RavetPluginEntryV1 {
+        // SAFETY: a nonnull table lives as long as the library.
+        unsafe { entry::<StatefulHost>().as_ref() }.expect("table")
+    }
+    fn create() -> *mut c_void {
+        let table = table();
+        let instance = (table.create)();
+        assert!(!instance.is_null());
+        // SAFETY: valid instance and configuration.
+        assert_eq!(unsafe { (table.prepare)(instance, &config(64, (2, 2))) }, 0);
+        instance
+    }
+    fn machine(instance: *mut c_void) -> Arc<Machine> {
+        // SAFETY: test-only access to an instance created by this table.
+        let owner = unsafe { &*instance.cast::<Instance<StatefulPlugin>>() };
+        // SAFETY: no processing runs while the test inspects the instance.
+        let audio = unsafe { &*owner.audio.get() };
+        audio
+            .processor
+            .as_ref()
+            .unwrap()
+            .processor()
+            .processor()
+            .machine
+            .clone()
+    }
+    fn run(instance: *mut c_void) -> Vec<f32> {
+        let input = [1.0f32; 8];
+        let mut output = [vec![0.0f32; 8], vec![0.0f32; 8]];
+        let inputs = [input.as_ptr(), input.as_ptr()];
+        let outputs = [output[0].as_mut_ptr(), output[1].as_mut_ptr()];
+        let bus = NativeProcessorBusV1 {
+            input_channels: 2,
+            output_channels: 2,
+            inputs: inputs.as_ptr().cast(),
+            outputs: outputs.as_ptr().cast(),
+        };
+        let mut result = NativeProcessorResultV1 {
+            status: 0,
+            event_count: 0,
+        };
+        // SAFETY: every pointer is valid for the declared shape.
+        let code = unsafe {
+            (table().process)(
+                instance,
+                &bus,
+                1,
+                8,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                &mut result,
+            )
+        };
+        assert_eq!(code, 0);
+        output[0].clone()
+    }
+    fn save(instance: *mut c_void) -> Vec<u8> {
+        let mut length = 0;
+        // SAFETY: valid instance and buffers.
+        unsafe {
+            assert_eq!(
+                (table().save_state)(instance, ptr::null_mut(), 0, &mut length),
+                0
+            );
+            let mut bytes = vec![0; length as usize];
+            assert_eq!(
+                (table().save_state)(instance, bytes.as_mut_ptr(), length, &mut length),
+                0
+            );
+            bytes.truncate(length as usize);
+            bytes
+        }
+    }
+    fn load(instance: *mut c_void, bytes: &[u8]) -> i32 {
+        // SAFETY: valid instance and bytes.
+        unsafe { (table().load_state)(instance, bytes.as_ptr(), bytes.len() as u32) }
+    }
+
+    #[test]
+    fn extra_state_round_trips_with_the_parameters() {
+        let source = create();
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().set_value)(source, 0, 0.5) }, 0);
+        for _ in 0..3 {
+            run(source);
+        }
+        assert_eq!(machine(source).blocks.load(Ordering::Acquire), 3);
+        let bytes = save(source);
+        let product = StatefulPlugin::PRODUCT.resolve().unwrap();
+        let restored = state::restore(&product, &bytes, &state::NoHooks).unwrap();
+        assert_eq!(restored.values, [0.5]);
+        assert_eq!(restored.extra, 3u64.to_le_bytes());
+
+        let target = create();
+        assert_eq!(load(target, &bytes), 0);
+        assert_eq!(machine(target).blocks.load(Ordering::Acquire), 3);
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().get_value)(target, 0) }, 0.5);
+        // The processor shares the restored machine and gets the restored gain.
+        assert_eq!(run(target), [0.5; 8]);
+        assert_eq!(machine(target).blocks.load(Ordering::Acquire), 4);
+        destroy_both(source, target);
+    }
+
+    #[test]
+    fn a_copy_returns_the_bytes_its_size_query_encoded() {
+        let instance = create();
+        let mut length = 0;
+        // SAFETY: valid instance and buffers.
+        unsafe {
+            assert_eq!(
+                (table().save_state)(instance, ptr::null_mut(), 0, &mut length),
+                0
+            );
+            run(instance); // the machine changes between the two calls
+            let mut bytes = vec![0; length as usize];
+            let mut written = 0;
+            assert_eq!(
+                (table().save_state)(instance, bytes.as_mut_ptr(), length, &mut written),
+                0
+            );
+            assert_eq!(written, length);
+            let product = StatefulPlugin::PRODUCT.resolve().unwrap();
+            let restored = state::restore(&product, &bytes, &state::NoHooks).unwrap();
+            assert_eq!(
+                restored.extra,
+                0u64.to_le_bytes(),
+                "state at the size query"
+            );
+            // The next save sees the change.
+            let restored = state::restore(&product, &save(instance), &state::NoHooks).unwrap();
+            assert_eq!(restored.extra, 1u64.to_le_bytes());
+            // A copy into too small a buffer reports the size and keeps the bytes.
+            let mut small = [0u8; 4];
+            assert_eq!(
+                (table().save_state)(instance, small.as_mut_ptr(), 4, &mut written),
+                1
+            );
+            assert_eq!(written, length);
+            let mut bytes = vec![0; length as usize];
+            assert_eq!(
+                (table().save_state)(instance, bytes.as_mut_ptr(), length, &mut written),
+                0
+            );
+        }
+        destroy_single(instance);
+    }
+
+    #[test]
+    fn rejected_extra_state_applies_nothing() {
+        let source = create();
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().set_value)(source, 0, 2.0) }, 0);
+        run(source);
+        let bytes = save(source);
+        let target = create();
+        machine(target).refuse.store(true, Ordering::Release);
+        assert_eq!(load(target, &bytes), 1);
+        assert_eq!(machine(target).blocks.load(Ordering::Acquire), 0);
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().get_value)(target, 0) }, 1.0);
+        // State saved without extra data keeps the machine.
+        machine(target).refuse.store(false, Ordering::Release);
+        run(target);
+        let product = StatefulPlugin::PRODUCT.resolve().unwrap();
+        let plain = state::encode(&product, &[2.0], &[]).unwrap();
+        assert_eq!(load(target, &plain), 0);
+        assert_eq!(machine(target).blocks.load(Ordering::Acquire), 1);
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().get_value)(target, 0) }, 2.0);
+        destroy_both(source, target);
+    }
+
+    #[test]
+    fn editor_sessions_reach_the_instance() {
+        use ravet_webview::Callbacks;
+        let instance = create();
+        // SAFETY: test-only access to the instance's shared state.
+        let owner = unsafe { &*instance.cast::<Instance<StatefulPlugin>>() };
+        let mut bridge = crate::editor_host::bridge(NativeTarget {
+            shared: owner.shared.clone(),
+            instance: owner.product.clone(),
+        });
+        bridge.message(r#"{"type":"ready","protocol":1}"#);
+        assert!(bridge.snapshot().unwrap().contains("\"info\""));
+        assert!(bridge.snapshot().unwrap().contains("\"snapshot\""));
+        assert_eq!(
+            bridge.snapshot().unwrap(),
+            r#"{"data":{"blocks":0},"type":"product"}"#
+        );
+        // Unchanged: the parameter snapshot again (the web view skips repeats).
+        assert!(bridge.snapshot().unwrap().contains("\"snapshot\""));
+        // A reply comes before updates.
+        bridge.message(r#"{"type":"product","data":{"add":5}}"#);
+        assert_eq!(
+            bridge.snapshot().unwrap(),
+            r#"{"data":{"added":5,"blocks":5},"type":"product"}"#
+        );
+        // Parameter changes take precedence over product updates.
+        run(instance);
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table().set_value)(instance, 0, 0.25) }, 0);
+        assert!(bridge.snapshot().unwrap().contains("0.25"));
+        assert_eq!(
+            bridge.snapshot().unwrap(),
+            r#"{"data":{"blocks":6},"type":"product"}"#
+        );
+        // A reloaded page gets a new session, which sends everything again.
+        bridge.message(r#"{"type":"ready","protocol":1}"#);
+        assert!(bridge.snapshot().unwrap().contains("\"info\""));
+        assert!(bridge.snapshot().unwrap().contains("\"snapshot\""));
+        assert_eq!(
+            bridge.snapshot().unwrap(),
+            r#"{"data":{"blocks":6},"type":"product"}"#
+        );
+        drop(bridge);
+        destroy_single(instance);
+    }
+
+    #[test]
+    fn a_recreated_processor_keeps_the_instance() {
+        let instance = create();
+        run(instance);
+        // SAFETY: test-only; mark the instance faulted as a panic would.
+        unsafe { &*instance.cast::<Instance<StatefulPlugin>>() }
+            .shared
+            .fault
+            .store(true, Ordering::Release);
+        // SAFETY: valid instance and configuration.
+        assert_eq!(
+            unsafe { (table().prepare)(instance, &config(64, (2, 2))) },
+            0
+        );
+        run(instance);
+        assert_eq!(machine(instance).blocks.load(Ordering::Acquire), 2);
+        destroy_single(instance);
+    }
+
+    fn destroy_single(instance: *mut c_void) {
+        // SAFETY: created by this table.
+        unsafe { (table().destroy)(instance) };
+    }
+    fn destroy_both(a: *mut c_void, b: *mut c_void) {
+        destroy_single(a);
+        destroy_single(b);
+    }
 }

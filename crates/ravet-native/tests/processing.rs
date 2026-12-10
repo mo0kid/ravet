@@ -497,3 +497,82 @@ fn instrument_without_inputs_generates_completion_and_initializes_every_output()
     assert_eq!(&y[..8], &[0.25; 8]);
     assert_eq!(&y[8..], &[91.; 2]);
 }
+
+/// Adds 8 in f64 or 4 in f32, so outputs show the internal precision.
+#[derive(Default)]
+struct Offset(Option<ProcessConfig>);
+macro_rules! offset {
+    ($sample:ty, $amount:expr) => {
+        impl Processor<$sample> for Offset {
+            fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+                self.0 = Some(config);
+                Ok(())
+            }
+            fn deactivate(&mut self) {
+                self.0 = None;
+            }
+            fn reset(&mut self) {}
+            fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, $sample>) -> ProcessStatus {
+                self.0.unwrap().validate_block(block).unwrap();
+                for frame in 0..block.audio.frames() {
+                    let input = block.audio.input(0).unwrap()[frame];
+                    block.audio.output_mut(0).unwrap()[frame] = input + $amount;
+                }
+                ProcessStatus::Continue
+            }
+        }
+    };
+}
+offset!(f32, 4.0);
+offset!(f64, 8.0);
+
+fn mono_config() -> ProcessConfig {
+    ProcessConfig::new(48_000.0, 8, 0, AudioLayout::MONO).unwrap()
+}
+
+#[test]
+fn host_buffers_convert_to_and_from_internal_precision() {
+    // f32 host buffers, f64 processing: exact widening, nearest narrowing,
+    // in place (the output aliases the input).
+    let mut processor = Offset::default();
+    let mut adapter = NativeAudioAdapter::<f64>::prepare(&mut processor, mono_config()).unwrap();
+    let mut samples = [0.1f32, -1.5, 3.0e-3, f32::MAX];
+    let expected = samples.map(|x| (f64::from(x) + 8.0) as f32);
+    let input = [samples.as_ptr()];
+    let output = [samples.as_mut_ptr()];
+    let bus = NativePlanarBus::<f32> {
+        input_channels: 1,
+        output_channels: 1,
+        inputs: input.as_ptr(),
+        outputs: output.as_ptr(),
+    };
+    // SAFETY: the arrays cover one channel of four frames; aliasing is permitted.
+    let report = unsafe {
+        adapter.process_native_from(&mut processor, &[bus], 4, &[], Transport::default())
+    };
+    assert_eq!(report.status, ProcessStatus::Continue);
+    assert_eq!(samples, expected);
+
+    // f64 host buffers, f32 processing: inputs narrow, results widen exactly.
+    let mut adapter = NativeAudioAdapter::<f32>::prepare(&mut processor, mono_config()).unwrap();
+    let source = [0.1f64, 1.0e300, 1.0e-300];
+    let mut destination = [9.0f64; 3];
+    let input = [source.as_ptr()];
+    let output = [destination.as_mut_ptr()];
+    let bus = NativePlanarBus::<f64> {
+        input_channels: 1,
+        output_channels: 1,
+        inputs: input.as_ptr(),
+        outputs: output.as_ptr(),
+    };
+    // SAFETY: the arrays cover one channel of three frames.
+    let report = unsafe {
+        adapter.process_native_from(&mut processor, &[bus], 3, &[], Transport::default())
+    };
+    assert_eq!(report.status, ProcessStatus::Continue);
+    assert_eq!(
+        destination,
+        [f64::from(0.1f32 + 4.0), f64::INFINITY, 4.0],
+        "beyond the f32 range becomes infinite; below it rounds to zero"
+    );
+}

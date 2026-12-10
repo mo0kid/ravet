@@ -6,7 +6,7 @@
 namespace ravet::auv2 {
 // Fail at construction, before any host-visible object borrows a partial table.
 inline const RavetPluginEntryV1 &checked(const RavetPluginEntryV1 *entry) {
-    if (!entry || entry->version != 1 || entry->byte_size < sizeof(*entry) || !entry->product ||
+    if (!entry || entry->version != 1 || entry->byte_size < RAVET_PLUGIN_ENTRY_V1_BASE_SIZE || !entry->product ||
         !entry->parameter || !entry->parameter_index || !entry->value_to_text || !entry->text_to_value ||
         !entry->normalize || !entry->denormalize || !entry->create || !entry->destroy ||
         !entry->get_value || !entry->set_value || !entry->save_state || !entry->load_state ||
@@ -26,7 +26,7 @@ inline const RavetPluginEntryV1 &checked(const RavetPluginEntryV1 *entry) {
             bool(p.layouts[i].inputs) != bool(p.layouts[0].inputs))
             throw std::runtime_error("AUv2 requires 0..64 input and 1..64 output channels");
     // Auxiliary buses become extra AU input/output elements after the main ones.
-    if (p.auxiliary_count > 8 || bool(p.auxiliary_count) != bool(p.auxiliaries))
+    if (p.auxiliary_count > 16 || bool(p.auxiliary_count) != bool(p.auxiliaries))
         throw std::runtime_error("invalid RAVET auxiliary bus list");
     for (uint32_t i = 0; i < p.auxiliary_count; ++i) {
         const auto &bus = p.auxiliaries[i];

@@ -64,7 +64,7 @@ template <class R, class F> R guarded(R failure, F &&body) noexcept {
     }
 }
 
-// The auxiliary bus records as RavetPlugin.h defines them: at most 8; each
+// The auxiliary bus records as RavetPlugin.h defines them: at most 16; each
 // named (nonblank, at most 64 bytes, unique) with 0..64 inputs and outputs,
 // not both 0.
 bool validAuxiliaries(const RavetPluginProductV1 &product) {
@@ -87,7 +87,7 @@ bool validAuxiliaries(const RavetPluginProductV1 &product) {
 
 bool valid(const RavetPluginEntryV1 *table) {
     return table && table->version == RAVET_PLUGIN_VERSION_1 &&
-           table->byte_size >= sizeof(RavetPluginEntryV1) && table->product &&
+           table->byte_size >= RAVET_PLUGIN_ENTRY_V1_BASE_SIZE && table->product &&
            table->product->layout_count && table->product->layouts && validAuxiliaries(*table->product);
 }
 
@@ -274,7 +274,11 @@ BusPlan busPlan(const RavetPluginEntryV1 &table, const RavetPluginLayoutV1 &layo
     }
     // AAX reports the key as an index into the main input array; give layouts
     // without a main input one, so a connected key's index is never 0.
-    if (plan.sideChain && !layout.inputs) plan.hostInputs = layout.outputs;
+    // Pro Tools also lists no instrument whose input stem is None (it caches
+    // the stems as unknown and leaves the plug-in out of the menus), so a
+    // 0-input instrument declares its output stem as its input, as JUCE does.
+    // The declared input is never passed to the processor.
+    if ((plan.sideChain || product.note_input) && !layout.inputs) plan.hostInputs = layout.outputs;
     return plan;
 }
 
@@ -385,7 +389,6 @@ AAX_Result Parameters::initialize() {
     prepareBuses(*layout);
 
     RavetNativeProcessorConfigV1 config{};
-    config.version = 1;
     config.maximum_frames = kMaximumFrames;
     config.maximum_events = kMaximumEvents;
     config.maximum_output_events = product.note_output ? kMaximumEvents : 0;
@@ -394,6 +397,7 @@ AAX_Result Parameters::initialize() {
     config.buses[0] = {layout->inputs, layout->outputs};
     for (uint32_t i = 0; i < owner_->plan.count; ++i)
         config.buses[1 + i] = {owner_->plan.buses[i].inputs, owner_->plan.buses[i].outputs};
+    config.version = RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(config.bus_count);
     if (table_->prepare(owner_->instance, &config) != 0) return AAX_ERROR_INVALID_ARGUMENT;
     prepared_ = true;
 

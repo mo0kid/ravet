@@ -32,7 +32,7 @@ constexpr AAX_CTypeID kStateChunkId = 0x52765374;
 // inputs, MIDI in, MIDI out and the side-chain index, each only when used.
 constexpr uint32_t kMaximumFields = 7;
 // Auxiliary buses in RavetPlugin.h, and buses per processor block.
-constexpr uint32_t kMaximumAuxiliaries = 8;
+constexpr uint32_t kMaximumAuxiliaries = 16;
 constexpr uint32_t kMaximumBuses = 1 + kMaximumAuxiliaries;
 constexpr uint32_t kMaximumAuxiliaryChannels = 64;
 

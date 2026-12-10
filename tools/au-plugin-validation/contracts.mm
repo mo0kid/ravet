@@ -221,6 +221,53 @@ static void sidechainContracts(AudioComponent component, void (*stats)(uint32_t 
     okay(AudioComponentInstanceDispose(unit), "aux dispose");
     std::cout << "PASS AUv2 auxiliary buses: element map/names, fixed formats, shared rate, silent/connected/failing sidechain, one process per cycle\n";
 }
+// Sixteen stereo output-only buses (mock "stems", see mock.cpp): output
+// elements 1..16 named after the buses with fixed stereo formats, and one
+// process per cycle serving every element, whatever order the host pulls.
+static void stemsContracts(AudioComponent component, void (*stats)(uint32_t *)) {
+    AudioUnit unit = nullptr; okay(AudioComponentInstanceNew(component, &unit), "stems create");
+    require(elementCount(unit, kAudioUnitScope_Input) == 0 && elementCount(unit, kAudioUnitScope_Output) == 17,
+        "main output plus sixteen stem elements");
+    for (UInt32 k = 1; k <= 16; ++k) {
+        CFStringRef name = nullptr; UInt32 size = sizeof(name);
+        okay(AudioUnitGetProperty(unit, kAudioUnitProperty_ElementName, kAudioUnitScope_Output, k, &name, &size), "stem name");
+        const auto expected = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("Out %u"), unsigned(k));
+        require(name && CFEqual(name, expected), "stem names from bus names"); CFRelease(name); CFRelease(expected);
+        AudioStreamBasicDescription value{}; size = sizeof(value);
+        okay(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, k, &value, &size), "stem format");
+        require(value.mChannelsPerFrame == 2, "stereo stems");
+    }
+    AudioStreamBasicDescription format{}; format.mSampleRate = 48000.; format.mFormatID = kAudioFormatLinearPCM;
+    format.mFormatFlags = UInt32(kAudioFormatFlagsNativeFloatPacked) | UInt32(kAudioFormatFlagIsNonInterleaved);
+    format.mBytesPerPacket = format.mBytesPerFrame = 4; format.mFramesPerPacket = 1; format.mChannelsPerFrame = 2; format.mBitsPerChannel = 32;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, sizeof(format)), "stems main format");
+    UInt32 maximum = 64;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maximum, sizeof(maximum)), "stems maximum frames");
+    okay(AudioUnitInitialize(unit), "stems prepare (seventeen buses)");
+    std::array<std::array<float, 65>, 34> samples{};
+    struct Stereo { UInt32 count; AudioBuffer buffers[2]; };
+    std::array<Stereo, 17> lists{};
+    for (UInt32 k = 0; k < 17; ++k) lists[k] = {2, {{1, 256, samples[2 * k].data()}, {1, 256, samples[2 * k + 1].data()}}};
+    AudioTimeStamp time{}; time.mFlags = kAudioTimeStampSampleTimeValid;
+    uint32_t counts[8]{}; stats(counts); const auto before = counts[6];
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        for (auto &channel : samples) channel.fill(99.f);
+        for (UInt32 i = 0; i < 17; ++i) {
+            const UInt32 k = cycle ? 16 - i : i;  // forward, then stems first
+            AudioUnitRenderActionFlags flags = 0;
+            okay(AudioUnitRender(unit, &flags, &time, k, 64, reinterpret_cast<AudioBufferList *>(&lists[k])), "stems render");
+        }
+        stats(counts); require(counts[6] == before + uint32_t(cycle) + 1, "one process call serves all seventeen elements");
+        require(samples[0][0] == .25f && samples[1][63] == .25f && samples[0][64] == 99.f, "main output");
+        for (UInt32 k = 1; k <= 16; ++k)
+            require(samples[2 * k][0] == float(k) / 32.f && samples[2 * k + 1][63] == float(k) / 32.f && samples[2 * k][64] == 99.f,
+                "each stem element renders its bus");
+        time.mSampleTime += 64;
+    }
+    okay(AudioUnitUninitialize(unit), "stems uninitialize");
+    okay(AudioComponentInstanceDispose(unit), "stems dispose");
+    std::cout << "PASS AUv2 sixteen stereo output buses: element names/formats, one process per cycle in any pull order\n";
+}
 int main(int argc, char **argv) {
     @autoreleasepool { try {
         require(argc == 2 || argc == 3, "usage: contracts component-path [real]");
@@ -447,6 +494,7 @@ int main(int argc, char **argv) {
             if (description.componentSubType == 0x52764331 || description.componentSubType == 0x52764e31)
                 inputlessContracts(component, stats, true);
             if (description.componentSubType == 0x52764731) inputlessContracts(component, stats, false);
+            if (description.componentSubType == 0x52764f31) stemsContracts(component, stats);
         }
         std::cout << "PASS generic AUv2 " << (real ? "product metadata/render (instrument MIDI/timing or effect editor lifetime)" :
             "mock metadata/stereo+mono/state/schedules/timing/transport/MIDI/editor lifetime/MAIN dispatch") << " (3 lifecycle cycles)\n";

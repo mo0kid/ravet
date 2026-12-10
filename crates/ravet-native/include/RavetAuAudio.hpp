@@ -11,9 +11,13 @@
 
 namespace ravet::au {
 template <typename Sample> class NativeAuAudioBusMapFor;
+// Main plus sixteen auxiliaries, at most 576 channels per direction in total.
+constexpr uint32_t kNativeAuMaxBuses = RAVET_NATIVE_PROCESSOR_MAX_BUSES;
+constexpr uint32_t kNativeAuMaxTotalChannels = RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS;
 // Caller-owned fixed storage for native planar pointer arrays. Copies retarget
 // native views to their own storage. Keep the block alive and exclusively owned
 // through backend use; do not remap it while any backend borrows its views.
+// Channel pointers of all buses share one pool per direction, bus after bus.
 template <typename Sample> class NativeAuAudioBlockFor final {
     static_assert(std::is_same<Sample,float>::value || std::is_same<Sample,double>::value, "Native AU samples must be float or double");
 public:
@@ -32,16 +36,18 @@ public:
 private:
     friend class NativeAuAudioBusMapFor<Sample>;
     uint32_t count_ = 0, frames_ = 0;
-    std::array<RavetNativeBusLayoutV1, 9> layouts_{};
-    std::array<std::array<const Sample *, 64>, 9> inputs_{};
-    std::array<std::array<Sample *, 64>, 9> outputs_{};
-    std::array<RavetNativeProcessorBusV1, 9> views_{};
+    std::array<RavetNativeBusLayoutV1, kNativeAuMaxBuses> layouts_{};
+    std::array<const Sample *, kNativeAuMaxTotalChannels> inputs_{};
+    std::array<Sample *, kNativeAuMaxTotalChannels> outputs_{};
+    std::array<RavetNativeProcessorBusV1, kNativeAuMaxBuses> views_{};
     void retarget() {
         views_ = {};
+        uint32_t in = 0, out = 0;
         for (uint32_t i = 0; i < count_; ++i) {
             views_[i] = {layouts_[i].inputs, layouts_[i].outputs,
-                frames_ && layouts_[i].inputs ? inputs_[i].data() : nullptr,
-                frames_ && layouts_[i].outputs ? outputs_[i].data() : nullptr};
+                frames_ && layouts_[i].inputs ? inputs_.data() + in : nullptr,
+                frames_ && layouts_[i].outputs ? outputs_.data() + out : nullptr};
+            in += layouts_[i].inputs; out += layouts_[i].outputs;
         }
     }
 };
@@ -61,14 +67,18 @@ template <typename Sample> class NativeAuAudioBusMapFor final {
     static_assert(std::is_same<Sample,float>::value || std::is_same<Sample,double>::value, "Native AU samples must be float or double");
 public:
     bool configure(const RavetNativeProcessorConfigV1 &config) {
-        if (config.version != 1 || config.reserved || !config.bus_count || config.bus_count > 9 ||
+        const uint32_t capacity = ravet_native_processor_config_buses(config.version);
+        if (config.reserved || !config.bus_count || config.bus_count > capacity ||
             !config.maximum_frames || config.maximum_frames > 65536 || config.maximum_events > 1024 ||
             config.maximum_output_events > 1024 || !native::scalar::finite(config.sample_rate) || config.sample_rate <= 0.) return false;
         NativeAuAudioBusMapFor<Sample> next; next.count_ = config.bus_count; next.frames_ = config.maximum_frames;
-        for (uint32_t i = 0; i < 9; ++i) {
+        uint32_t totalInputs = 0, totalOutputs = 0;
+        for (uint32_t i = 0; i < capacity; ++i) {
             const auto layout = config.buses[i];
             if (i >= config.bus_count) { if (layout.inputs || layout.outputs) return false; continue; }
             if (layout.inputs > 64 || layout.outputs > 64 || (!layout.inputs && !layout.outputs)) return false;
+            totalInputs += layout.inputs; totalOutputs += layout.outputs;
+            if (totalInputs > kNativeAuMaxTotalChannels || totalOutputs > kNativeAuMaxTotalChannels) return false;
             next.layouts_[i] = layout;
             next.inputs_[i] = layout.inputs ? int32_t(next.inputCount_++) : -1;
             next.outputs_[i] = layout.outputs ? int32_t(next.outputCount_++) : -1;
@@ -97,7 +107,8 @@ public:
             (inputCount && !range(inputs, alignof(AudioBufferList *), uintptr_t(inputCount) * sizeof(AudioBufferList *))) ||
             (outputCount && !range(outputs, alignof(AudioBufferList *), uintptr_t(outputCount) * sizeof(AudioBufferList *))))) return false;
         NativeAuAudioBlockFor<Sample> next; next.count_ = count_; next.frames_ = frames; next.layouts_ = layouts_;
-        std::array<Range, 576> ranges{}; size_t used = 0;
+        std::array<Range, kNativeAuMaxTotalChannels> ranges{}; size_t used = 0;
+        uint32_t inputStart = 0, outputStart = 0;
         for (uint32_t i = 0; i < count_; ++i) {
             if (omitted) continue;
             if (inputs_[i] >= 0) {
@@ -106,9 +117,10 @@ public:
                 for (uint32_t c = 0; c < layouts_[i].inputs; ++c) {
                     const auto &buffer = list->mBuffers[c];
                     if (!samples(buffer, frames)) return false;
-                    if (frames) next.inputs_[i][c] = static_cast<const Sample *>(buffer.mData);
+                    if (frames) next.inputs_[inputStart + c] = static_cast<const Sample *>(buffer.mData);
                 }
             }
+            inputStart += layouts_[i].inputs;
             if (outputs_[i] >= 0) {
                 const auto list = outputs[outputs_[i]];
                 if (!listShape(list, layouts_[i].outputs)) return false;
@@ -116,12 +128,13 @@ public:
                     const auto &buffer = list->mBuffers[c];
                     if (!samples(buffer, frames)) return false;
                     if (frames) {
-                        next.outputs_[i][c] = static_cast<Sample *>(buffer.mData);
+                        next.outputs_[outputStart + c] = static_cast<Sample *>(buffer.mData);
                         const auto begin = uintptr_t(buffer.mData);
                         ranges[used++] = {begin, begin + uintptr_t(frames) * sizeof(Sample)};
                     }
                 }
             }
+            outputStart += layouts_[i].outputs;
         }
         std::sort(ranges.begin(), ranges.begin() + used, [](const Range &a, const Range &b) { return a.begin < b.begin; });
         for (size_t i = 1; i < used; ++i) if (ranges[i].begin < ranges[i - 1].end) return false;
@@ -144,8 +157,8 @@ private:
         return buffer.mDataByteSize >= bytes && range(buffer.mData, alignof(Sample), bytes);
     }
     uint32_t count_ = 0, frames_ = 0, inputCount_ = 0, outputCount_ = 0;
-    std::array<RavetNativeBusLayoutV1, 9> layouts_{};
-    std::array<int32_t, 9> inputs_{}, outputs_{};
+    std::array<RavetNativeBusLayoutV1, kNativeAuMaxBuses> layouts_{};
+    std::array<int32_t, kNativeAuMaxBuses> inputs_{}, outputs_{};
 };
 using NativeAuAudioBlock = NativeAuAudioBlockFor<float>;
 using NativeAuAudioBusMap = NativeAuAudioBusMapFor<float>;

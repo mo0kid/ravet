@@ -8,8 +8,8 @@
 //!
 //! - **Static data.** Product description, per-format identities, layouts and
 //!   parameter metadata are built once, on the first call of
-//!   `ravet_plugin_v1`, and live as long as the library. An invalid product, or
-//!   one that only implements f64 processing, has no table (`NULL`).
+//!   `ravet_plugin_v1`, and live as long as the library. An invalid product
+//!   has no table (`NULL`).
 //! - **Parameters.** Text uses [`crate::text`], the same formatting as CLAP.
 //!   Normalization uses the parameter's range (scale and steps).
 //! - **Instances.** Each instance owns a [`ParameterCache`], an [`EditQueue`]
@@ -19,7 +19,11 @@
 //!   the next `process` delivers dirty values at offset 0, ahead of the host's
 //!   events. `load_state` replaces the cache; before its next block the
 //!   processor receives every value in a zero-frame block, followed by a reset.
-//! - **Processing.** Samples are 32-bit float. Native buses, events and
+//! - **Processing.** The processor runs at the product's [`Precision`]:
+//!   `process` takes f32 host buffers and `process64` (after
+//!   `prepare_precision` with 64 host bits) f64 buffers. Where host and
+//!   internal precision differ, samples convert while being copied
+//!   ([`ravet_native::HostSample`]). Native buses, events and
 //!   transport are converted with [`ravet_native`]; host buffers are copied
 //!   into prepared scratch, so aliasing hosts are safe. `process` and `reset`
 //!   never allocate, lock or block. Host parameter values need not be exactly
@@ -41,16 +45,20 @@
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
 use crate::{
-    Category, ParameterRole, PluginExport, Precision, ResolvedProduct,
-    export::{Edit, EditQueue, FnHooks, MAXIMUM_STATE_BYTES, ParameterCache},
+    Category, Kernel, ParameterRole, PluginExport, Precision, ResolvedProduct,
+    export::{
+        Edit, EditQueue, FnHooks, Instance as ProductInstance, MAXIMUM_STATE_BYTES, ParameterCache,
+        load_instance, save_instance,
+    },
     policy::{Wrapped, wrap},
-    state,
 };
 use ravet_foundation::{
-    Event, EventData, ParameterId, ParameterScale, ProcessConfig, ProcessStatus, Processor, Tail,
-    Transport,
+    Event, EventData, ParameterId, ParameterScale, ProcessConfig, ProcessError, ProcessStatus,
+    Processor, Sample, Tail, Transport,
 };
-use ravet_native::{NativeAudioAdapter, NativePlanarBus, encode_native_events};
+use ravet_native::{
+    HostSample, NativeAudioAdapter, NativePlanarBus, NativeProcessReport, encode_native_events,
+};
 /// The processor, event and transport records the table shares with
 /// `RavetNativeProcessor.h`, `RavetNativeEvent.h` and `RavetNativeTransport.h`.
 pub use ravet_native::{
@@ -132,7 +140,7 @@ pub struct RavetPluginAuxiliaryBusV1 {
     pub outputs: u32,
 }
 
-/// Most buses a native block carries: the main bus and eight auxiliaries.
+/// Most buses a native block carries: the main bus and sixteen auxiliaries.
 const MAXIMUM_BUSES: usize = 1 + ravet_foundation::MAXIMUM_AUXILIARY_BUSES;
 
 /// `RavetPluginProductV1`.
@@ -165,7 +173,9 @@ pub struct RavetPluginProductV1 {
     pub editor_width: u32,
     pub editor_height: u32,
     pub editor_resizable: u32,
-    pub reserved: u32,
+    /// [`precision`]: the processor's internal precision. Formerly reserved
+    /// (zero, which is f32).
+    pub precision: u32,
 }
 
 /// `RavetPluginParameterV1`.
@@ -236,6 +246,303 @@ pub struct RavetPluginEntryV1 {
     pub editor_resize: unsafe extern "C" fn(*mut c_void, u32, u32) -> i32,
     pub editor_close: unsafe extern "C" fn(*mut c_void),
     pub editor_idle: unsafe extern "C" fn(*mut c_void),
+    pub prepare_precision:
+        unsafe extern "C" fn(*mut c_void, *const NativeProcessorConfigV1, u32) -> i32,
+    #[allow(clippy::type_complexity)]
+    pub process64: unsafe extern "C" fn(
+        *mut c_void,
+        *const NativeProcessorBusV1,
+        u32,
+        u32,
+        *const NativeEventV1,
+        u32,
+        *const NativeTransportV1,
+        *mut NativeEventV1,
+        u32,
+        *mut NativeProcessorResultV1,
+    ) -> i32,
+}
+
+/// `RavetPluginPrecisionV1`: the product's internal processing precision.
+pub mod precision {
+    pub const F32: u32 = 0;
+    pub const F64: u32 = 1;
+    pub const BOTH: u32 = 2;
+}
+
+/// Prepared native scratch in the processor's internal precision.
+#[doc(hidden)]
+pub struct Engine(EngineKind);
+
+enum EngineKind {
+    F32(NativeAudioAdapter<f32>),
+    F64(NativeAudioAdapter<f64>),
+}
+
+impl Engine {
+    fn configuration(&self) -> ProcessConfig {
+        match &self.0 {
+            EngineKind::F32(adapter) => adapter.configuration(),
+            EngineKind::F64(adapter) => adapter.configuration(),
+        }
+    }
+    fn is_poisoned(&self) -> bool {
+        match &self.0 {
+            EngineKind::F32(adapter) => adapter.is_poisoned(),
+            EngineKind::F64(adapter) => adapter.is_poisoned(),
+        }
+    }
+}
+
+/// A report for a block the selected kernel cannot run.
+fn unsupported<'a>() -> NativeProcessReport<'a> {
+    NativeProcessReport {
+        status: ProcessStatus::Fault(ProcessError::BackendFailure),
+        events: &[],
+    }
+}
+
+/// Host sample precisions the table accepts.
+#[doc(hidden)]
+pub trait NativeHostSample: HostSample<f32> + HostSample<f64> {
+    const F64: bool;
+}
+impl NativeHostSample for f32 {
+    const F64: bool = false;
+}
+impl NativeHostSample for f64 {
+    const F64: bool = true;
+}
+
+/// The processing path of one export precision ([`Kernel`]). Implemented by
+/// RAVET for each [`Precision`]; not intended for direct use.
+#[doc(hidden)]
+pub trait NativeKernel<P>: 'static {
+    /// The internal precision (`true` for f64) for host buffers of the given
+    /// precision, or `None` when the product cannot process them.
+    fn internal_f64(host_f64: bool) -> Option<bool>;
+    /// Prepare `processor` at the internal precision.
+    fn prepare(processor: &mut Wrapped<P>, config: ProcessConfig, f64: bool) -> Option<Engine>;
+    /// Process host buffers of precision `H` with the prepared engine.
+    ///
+    /// # Safety
+    /// As for [`NativeAudioAdapter::process_native_from`].
+    unsafe fn process<'e, H: NativeHostSample>(
+        engine: &'e mut Engine,
+        processor: &mut Wrapped<P>,
+        buses: &[NativePlanarBus<H>],
+        frames: usize,
+        events: &[Event],
+        transport: Transport,
+    ) -> NativeProcessReport<'e>;
+    fn reset(engine: &mut Engine, processor: &mut Wrapped<P>) -> Result<(), ProcessError>;
+    fn deactivate(processor: &mut Wrapped<P>, f64: bool);
+    fn latency(processor: &Wrapped<P>, f64: bool) -> u32;
+    fn tail(processor: &Wrapped<P>, f64: bool) -> Tail;
+}
+
+/// Kernel methods for internal precision `S`.
+macro_rules! precision_methods {
+    ($s:ty, $variant:ident) => {
+        fn prepare_at(processor: &mut Wrapped<P>, config: ProcessConfig) -> Option<Engine> {
+            NativeAudioAdapter::<$s>::prepare(processor, config)
+                .ok()
+                .map(|adapter| Engine(EngineKind::$variant(adapter)))
+        }
+    };
+}
+
+/// f32 internal processing.
+struct At32;
+/// f64 internal processing.
+struct At64;
+
+trait AtPrecision<P> {
+    fn prepare_at(processor: &mut Wrapped<P>, config: ProcessConfig) -> Option<Engine>;
+}
+impl<P> AtPrecision<P> for At32
+where
+    Wrapped<P>: Processor<f32>,
+{
+    precision_methods!(f32, F32);
+}
+impl<P> AtPrecision<P> for At64
+where
+    Wrapped<P>: Processor<f64>,
+{
+    precision_methods!(f64, F64);
+}
+
+/// Run one block on a prepared engine of precision `S`.
+///
+/// # Safety
+/// As for [`NativeAudioAdapter::process_native_from`].
+unsafe fn process_at<'e, S: Sample, H: HostSample<S>, P: Processor<S>>(
+    adapter: &'e mut NativeAudioAdapter<S>,
+    processor: &mut P,
+    buses: &[NativePlanarBus<H>],
+    frames: usize,
+    events: &[Event],
+    transport: Transport,
+) -> NativeProcessReport<'e> {
+    // SAFETY: forwarded under this function's contract.
+    unsafe { adapter.process_native_from(processor, buses, frames, events, transport) }
+}
+
+fn tail_of<S: Sample, P: Processor<S>>(processor: &P) -> Tail {
+    processor.tail()
+}
+fn latency_of<S: Sample, P: Processor<S>>(processor: &P) -> u32 {
+    processor.latency_samples()
+}
+fn deactivate_at<S: Sample, P: Processor<S>>(processor: &mut P) {
+    processor.deactivate();
+}
+
+impl<P: Processor<f32>> NativeKernel<P> for Kernel<0> {
+    fn internal_f64(host_f64: bool) -> Option<bool> {
+        (!host_f64).then_some(false)
+    }
+    fn prepare(processor: &mut Wrapped<P>, config: ProcessConfig, f64: bool) -> Option<Engine> {
+        if f64 {
+            return None;
+        }
+        At32::prepare_at(processor, config)
+    }
+    unsafe fn process<'e, H: NativeHostSample>(
+        engine: &'e mut Engine,
+        processor: &mut Wrapped<P>,
+        buses: &[NativePlanarBus<H>],
+        frames: usize,
+        events: &[Event],
+        transport: Transport,
+    ) -> NativeProcessReport<'e> {
+        match &mut engine.0 {
+            // SAFETY: forwarded under this function's contract.
+            EngineKind::F32(adapter) => unsafe {
+                process_at(adapter, processor, buses, frames, events, transport)
+            },
+            EngineKind::F64(_) => unsupported(),
+        }
+    }
+    fn reset(engine: &mut Engine, processor: &mut Wrapped<P>) -> Result<(), ProcessError> {
+        match &mut engine.0 {
+            EngineKind::F32(adapter) => adapter.reset(processor),
+            EngineKind::F64(_) => Err(ProcessError::BackendFailure),
+        }
+    }
+    fn deactivate(processor: &mut Wrapped<P>, _: bool) {
+        deactivate_at::<f32, _>(processor);
+    }
+    fn latency(processor: &Wrapped<P>, _: bool) -> u32 {
+        latency_of::<f32, _>(processor)
+    }
+    fn tail(processor: &Wrapped<P>, _: bool) -> Tail {
+        tail_of::<f32, _>(processor)
+    }
+}
+
+impl<P: Processor<f64>> NativeKernel<P> for Kernel<1> {
+    fn internal_f64(_: bool) -> Option<bool> {
+        Some(true)
+    }
+    fn prepare(processor: &mut Wrapped<P>, config: ProcessConfig, f64: bool) -> Option<Engine> {
+        if !f64 {
+            return None;
+        }
+        At64::prepare_at(processor, config)
+    }
+    unsafe fn process<'e, H: NativeHostSample>(
+        engine: &'e mut Engine,
+        processor: &mut Wrapped<P>,
+        buses: &[NativePlanarBus<H>],
+        frames: usize,
+        events: &[Event],
+        transport: Transport,
+    ) -> NativeProcessReport<'e> {
+        match &mut engine.0 {
+            // SAFETY: forwarded under this function's contract.
+            EngineKind::F64(adapter) => unsafe {
+                process_at(adapter, processor, buses, frames, events, transport)
+            },
+            EngineKind::F32(_) => unsupported(),
+        }
+    }
+    fn reset(engine: &mut Engine, processor: &mut Wrapped<P>) -> Result<(), ProcessError> {
+        match &mut engine.0 {
+            EngineKind::F64(adapter) => adapter.reset(processor),
+            EngineKind::F32(_) => Err(ProcessError::BackendFailure),
+        }
+    }
+    fn deactivate(processor: &mut Wrapped<P>, _: bool) {
+        deactivate_at::<f64, _>(processor);
+    }
+    fn latency(processor: &Wrapped<P>, _: bool) -> u32 {
+        latency_of::<f64, _>(processor)
+    }
+    fn tail(processor: &Wrapped<P>, _: bool) -> Tail {
+        tail_of::<f64, _>(processor)
+    }
+}
+
+impl<P: Processor<f32> + Processor<f64>> NativeKernel<P> for Kernel<2> {
+    fn internal_f64(host_f64: bool) -> Option<bool> {
+        Some(host_f64)
+    }
+    fn prepare(processor: &mut Wrapped<P>, config: ProcessConfig, f64: bool) -> Option<Engine> {
+        if f64 {
+            At64::prepare_at(processor, config)
+        } else {
+            At32::prepare_at(processor, config)
+        }
+    }
+    unsafe fn process<'e, H: NativeHostSample>(
+        engine: &'e mut Engine,
+        processor: &mut Wrapped<P>,
+        buses: &[NativePlanarBus<H>],
+        frames: usize,
+        events: &[Event],
+        transport: Transport,
+    ) -> NativeProcessReport<'e> {
+        // SAFETY: forwarded under this function's contract.
+        unsafe {
+            match &mut engine.0 {
+                EngineKind::F32(adapter) => {
+                    process_at(adapter, processor, buses, frames, events, transport)
+                }
+                EngineKind::F64(adapter) => {
+                    process_at(adapter, processor, buses, frames, events, transport)
+                }
+            }
+        }
+    }
+    fn reset(engine: &mut Engine, processor: &mut Wrapped<P>) -> Result<(), ProcessError> {
+        match &mut engine.0 {
+            EngineKind::F32(adapter) => adapter.reset(processor),
+            EngineKind::F64(adapter) => adapter.reset(processor),
+        }
+    }
+    fn deactivate(processor: &mut Wrapped<P>, f64: bool) {
+        if f64 {
+            deactivate_at::<f64, _>(processor);
+        } else {
+            deactivate_at::<f32, _>(processor);
+        }
+    }
+    fn latency(processor: &Wrapped<P>, f64: bool) -> u32 {
+        if f64 {
+            latency_of::<f64, _>(processor)
+        } else {
+            latency_of::<f32, _>(processor)
+        }
+    }
+    fn tail(processor: &Wrapped<P>, f64: bool) -> Tail {
+        if f64 {
+            tail_of::<f64, _>(processor)
+        } else {
+            tail_of::<f32, _>(processor)
+        }
+    }
 }
 
 /// Connects an export to its static table data. Implemented by
@@ -243,6 +550,8 @@ pub struct RavetPluginEntryV1 {
 #[doc(hidden)]
 pub trait NativeExport: 'static {
     type Plugin: PluginExport;
+    /// The processing path selected by the product's [`Precision`].
+    type Kernel: NativeKernel<<Self::Plugin as PluginExport>::Processor>;
     /// The export's static data, built once; `None` for an invalid product.
     fn statics() -> Option<&'static NativeStatics>;
 }
@@ -279,9 +588,6 @@ impl NativeStatics {
     /// Build the static data of export `H`. Allocates; called once.
     pub fn new<H: NativeExport>() -> Option<Self> {
         let product = H::Plugin::PRODUCT.resolve().ok()?;
-        if product.product().precision() == Precision::F64 {
-            return None;
-        }
         let description = *product.product();
         let identities = product.identities().clone();
         let mut strings = Vec::new();
@@ -385,7 +691,11 @@ impl NativeStatics {
             editor_width: editor.map_or(0, |editor| editor.width),
             editor_height: editor.map_or(0, |editor| editor.height),
             editor_resizable: u32::from(editor.is_some_and(|editor| editor.resizable)),
-            reserved: 0,
+            precision: match description.precision() {
+                Precision::F32 => precision::F32,
+                Precision::F64 => precision::F64,
+                Precision::Both => precision::BOTH,
+            },
         });
         let mut entry = Box::new(Table::<H>::ENTRY);
         entry.product = &*record;
@@ -466,7 +776,9 @@ impl Shared {
 
 /// The prepared side of an instance, owned by the audio thread.
 struct Prepared {
-    adapter: NativeAudioAdapter<f32>,
+    engine: Engine,
+    /// Host buffers are f64 (`process64`) rather than f32 (`process`).
+    host_f64: bool,
     /// Events for the processor; always [`MAXIMUM_EVENTS`] long.
     events: Vec<Event>,
     /// Cache generation the processor last received in full.
@@ -479,14 +791,22 @@ struct Prepared {
     bus_count: usize,
 }
 
-struct AudioSide<P: Processor<f32>> {
+struct AudioSide<P> {
     /// `None` after a panic until the next prepare recreates it.
     processor: Option<Wrapped<P>>,
     prepared: Option<Prepared>,
+    /// Internal precision of the latest preparation (`true` for f64).
+    f64: bool,
 }
 
 struct Instance<P: PluginExport> {
     shared: Arc<Shared>,
+    /// The product side of the instance, which creates its processors.
+    product: Arc<dyn ProductInstance<P::Processor>>,
+    /// State encoded by a size query, returned by the next `save_state` copy so
+    /// the two calls agree even when the product's extra state changes between
+    /// them. MAIN only; the mutex only makes the type `Sync`.
+    saved: std::sync::Mutex<Option<Vec<u8>>>,
     /// Audio-thread state; touched by prepare/deactivate/timing only while
     /// processing is stopped, as the header requires.
     audio: UnsafeCell<AudioSide<P::Processor>>,
@@ -505,7 +825,7 @@ struct Instance<P: PluginExport> {
 ))]
 struct NativeTarget {
     shared: Arc<Shared>,
-    editor_message: fn(&serde_json::Value) -> Option<serde_json::Value>,
+    instance: Arc<dyn crate::InstanceState>,
 }
 
 #[cfg(all(
@@ -522,8 +842,8 @@ impl crate::editor_host::EditorTarget for NativeTarget {
     fn edit_queue(&self) -> &EditQueue {
         &self.shared.edits
     }
-    fn editor_message(&self, data: &serde_json::Value) -> Option<serde_json::Value> {
-        (self.editor_message)(data)
+    fn editor_session(&self) -> Option<Box<dyn crate::EditorSession>> {
+        self.instance.editor_session()
     }
     fn queued(&self, edits: &[Edit]) {
         for edit in edits {
@@ -544,7 +864,7 @@ fn aligned<T>(pointer: *const T) -> bool {
 /// As for `process`: nonnull, aligned pointers must be valid for the declared
 /// channels and frames.
 #[allow(unsafe_code)]
-unsafe fn silence(buses: &[NativePlanarBus<f32>], frames: usize) {
+unsafe fn silence<S: Sample>(buses: &[NativePlanarBus<S>], frames: usize) {
     if frames == 0 || frames > 65536 {
         return;
     }
@@ -557,7 +877,7 @@ unsafe fn silence(buses: &[NativePlanarBus<f32>], frames: usize) {
             let output = unsafe { *bus.outputs.add(channel) };
             if !output.is_null() && aligned(output) {
                 // SAFETY: the caller guarantees the channel covers `frames`.
-                unsafe { slice::from_raw_parts_mut(output, frames) }.fill(0.0);
+                unsafe { slice::from_raw_parts_mut(output, frames) }.fill(S::default());
             }
         }
     }
@@ -568,6 +888,7 @@ struct Table<H>(PhantomData<fn() -> H>);
 
 type Plugin<H> = <H as NativeExport>::Plugin;
 type ProcessorOf<H> = <Plugin<H> as PluginExport>::Processor;
+type KernelOf<H> = <H as NativeExport>::Kernel;
 
 #[allow(unsafe_code)]
 impl<H: NativeExport> Table<H> {
@@ -598,6 +919,8 @@ impl<H: NativeExport> Table<H> {
         editor_resize: Self::editor_resize,
         editor_close: Self::editor_close,
         editor_idle: Self::editor_idle,
+        prepare_precision: Self::prepare_precision,
+        process64: Self::process64,
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.
@@ -764,7 +1087,8 @@ impl<H: NativeExport> Table<H> {
                 return ptr::null_mut();
             };
             let product = &statics.product;
-            let Some(processor) = wrap(Plugin::<H>::create(), product) else {
+            let product_instance = Plugin::<H>::create_instance();
+            let Some(processor) = wrap(product_instance.processor(), product) else {
                 return ptr::null_mut();
             };
             let shared = Arc::new(Shared {
@@ -780,9 +1104,12 @@ impl<H: NativeExport> Table<H> {
             });
             let instance = Instance::<Plugin<H>> {
                 shared,
+                product: product_instance,
+                saved: std::sync::Mutex::new(None),
                 audio: UnsafeCell::new(AudioSide {
                     processor: Some(processor),
                     prepared: None,
+                    f64: false,
                 }),
                 #[cfg(all(
                     feature = "editor",
@@ -810,7 +1137,7 @@ impl<H: NativeExport> Table<H> {
             let mut audio = owned.audio.into_inner();
             audio.prepared = None;
             if let Some(processor) = &mut audio.processor {
-                processor.deactivate();
+                KernelOf::<H>::deactivate(processor, audio.f64);
             }
         }));
     }
@@ -856,21 +1183,24 @@ impl<H: NativeExport> Table<H> {
                 return 1;
             }
             let shared = &owner.shared;
-            let mut values = vec![0.0; shared.parameters.len()];
-            shared.parameters.read_into(&mut values);
-            let Ok(bytes) = state::encode(shared.product(), &values, &[]) else {
-                return 1;
+            let mut saved = owner.saved.lock().unwrap_or_else(|e| e.into_inner());
+            // A copy uses the bytes its size query encoded; otherwise encode now.
+            let bytes = match saved.take() {
+                Some(bytes) if !data.is_null() => bytes,
+                _ => match save_instance(shared.product(), &shared.parameters, &*owner.product) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return 1,
+                },
             };
             let Ok(size) = u32::try_from(bytes.len()) else {
                 return 1;
             };
             // SAFETY: checked nonnull and aligned.
             unsafe { length.write(size) };
-            if data.is_null() {
-                return 0;
-            }
-            if capacity < size {
-                return 1;
+            if data.is_null() || capacity < size {
+                // Keep the bytes for the copy that follows.
+                *saved = Some(bytes);
+                return if data.is_null() { 0 } else { 1 };
             }
             // SAFETY: the caller provides `capacity` writable bytes.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
@@ -891,13 +1221,16 @@ impl<H: NativeExport> Table<H> {
             };
             let shared = &owner.shared;
             let hooks = FnHooks::of::<Plugin<H>>();
-            match state::restore(shared.product(), bytes, &hooks) {
-                Ok(restored) => {
-                    shared.parameters.restore(&restored.values);
-                    0
-                }
-                Err(_) => 1,
-            }
+            i32::from(
+                load_instance(
+                    shared.product(),
+                    &shared.parameters,
+                    &*owner.product,
+                    &hooks,
+                    bytes,
+                )
+                .is_err(),
+            )
         })
     }
 
@@ -932,7 +1265,8 @@ impl<H: NativeExport> Table<H> {
             });
         // SAFETY: zero frames never dereference sample pointers.
         let status = unsafe {
-            prepared.adapter.process_native(
+            KernelOf::<H>::process(
+                &mut prepared.engine,
                 processor,
                 &buses[..prepared.bus_count],
                 0,
@@ -942,8 +1276,8 @@ impl<H: NativeExport> Table<H> {
         }
         .status;
         prepared.generation = generation;
-        let reset = prepared.adapter.reset(processor);
-        if prepared.adapter.is_poisoned() {
+        let reset = KernelOf::<H>::reset(&mut prepared.engine, processor);
+        if prepared.engine.is_poisoned() {
             return 2;
         }
         i32::from(matches!(status, ProcessStatus::Fault(_)) || reset.is_err())
@@ -953,6 +1287,28 @@ impl<H: NativeExport> Table<H> {
         instance: *mut c_void,
         config: *const NativeProcessorConfigV1,
     ) -> i32 {
+        // SAFETY: forwarded under the same contract.
+        unsafe { Self::prepare_precision(instance, config, 32) }
+    }
+
+    unsafe extern "C" fn prepare_precision(
+        instance: *mut c_void,
+        config: *const NativeProcessorConfigV1,
+        host_sample_bits: u32,
+    ) -> i32 {
+        let host_f64 = match host_sample_bits {
+            32 => false,
+            64 => true,
+            _ => {
+                // A rejected preparation leaves the instance unprepared, as for
+                // any other invalid argument.
+                return Self::guard(instance, 1, 2, |owner| {
+                    // SAFETY: the header requires processing to have stopped.
+                    unsafe { &mut *owner.audio.get() }.prepared = None;
+                    1
+                });
+            }
+        };
         Self::guard(instance, 1, 2, |owner| {
             // SAFETY: the header requires processing to have stopped.
             let audio = unsafe { &mut *owner.audio.get() };
@@ -961,8 +1317,9 @@ impl<H: NativeExport> Table<H> {
             if config.is_null() || !aligned(config) {
                 return 1;
             }
-            // SAFETY: checked nonnull and aligned.
-            let native = unsafe { *config };
+            // SAFETY: checked nonnull and aligned; `read` takes only the bus
+            // entries the record's version holds.
+            let native = unsafe { NativeProcessorConfigV1::read(config) };
             let main = native.buses[0];
             let product = shared.product().product();
             let auxiliaries = product.auxiliary_buses();
@@ -1002,16 +1359,25 @@ impl<H: NativeExport> Table<H> {
             let config = config.with_output_events(host.maximum_output_events());
             if shared.fault.load(Ordering::Acquire) || audio.processor.is_none() {
                 audio.processor = None;
-                audio.processor = wrap(Plugin::<H>::create(), shared.product());
+                audio.processor = wrap(owner.product.processor(), shared.product());
             }
             let Some(processor) = &mut audio.processor else {
                 return 1;
             };
-            let Ok(adapter) = NativeAudioAdapter::prepare(processor, config) else {
+            let Some(f64) = KernelOf::<H>::internal_f64(host_f64) else {
+                return 1;
+            };
+            // Deactivate at the previous precision before preparing at the new one.
+            if f64 != audio.f64 {
+                KernelOf::<H>::deactivate(processor, audio.f64);
+            }
+            audio.f64 = f64;
+            let Some(engine) = KernelOf::<H>::prepare(processor, config, f64) else {
                 return 1;
             };
             let mut prepared = Prepared {
-                adapter,
+                engine,
+                host_f64,
                 events: vec![
                     Event {
                         frame_offset: 0,
@@ -1035,11 +1401,11 @@ impl<H: NativeExport> Table<H> {
                     if code == 2 {
                         shared.fault.store(true, Ordering::Release);
                     }
-                    processor.deactivate();
+                    KernelOf::<H>::deactivate(processor, f64);
                     return code;
                 }
             }
-            let latency = processor.latency_samples();
+            let latency = KernelOf::<H>::latency(processor, f64);
             shared.latency.store(latency, Ordering::Release);
             shared.reported.store(latency, Ordering::Release);
             audio.prepared = Some(prepared);
@@ -1059,7 +1425,70 @@ impl<H: NativeExport> Table<H> {
         output_capacity: u32,
         result: *mut NativeProcessorResultV1,
     ) -> i32 {
-        let empty = NativePlanarBus::<f32> {
+        // SAFETY: forwarded under the same contract, with f32 samples.
+        unsafe {
+            Self::process_with::<f32>(
+                instance,
+                buses,
+                bus_count,
+                frames,
+                input,
+                input_count,
+                transport,
+                output,
+                output_capacity,
+                result,
+            )
+        }
+    }
+
+    unsafe extern "C" fn process64(
+        instance: *mut c_void,
+        buses: *const NativeProcessorBusV1,
+        bus_count: u32,
+        frames: u32,
+        input: *const NativeEventV1,
+        input_count: u32,
+        transport: *const NativeTransportV1,
+        output: *mut NativeEventV1,
+        output_capacity: u32,
+        result: *mut NativeProcessorResultV1,
+    ) -> i32 {
+        // SAFETY: forwarded under the same contract, with f64 samples.
+        unsafe {
+            Self::process_with::<f64>(
+                instance,
+                buses,
+                bus_count,
+                frames,
+                input,
+                input_count,
+                transport,
+                output,
+                output_capacity,
+                result,
+            )
+        }
+    }
+
+    /// `process` and `process64`, with host samples `S`.
+    ///
+    /// # Safety
+    /// As for `process` in the header, with sample pointers addressing `S`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn process_with<S: NativeHostSample>(
+        instance: *mut c_void,
+        buses: *const NativeProcessorBusV1,
+        bus_count: u32,
+        frames: u32,
+        input: *const NativeEventV1,
+        input_count: u32,
+        transport: *const NativeTransportV1,
+        output: *mut NativeEventV1,
+        output_capacity: u32,
+        result: *mut NativeProcessorResultV1,
+    ) -> i32 {
+        let empty = NativePlanarBus::<S> {
             input_channels: 0,
             output_channels: 0,
             inputs: ptr::null(),
@@ -1073,7 +1502,7 @@ impl<H: NativeExport> Table<H> {
             // SAFETY: checked nonnull and aligned; the caller passes `bus_count` buses.
             let records = unsafe { slice::from_raw_parts(buses, count) };
             for (out, bus) in planar.iter_mut().zip(records) {
-                *out = NativePlanarBus::<f32> {
+                *out = NativePlanarBus::<S> {
                     input_channels: bus.input_channels,
                     output_channels: bus.output_channels,
                     inputs: bus.inputs.cast(),
@@ -1110,13 +1539,14 @@ impl<H: NativeExport> Table<H> {
             let frames = frames as usize;
             let count = input_count as usize;
             if !valid_buses
+                || prepared.host_f64 != S::F64
                 || native.len() != prepared.bus_count
                 || native
                     .iter()
                     .zip(&prepared.layouts)
                     .any(|(bus, layout)| (bus.input_channels, bus.output_channels) != *layout)
                 || !valid_result
-                || frames > prepared.adapter.configuration().maximum_frames()
+                || frames > prepared.engine.configuration().maximum_frames()
                 || count > prepared.host_events
                 || count > MAXIMUM_EVENTS
                 || (output_capacity as usize) < prepared.output_events
@@ -1219,7 +1649,8 @@ impl<H: NativeExport> Table<H> {
             }
             // SAFETY: the caller guarantees valid bus pointers and samples.
             let report = unsafe {
-                prepared.adapter.process_native(
+                KernelOf::<H>::process(
+                    &mut prepared.engine,
                     processor,
                     native,
                     frames,
@@ -1231,7 +1662,7 @@ impl<H: NativeExport> Table<H> {
                 ProcessStatus::Continue => 0,
                 ProcessStatus::Silence => 1,
                 ProcessStatus::Fault(_) => {
-                    return if prepared.adapter.is_poisoned() { 2 } else { 1 };
+                    return if prepared.engine.is_poisoned() { 2 } else { 1 };
                 }
             };
             let destination = if output_capacity == 0 {
@@ -1244,9 +1675,10 @@ impl<H: NativeExport> Table<H> {
                 return 1;
             };
             let event_count = generated.len() as u32;
-            shared
-                .latency
-                .store(processor.latency_samples(), Ordering::Release);
+            shared.latency.store(
+                KernelOf::<H>::latency(processor, audio.f64),
+                Ordering::Release,
+            );
             // SAFETY: checked nonnull and aligned.
             unsafe {
                 result.write(NativeProcessorResultV1 {
@@ -1291,9 +1723,9 @@ impl<H: NativeExport> Table<H> {
             };
             let code = if prepared.generation != shared.parameters.generation() {
                 Self::synchronize(shared, processor, prepared)
-            } else if prepared.adapter.reset(processor).is_ok() {
+            } else if KernelOf::<H>::reset(&mut prepared.engine, processor).is_ok() {
                 0
-            } else if prepared.adapter.is_poisoned() {
+            } else if prepared.engine.is_poisoned() {
                 2
             } else {
                 1
@@ -1311,7 +1743,7 @@ impl<H: NativeExport> Table<H> {
             let audio = unsafe { &mut *owner.audio.get() };
             audio.prepared = None;
             if let Some(processor) = &mut audio.processor {
-                processor.deactivate();
+                KernelOf::<H>::deactivate(processor, audio.f64);
             }
             0
         })
@@ -1334,8 +1766,8 @@ impl<H: NativeExport> Table<H> {
             let Some(processor) = &audio.processor else {
                 return 1;
             };
-            let latency = processor.latency_samples();
-            let (tail_kind, tail_samples) = match processor.tail() {
+            let latency = KernelOf::<H>::latency(processor, audio.f64);
+            let (tail_kind, tail_samples) = match KernelOf::<H>::tail(processor, audio.f64) {
                 Tail::None => (0, 0),
                 Tail::Samples(samples) => (1, samples),
                 Tail::Infinite => (2, 0),
@@ -1431,7 +1863,7 @@ impl<H: NativeExport> Table<H> {
                 }
                 let target = NativeTarget {
                     shared: owner.shared.clone(),
-                    editor_message: Plugin::<H>::editor_message,
+                    instance: owner.product.clone(),
                 };
                 let Some(mut host) = EditorHost::create(target) else {
                     return 1;

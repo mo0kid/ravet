@@ -41,7 +41,7 @@ inline constexpr const char *stateKey = "urn:ravet:lv2:state";
 inline std::string checkEntry(const RavetPluginEntryV1 *entry) {
     if (!entry) return "ravet_plugin_v1 returned NULL";
     if (entry->version != RAVET_PLUGIN_VERSION_1) return "unsupported RavetPluginEntryV1 version";
-    if (entry->byte_size < sizeof(RavetPluginEntryV1)) return "RavetPluginEntryV1 is smaller than expected";
+    if (entry->byte_size < RAVET_PLUGIN_ENTRY_V1_BASE_SIZE) return "RavetPluginEntryV1 is smaller than expected";
     const RavetPluginProductV1 *product = entry->product;
     if (!product) return "product description is NULL";
     if (!product->name || !product->lv2_uri || !*product->lv2_uri) return "product name or LV2 URI missing";
@@ -50,7 +50,7 @@ inline std::string checkEntry(const RavetPluginEntryV1 *entry) {
     if (product->bypass_index >= int32_t(product->parameter_count)) return "bypass index out of range";
     const auto &layout = product->layouts[0];
     if (layout.inputs > 64 || layout.outputs > 64 || layout.outputs == 0) return "preferred layout unsupported (1..64 outputs, 0..64 inputs)";
-    if (product->auxiliary_count > 8) return "more than 8 auxiliary buses";
+    if (product->auxiliary_count > 16) return "more than 16 auxiliary buses";
     if (product->auxiliary_count && !product->auxiliaries) return "auxiliary buses missing";
     for (uint32_t i = 0; i < product->auxiliary_count; ++i) {
         const auto &bus = product->auxiliaries[i];

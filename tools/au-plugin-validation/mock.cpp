@@ -20,7 +20,13 @@ struct Instance {
 };
 std::atomic<uint32_t> live{0}, opened{0}, closed{0}, idle{0}, threadFaults{0}, transportCalls{0}, processCalls{0};
 void mainThread() { if (!pthread_main_np()) ++threadFaults; }
-#if RAVET_MOCK_INSTRUMENT_SIDECHAIN
+#if RAVET_MOCK_STEMS
+// An instrument with sixteen stereo output-only buses (output elements 1..16).
+constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
+const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
+constexpr const char *name = "RAVET AU TEST Stems", *id = "org.ravet.test.auv2.stems";
+constexpr uint32_t subtype = 0x52764f31;
+#elif RAVET_MOCK_INSTRUMENT_SIDECHAIN
 constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
 const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
 constexpr const char *name = "RAVET AU TEST Sidechain Instrument", *id = "org.ravet.test.auv2.instrument-sidechain";
@@ -57,7 +63,13 @@ const RavetPluginLayoutV1 layouts[]{{2, 2, 0, 0}, {1, 1, 0, 0}};
 constexpr const char *name = "RAVET AU TEST Gain", *id = "org.ravet.test.auv2.gain";
 constexpr uint32_t subtype = 0x52765431;
 #endif
-#if RAVET_MOCK_SIDECHAIN
+#if RAVET_MOCK_STEMS
+// Stem b (1..16) renders b / 32 on both channels.
+const RavetPluginAuxiliaryBusV1 auxiliaries[]{{"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2},
+    {"Out 5", 0, 2}, {"Out 6", 0, 2}, {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2},
+    {"Out 11", 0, 2}, {"Out 12", 0, 2}, {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2}};
+constexpr uint32_t auxiliaryCount = 16;
+#elif RAVET_MOCK_SIDECHAIN
 // Input elements: main, "Sidechain" (mono), "Duplex"; output elements: main,
 // "Aux Out" (stereo), "Duplex". The processor reports what each bus received.
 const RavetPluginAuxiliaryBusV1 auxiliaries[]{{"Sidechain", 1, 0}, {"Aux Out", 0, 2}, {"Duplex", 1, 1}};
@@ -139,7 +151,7 @@ int32_t load(void *p, const uint8_t *data, uint32_t length) {
 }
 int32_t prepare(void *p, const RavetNativeProcessorConfigV1 *config) {
     mainThread(); auto &s = *static_cast<Instance *>(p);
-    if (!config || config->version != 1 || config->bus_count != 1 + auxiliaryCount || !config->maximum_frames || config->maximum_events != 1024) return 1;
+    if (!config || config->version != RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(config->bus_count) || config->bus_count != 1 + auxiliaryCount || !config->maximum_frames || config->maximum_events != 1024) return 1;
     bool layout = false;
     for (const auto &l : layouts) if (config->buses[0].inputs == l.inputs && config->buses[0].outputs == l.outputs) layout = true;
     if (!layout) return 1;
@@ -176,6 +188,10 @@ int32_t process(void *p, const RavetNativeProcessorBusV1 *bus, uint32_t count, u
             outputs[c][frame] = (.25f + static_cast<const float *const *>(bus[1].inputs)[c][frame]) * gain;
 #else
             outputs[c][frame] = (bus->input_channels ? inputs[c][frame] : .25f) * gain;
+#endif
+#if RAVET_MOCK_STEMS
+        for (uint32_t b = 1; b < count; ++b)
+            for (uint32_t c = 0; c < 2; ++c) static_cast<float *const *>(bus[b].outputs)[c][frame] = float(b) / 32.f;
 #endif
 #if RAVET_MOCK_SIDECHAIN
         // Aux Out: left = sidechain + .125, right = main left input + .5.

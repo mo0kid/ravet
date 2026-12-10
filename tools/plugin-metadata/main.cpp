@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
 #endif
         if (!get) throw std::runtime_error("cannot load product exporting ravet_plugin_v1");
         const auto table = get();
-        if (!table || table->version != 1 || table->byte_size < sizeof(RavetPluginEntryV1) || !table->product)
+        if (!table || table->version != 1 || table->byte_size < RAVET_PLUGIN_ENTRY_V1_BASE_SIZE || !table->product)
             throw std::runtime_error("invalid RAVET product table v1");
         const auto& p = *table->product;
         std::cout << "{\"name\":"; quoted(p.name);
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
         std::cout << ",\"au_type\":" << p.au_type << ",\"au_subtype\":" << p.au_subtype
                   << ",\"au_manufacturer\":" << p.au_manufacturer
                   << ",\"editor_width\":" << p.editor_width << ",\"editor_height\":" << p.editor_height;
-        if (p.auxiliary_count > 8 || (p.auxiliary_count && !p.auxiliaries))
+        if (p.auxiliary_count > 16 || (p.auxiliary_count && !p.auxiliaries))
             throw std::runtime_error("invalid auxiliary buses");
         std::cout << ",\"auxiliaries\":[";
         for (uint32_t i = 0; i < p.auxiliary_count; ++i) {

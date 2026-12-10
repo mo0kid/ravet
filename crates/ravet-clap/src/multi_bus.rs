@@ -11,13 +11,16 @@ use clack_plugin::{
     process::Audio,
 };
 use ravet_foundation::{
-    AudioBuffer, Event, EventData, MAXIMUM_AUXILIARY_BUSES, MAXIMUM_CHANNELS, ParameterId,
+    AudioBuffer, Event, EventData, MAXIMUM_AUXILIARY_BUSES, MAXIMUM_TOTAL_CHANNELS, ParameterId,
     ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Transport,
 };
-const CHANNELS: usize = (MAXIMUM_AUXILIARY_BUSES + 1) * MAXIMUM_CHANNELS;
+// `ProcessConfig` bounds the channels of all buses together, so the per-block
+// channel tables stay this size however many auxiliary buses there are.
+const CHANNELS: usize = MAXIMUM_TOTAL_CHANNELS;
 const SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 
-/// Native f32/f64 main bus plus up to eight ordered auxiliary buses.
+/// Native f32/f64 main bus plus up to sixteen ordered auxiliary buses, with at
+/// most 576 channels per direction in total.
 /// Native input and output port numbering each starts at zero, visits the main
 /// bus then auxiliaries in declaration order, and skips buses with zero channels
 /// in that direction. Exporters must advertise this same mapping and precision.
@@ -45,6 +48,7 @@ pub struct MultiBusBridge<P, S: ClapSample = f32> {
     note_end_output_port: Option<u16>,
     previous: Option<(Transport, usize)>,
     reset_error: Option<ProcessError>,
+    convert: bool,
 }
 impl<P: Processor<S>, S: ClapSample> MultiBusBridge<P, S> {
     /// Prepare the complete portable configuration. MIDI ports are selected
@@ -101,6 +105,7 @@ impl<P: Processor<S>, S: ClapSample> MultiBusBridge<P, S> {
             note_end_output_port: None,
             previous: None,
             reset_error: None,
+            convert: false,
         })
     }
     /// Select explicit native CLAP note/expression input (0..256), independent
@@ -162,6 +167,14 @@ impl<P: Processor<S>, S: ClapSample> MultiBusBridge<P, S> {
     /// scoped events require their separate selector. Default is disabled, including flush.
     pub fn with_global_parameter_modulation(mut self, enabled: bool) -> Self {
         self.events = self.events.with_global_parameter_modulation(enabled);
+        self
+    }
+    /// Accept host buffers of the other precision, converting while copying
+    /// into and out of prepared scratch (see [`ClapSample`]). Off by default:
+    /// the host precision must then match `S` exactly. A port offering both
+    /// precisions uses the one matching `S` when enabled. No allocation.
+    pub fn with_host_precision_conversion(mut self, enabled: bool) -> Self {
+        self.convert = enabled;
         self
     }
     pub fn processor(&self) -> &P {
@@ -276,12 +289,13 @@ impl<P: Processor<S>, S: ClapSample> MultiBusBridge<P, S> {
                     input_port,
                     &mut self.inputs[input_offset..input_offset + count],
                     frames,
+                    self.convert,
                 )?;
                 input_port += 1;
             }
             input_offset += count;
             if bus.output_channels() != 0 {
-                S::validate_port(audio, output_port, bus.output_channels())?;
+                S::validate_port(audio, output_port, bus.output_channels(), self.convert)?;
                 output_port += 1;
             }
         }
@@ -298,6 +312,7 @@ impl<P: Processor<S>, S: ClapSample> MultiBusBridge<P, S> {
                     port,
                     &self.outputs[offset..offset + channels],
                     frames,
+                    self.convert,
                 )?;
                 port += 1;
             }

@@ -228,11 +228,12 @@ public:
             }
         }
         RavetNativeProcessorConfigV1 config{};
-        config.version = 1; config.maximum_frames = this->GetMaxFramesPerSlice();
+        config.maximum_frames = this->GetMaxFramesPerSlice();
         config.maximum_events = eventCapacity; config.maximum_output_events = product_.note_output ? eventCapacity : 0;
         config.bus_count = 1 + product_.auxiliary_count; config.sample_rate = out.mSampleRate; config.buses[0] = {inputs, out.mChannelsPerFrame};
         for (uint32_t i = 0; i < product_.auxiliary_count; ++i)
             config.buses[1 + i] = {product_.auxiliaries[i].inputs, product_.auxiliaries[i].outputs};
+        config.version = RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(config.bus_count);
         if (!map_.configure(config)) return kAudioUnitErr_FormatNotSupported;
         // Render-thread storage, prepared here: shared silence for unconnected
         // auxiliary inputs and, with several output elements, one scratch list per
@@ -492,7 +493,7 @@ public:
         auto silenceAll = [&] { for (uint32_t k = 0; k < outputCount; ++k) silence(*outputs[k], frames); };
         auto fault = [&](OSStatus error) { silenceAll(); flags |= kAudioUnitRenderAction_OutputIsSilence; return error; };
         if (!prepared_ || frames > map_.maximumFrames()) return fault(kAudioUnitErr_TooManyFramesToProcess);
-        std::array<const AudioBufferList *, 9> inputs{};
+        std::array<const AudioBufferList *, RAVET_NATIVE_PROCESSOR_MAX_BUSES> inputs{};
         const auto inputCount = uint32_t(inputElements_.size());
         for (uint32_t k = 0; k < inputCount; ++k) {
             const auto &info = inputElements_[k];

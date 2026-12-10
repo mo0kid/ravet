@@ -3,7 +3,11 @@ use crate::{AudioBuffer, Event, EventError, OutputEvents, Sample, Transport};
 /// Maximum channels per portable bus; processors may support a smaller subset.
 pub const MAXIMUM_CHANNELS: usize = 64;
 /// Maximum additional buses, excluding the main bus.
-pub const MAXIMUM_AUXILIARY_BUSES: usize = 8;
+pub const MAXIMUM_AUXILIARY_BUSES: usize = 16;
+/// Maximum channels per direction summed over the main and auxiliary buses
+/// (nine full 64-channel buses). Adapters size fixed per-block channel tables
+/// by this, so raising the bus count does not grow their stack use.
+pub const MAXIMUM_TOTAL_CHANNELS: usize = 9 * MAXIMUM_CHANNELS;
 
 /// A bus channel layout; zero inputs/outputs permit instrument/sidechain buses.
 /// At least one direction must be nonempty, with at most 64 channels per direction.
@@ -109,9 +113,19 @@ impl ProcessConfig {
     /// Configure ordered auxiliary buses during preparation, without allocation.
     /// Each block must supply matching buses in this order. Processor implementations
     /// explicitly accept or reject these layouts; this does not enable host ports.
+    /// More than [`MAXIMUM_AUXILIARY_BUSES`] is `TooManyAuxiliaryBuses`; more than
+    /// [`MAXIMUM_TOTAL_CHANNELS`] in either direction, main bus included, is
+    /// `UnsupportedLayout`.
     pub fn with_auxiliary_buses(mut self, buses: &[AudioLayout]) -> Result<Self, PrepareError> {
         if buses.len() > MAXIMUM_AUXILIARY_BUSES {
             return Err(PrepareError::TooManyAuxiliaryBuses);
+        }
+        let (inputs, outputs) = buses.iter().fold(
+            (self.layout.inputs, self.layout.outputs),
+            |(inputs, outputs), bus| (inputs + bus.inputs, outputs + bus.outputs),
+        );
+        if inputs > MAXIMUM_TOTAL_CHANNELS || outputs > MAXIMUM_TOTAL_CHANNELS {
+            return Err(PrepareError::UnsupportedLayout);
         }
         self.auxiliary[..buses.len()].copy_from_slice(buses);
         self.auxiliary_count = buses.len();

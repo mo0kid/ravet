@@ -172,7 +172,11 @@ custom editor, polyphony or live deadline.
   Escape remain Pro Tools shortcuts that never reach the plug-in (Pro Tools
   handles them before plug-in code runs), so typed values apply on click-away.
   Windows Pro Tools is not covered.
-- Generic processing is **f32**. CLAP and LV2 use the first declared layout.
+- Generic processing is **f32** by default. Products can declare f64 or both
+  precisions ([processing precision](plugin-export.md#processing-precision),
+  0.2.0 prototype). f64 has offline evidence only: in-process CLAP, native
+  table and VST3 adapter contract tests on macOS arm64. No host has run it.
+  CLAP and LV2 use the first declared layout.
   Generic auxiliary buses and sidechains have offline evidence only (unit
   tests, mocks, the VST3 SDK validator and auval on mocks); no host above has
   exercised them. This page does not qualify the separate f64/auxiliary
@@ -182,8 +186,8 @@ custom editor, polyphony or live deadline.
   note expressions/wildcards and SysEx/UMP are outside this export scope.
   At most 1,024 processor input events fit a block; excess cached changes can
   wait until the next block. No physical MIDI device is qualified here.
-- Product extra state is not saved by the generic exports. State and editor
-  messages are bounded; the editor protocol accepts at most 64 KiB and its
+- Product extra state is saved by the generic exports through the product's
+  instance (offline evidence only). State and editor messages are bounded; the editor protocol accepts at most 64 KiB and its
   edit queue holds 256 edits. A concurrent automation reflection can retain
   an automated value over a concurrent state load.
 - The default native table uses prepared audio scratch. Frozen bypass avoids

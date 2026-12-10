@@ -32,15 +32,16 @@ pub use parameters::{
 #[allow(unsafe_code)]
 mod raw;
 pub use entry::{
-    NativeBusLayoutV1, NativeProcessor, NativeProcessorBusV1, NativeProcessorConfigV1,
-    NativeProcessorEntryV1, NativeProcessorResultV1, NativeProcessorTimingV1,
+    NATIVE_PROCESSOR_CONFIG_V1_BUSES, NATIVE_PROCESSOR_MAXIMUM_BUSES, NativeBusLayoutV1,
+    NativeProcessor, NativeProcessorBusV1, NativeProcessorConfigV1, NativeProcessorEntryV1,
+    NativeProcessorResultV1, NativeProcessorTimingV1, native_processor_config_version,
 };
 pub use event::{
     NativeEventError, NativeEventV1, NativeParameterEvent, decode_native_events,
     decode_parameter_events, encode_native_events, native_event_kind,
 };
-pub use raw::{NativePlanarBus, NativeProcessReport};
-const CHANNELS: usize = 64 * 9;
+pub use raw::{HostSample, NativePlanarBus, NativeProcessReport};
+const CHANNELS: usize = ravet_foundation::MAXIMUM_TOTAL_CHANNELS;
 const PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 /// Preparation is bounded independently of the consumer processor's limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +56,8 @@ impl std::fmt::Display for NativePrepareError {
 }
 impl std::error::Error for NativePrepareError {}
 /// Prepared f32/f64 planar scratch and generated-event storage. One main bus and
-/// up to eight auxiliaries use preparation order, including input/output-only
-/// buses. All inputs copy before host output writes, permitting cross-bus aliases.
+/// up to sixteen auxiliaries use preparation order, including input/output-only
+/// buses, with at most 576 channels per direction in total. All inputs copy before host output writes, permitting cross-bus aliases.
 /// Owned sample/event payload is at most 64 MiB; frames at most 65536, event
 /// capacities at most 1024 each. Processor support remains separately validated.
 ///
@@ -184,21 +185,23 @@ impl<S: Sample> NativeAudioAdapter<S> {
         let main = AudioBuffer::separate(&inputs[..layout.input_channels()], main_outputs, frames)
             .map_err(|_| ProcessError::LayoutMismatch)?;
         let mut input_offset = layout.input_channels();
-        let mut auxiliary: [AudioBuffer<'_, '_, S>; 8] = std::array::from_fn(|index| {
-            let (ins, outs) = self
-                .config
-                .auxiliary_buses()
-                .get(index)
-                .map_or((0, 0), |b| (b.input_channels(), b.output_channels()));
-            let (out, rest) = std::mem::take(&mut remaining_outputs).split_at_mut(outs);
-            remaining_outputs = rest;
-            // Unreachable panic: scratch is prepared for every configured
-            // auxiliary bus and `frames` is bounded by the prepared maximum.
-            let bus = AudioBuffer::separate(&inputs[input_offset..input_offset + ins], out, frames)
-                .expect("prepared auxiliary scratch");
-            input_offset += ins;
-            bus
-        });
+        let mut auxiliary: [AudioBuffer<'_, '_, S>; ravet_foundation::MAXIMUM_AUXILIARY_BUSES] =
+            std::array::from_fn(|index| {
+                let (ins, outs) = self
+                    .config
+                    .auxiliary_buses()
+                    .get(index)
+                    .map_or((0, 0), |b| (b.input_channels(), b.output_channels()));
+                let (out, rest) = std::mem::take(&mut remaining_outputs).split_at_mut(outs);
+                remaining_outputs = rest;
+                // Unreachable panic: scratch is prepared for every configured
+                // auxiliary bus and `frames` is bounded by the prepared maximum.
+                let bus =
+                    AudioBuffer::separate(&inputs[input_offset..input_offset + ins], out, frames)
+                        .expect("prepared auxiliary scratch");
+                input_offset += ins;
+                bus
+            });
         let mut block = ProcessBlock::new(main, events, transport);
         block.auxiliary = Some(&mut auxiliary[..self.config.auxiliary_buses().len()]);
         if !self.generated.is_empty() {

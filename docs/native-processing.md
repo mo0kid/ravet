@@ -12,8 +12,8 @@ Gain ABI uses this adapter for both precisions while preserving its C signatures
 `NativeAudioAdapter::prepare(&mut processor, config)` deactivates a stopped
 processor, checks bounds, allocates owned scratch/generated-event storage and
 prepares that same processor. Rejection leaves it inactive. Use one main bus
-plus at most eight ordered auxiliaries, each with up to 64 channels per direction,
-including input/output-only buses. Maximum frames are 65536 and event capacities
+plus at most sixteen ordered auxiliaries, each with up to 64 channels per direction
+and at most 576 per direction over all buses, including input/output-only buses. Maximum frames are 65536 and event capacities
 1024 per direction. Owned sample/generated-event payload is at most 64 MiB,
 excluding control metadata and consumer processor/input-event storage. Frame/event
 caps check before byte arithmetic or allocation. Processor support may be narrower.
@@ -164,8 +164,13 @@ to their audio owner because selected processors must be Send. Stop callbacks
 before prepare/deactivate/destroy or control timing queries. No implicit locking,
 worker or host scheduling is supplied.
 
-Preparation consumes a fixed version-one configuration: main then up to eight
+Preparation consumes a fixed configuration record: main then up to sixteen
 auxiliaries, complete capacities/rate/layouts, zero unused slots and reserved word.
+The record holds 17 bus layouts; `version` 1 means only the first nine exist
+(the original 104-byte record, up to eight auxiliaries) and version 2 all
+seventeen. Writers use `RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count)`
+(Rust `native_processor_config_version`), so tables built before version 2
+still accept up to nine buses.
 It deactivates/replaces prepared storage on control and leaves rejected processors
 inactive. Decoded input storage is separately bounded by 1024 portable events,
 in addition to the audio adapter's sample/generated-event payload limit.

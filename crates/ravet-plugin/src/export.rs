@@ -4,8 +4,11 @@ use crate::{
     Product, ResolvedProduct,
     state::{self, SavedState, StateError, StateHooks},
 };
-use ravet_foundation::Processor;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::marker::PhantomData;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+};
 
 /// A plug-in RAVET can export: a product description and the processor behind it.
 ///
@@ -25,8 +28,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 /// The processor receives parameter changes as `EventData::ParameterValue`
 /// events carrying the product's host IDs and physical values, already clamped
 /// and snapped to each parameter's range.
+///
+/// The processor implements `Processor<f32>`, `Processor<f64>` or both, as the
+/// product's [`Precision`](crate::Precision) declares ([`Product::with_precision`]);
+/// [`export_plugin!`](crate::export_plugin) checks this at compile time.
 pub trait PluginExport: 'static {
-    type Processor: Processor<f32> + Send + 'static;
+    type Processor: Send + 'static;
     /// The product description. It is validated when a host creates the plug-in.
     const PRODUCT: Product<'static>;
     /// Create an unprepared processor. Called on the main thread.
@@ -41,9 +48,120 @@ pub trait PluginExport: 'static {
     }
     /// Handle a product-channel message from the editor on the main thread.
     /// A returned value is sent back to the editor as a `product` message.
+    /// Used only by the default [`create_instance`](Self::create_instance);
+    /// products with their own [`Instance`] answer editors through its
+    /// [`EditorSession`].
     fn editor_message(_data: &serde_json::Value) -> Option<serde_json::Value> {
         None
     }
+    /// Create the product side of one plug-in instance. Called once per
+    /// instance on the main thread, before its first processor.
+    ///
+    /// Formats create processors through [`Instance::processor`], possibly
+    /// several times per instance (CLAP creates one per activation, and every
+    /// format recreates the processor after a panic), so data that must
+    /// outlive a processor, such as an emulated machine, belongs to the
+    /// instance. The default instance has no product data: its processors
+    /// come from [`create`](Self::create) and its editor messages go to
+    /// [`editor_message`](Self::editor_message).
+    fn create_instance() -> Arc<dyn Instance<Self::Processor>> {
+        Arc::new(Stateless::<Self>(PhantomData))
+    }
+}
+
+/// Product data and editor access of one plug-in instance, beside its
+/// parameters (see [`PluginExport::create_instance`]). Called from the main
+/// thread; implementations share data with their processors themselves,
+/// without blocking the audio thread.
+pub trait InstanceState: Send + Sync + 'static {
+    /// The product's extra state, saved in the state envelope after the
+    /// parameter values (at most [`state::MAXIMUM_EXTRA_BYTES`]).
+    fn save_extra(&self) -> Result<Vec<u8>, StateError> {
+        Ok(Vec::new())
+    }
+    /// Restore extra state saved by [`save_extra`](Self::save_extra), after
+    /// [`PluginExport::migrate_state`] or [`PluginExport::import_state`]. State
+    /// without extra data (including state saved before the product had any)
+    /// passes an empty slice. Called before the parameter values are applied;
+    /// an error rejects the whole state and applies nothing.
+    fn load_extra(&self, _extra: &[u8]) -> Result<(), StateError> {
+        Ok(())
+    }
+    /// A session for a newly loaded editor page, or `None` when the editor
+    /// exchanges parameter values only. A page that reloads gets a new session.
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>> {
+        None
+    }
+}
+
+/// One instance: its [`InstanceState`] and the processors that run it.
+pub trait Instance<P>: InstanceState {
+    /// A new unprepared processor for this instance (main thread).
+    fn processor(&self) -> P;
+}
+
+/// The product channel of one open editor page, on the main thread.
+pub trait EditorSession {
+    /// A `product` message from the page. A returned value is sent back as a
+    /// `product` message.
+    fn message(&mut self, _data: &serde_json::Value) -> Option<serde_json::Value> {
+        None
+    }
+    /// Polled while the page is open (about 20 times per second): product
+    /// data to send as a `product` message, or `None` when nothing changed.
+    /// Parameter values take precedence when both changed, so a session that
+    /// updates on every poll still lets parameter snapshots through.
+    fn update(&mut self) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+/// The default instance: no product data, processors from
+/// [`PluginExport::create`], editor messages to [`PluginExport::editor_message`].
+struct Stateless<P: ?Sized>(PhantomData<fn(&P)>);
+impl<P: PluginExport + ?Sized> InstanceState for Stateless<P> {
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>> {
+        Some(Box::new(StaticSession(P::editor_message)))
+    }
+}
+impl<P: PluginExport + ?Sized> Instance<P::Processor> for Stateless<P> {
+    fn processor(&self) -> P::Processor {
+        P::create()
+    }
+}
+
+struct StaticSession(fn(&serde_json::Value) -> Option<serde_json::Value>);
+impl EditorSession for StaticSession {
+    fn message(&mut self, data: &serde_json::Value) -> Option<serde_json::Value> {
+        (self.0)(data)
+    }
+}
+
+/// Encode the instance's parameter values and extra state as one envelope.
+pub(crate) fn save_instance(
+    product: &ResolvedProduct<'_>,
+    parameters: &ParameterCache,
+    instance: &dyn InstanceState,
+) -> Result<Vec<u8>, StateError> {
+    let extra = instance.save_extra()?;
+    let mut values = vec![0.0; parameters.len()];
+    parameters.read_into(&mut values);
+    state::encode(product, &values, &extra)
+}
+
+/// Restore an envelope into the instance: extra state first, so a rejection
+/// leaves the parameters untouched, then every parameter value.
+pub(crate) fn load_instance(
+    product: &ResolvedProduct<'_>,
+    parameters: &ParameterCache,
+    instance: &dyn InstanceState,
+    hooks: &FnHooks,
+    bytes: &[u8],
+) -> Result<(), StateError> {
+    let restored = state::restore(product, bytes, hooks)?;
+    instance.load_extra(&restored.extra)?;
+    parameters.restore(&restored.values);
+    Ok(())
 }
 
 /// Largest state accepted from a host: the envelope's parameter and extra limits.

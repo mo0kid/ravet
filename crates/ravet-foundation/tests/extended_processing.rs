@@ -119,9 +119,42 @@ fn mismatched_auxiliary_frames_reject_before_state_or_samples_change() {
     assert_eq!(main, [0.0, 0.0, 3.0]);
     assert_eq!(control, [2.0; 3]);
     assert_eq!(
-        config.with_auxiliary_buses(&[AudioLayout::MONO; 9]),
+        config.with_auxiliary_buses(&[AudioLayout::MONO; MAXIMUM_AUXILIARY_BUSES + 1]),
         Err(PrepareError::TooManyAuxiliaryBuses)
     );
+}
+
+#[test]
+fn sixteen_auxiliary_buses_and_the_total_channel_bound() {
+    assert_eq!(MAXIMUM_AUXILIARY_BUSES, 16);
+    // A stereo instrument with sixteen stereo output-only auxiliary buses.
+    let stems = [AudioLayout::new(0, 2).unwrap(); 16];
+    let config = ProcessConfig::new(48000.0, 4, 0, AudioLayout::STEREO_INSTRUMENT)
+        .unwrap()
+        .with_auxiliary_buses(&stems)
+        .unwrap();
+    assert_eq!(config.auxiliary_buses(), &stems[..]);
+    assert_eq!(
+        ProcessConfig::new(48000.0, 4, 0, AudioLayout::STEREO_INSTRUMENT)
+            .unwrap()
+            .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); 17]),
+        Err(PrepareError::TooManyAuxiliaryBuses)
+    );
+    // Main plus auxiliaries may carry at most MAXIMUM_TOTAL_CHANNELS per direction.
+    let wide = AudioLayout::new(64, 64).unwrap();
+    let main = ProcessConfig::new(48000.0, 4, 0, wide).unwrap();
+    assert!(main.with_auxiliary_buses(&[wide; 8]).is_ok());
+    assert_eq!(
+        main.with_auxiliary_buses(&[wide; 9]),
+        Err(PrepareError::UnsupportedLayout)
+    );
+    let outputs = AudioLayout::new(0, 64).unwrap();
+    assert_eq!(
+        main.with_auxiliary_buses(&[outputs; 9]),
+        Err(PrepareError::UnsupportedLayout)
+    );
+    assert!(main.with_auxiliary_buses(&[outputs; 8]).is_ok());
+    assert_eq!(9 * MAXIMUM_CHANNELS, MAXIMUM_TOTAL_CHANNELS);
 }
 
 #[test]

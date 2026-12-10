@@ -42,8 +42,10 @@ a single bypass toggle. It then resolves parameter IDs and format identities.
 
 ### Auxiliary buses and sidechains
 
-Besides the main bus, a product may declare up to eight auxiliary buses: for
-example a sidechain input, or the extra outputs of a multi-output instrument.
+Besides the main bus, a product may declare up to sixteen auxiliary buses: for
+example a sidechain input, or the extra outputs of a multi-output instrument
+(a stereo main bus plus sixteen stereo stems fits). All buses together carry
+at most 576 channels per direction (`MAXIMUM_TOTAL_CHANNELS`).
 
 ```rust
 use ravet_plugin::AuxiliaryBus;
@@ -108,7 +110,8 @@ impl PluginExport for GainPlugin {
 ravet_plugin::export_plugin!(GainPlugin);
 ```
 
-Any existing `Processor<f32>` can be exported unchanged. The crate must not
+Any existing `Processor<f32>` can be exported unchanged; products that
+process in f64 declare a [processing precision](#processing-precision). The crate must not
 `forbid(unsafe_code)`, because the plug-in entry point is a foreign function;
 `deny` is fine. `examples/gain-plugin` exports the gain reference this way, and
 `python3 scripts/bundle-clap.py --plugin generic` bundles it. The
@@ -176,6 +179,34 @@ any policy.
 separate storage it copies input channel *c*, or the last input, to output *c*;
 in place it does nothing; with no inputs it clears the outputs.
 
+### Processing precision
+
+`Product::with_precision` chooses the precision the processor runs at, and the
+processor must implement it. `export_plugin!` checks this at compile time:
+
+| `Precision` | Processor implements | Runs at | Host buffers offered |
+|---|---|---|---|
+| `F32` (default) | `Processor<f32>` | f32 | f32 |
+| `F64` | `Processor<f64>` | f64 in every format | f64 and f32 in CLAP (64-bit preferred) and VST3; f32 in AUv2, AAX and LV2 |
+| `Both` | both | the VST3 host's choice; f32 in other formats | f64 and f32 in VST3; f32 elsewhere |
+
+Internal precision is independent of the host's buffers. An `F64` product
+behind f32 buffers (AUv2, AAX, LV2, or a CLAP/VST3 host that keeps 32-bit
+processing) still processes in f64. Samples convert while being copied into and
+out of the prepared scratch the export already uses: f32 inputs widen exactly,
+and f64 results narrow to the nearest f32, so values beyond the f32 range become
+infinities and tiny values may round to zero. No extra copy or allocation
+occurs. The [policies](#automation-and-bypass-policies) run at the same
+precision, so latency-compensated dry signals keep f64 resolution.
+
+Choose `F64` when the DSP benefits from it whatever the host buffers are, for
+example feedback filters, long running sums or high-gain recursive structures.
+Choose `Both` when f64 should only follow a host that already processes at
+64 bits. A CLAP host picks buffer precision per block rather than before
+activation, so `Both` products process f32 in CLAP. Hosting a non-f32 export in
+process names the kernel: `ClapPlugin<P, Kernel<{ precision_code(&P::PRODUCT) }>>`.
+The design is [decision 0299](decisions/0299-configurable-export-precision.md).
+
 ### Denormal guard
 
 Every export wraps the policy processor in `ravet_native_dsp::DenormalProcessor`
@@ -212,6 +243,62 @@ floating-point policy. Native table tests observe flushing inside DSP, and the
 instrument's C callback test checks nested scope entry and exact restoration.
 See [the instrument](synth-plugin.md) and
 [decision 0291](decisions/0291-instrument-midi-and-c-denormal-scope.md).
+
+### Instance state and editor sessions
+
+A product whose state is more than its parameters, such as an emulated
+machine, keeps that state in an instance object
+([decision 0300](decisions/0300-plugin-instance-state.md)).
+`PluginExport::create_instance` creates one per plug-in instance, on the main
+thread, and the formats create every processor through it:
+
+```rust
+use ravet_plugin::{EditorSession, Instance, InstanceState, state::StateError};
+use std::sync::Arc;
+
+struct MachineInstance(Arc<Machine>);
+impl InstanceState for MachineInstance {
+    fn save_extra(&self) -> Result<Vec<u8>, StateError> { /* snapshot */ }
+    fn load_extra(&self, extra: &[u8]) -> Result<(), StateError> { /* restore */ }
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>> { /* per page */ }
+}
+impl Instance<MachineProcessor> for MachineInstance {
+    fn processor(&self) -> MachineProcessor { MachineProcessor::new(self.0.clone()) }
+}
+
+impl PluginExport for MyPlugin {
+    // …
+    fn create() -> MachineProcessor { Self::create_instance().processor() }
+    fn create_instance() -> Arc<dyn Instance<MachineProcessor>> {
+        Arc::new(MachineInstance(Arc::new(Machine::new())))
+    }
+}
+```
+
+- **Processors.** A format may create several processors for one instance:
+  the CLAP export creates one per activation, and every format recreates the
+  processor after a panic. Anything that must outlive a processor belongs to
+  the instance. Processors and the instance share it without blocking the
+  audio thread (for example with `try_lock` or lock-free mailboxes).
+- **Extra state.** `save_extra` fills the envelope's extra data (at most
+  16 MiB) on every save. `load_extra` runs after `migrate_state` or
+  `import_state` and before the parameter values are applied, and an error
+  rejects the whole state. State without extra data, including state saved
+  before the product had any, passes an empty slice.
+- **Editor sessions.** `editor_session` returns an `EditorSession` for each
+  loaded page; a page that reloads gets a new one. `message` answers the
+  page's `product` messages. `update` is polled with the snapshots, about 20
+  times per second, and a returned value is sent as a `product` message.
+  Parameter changes go first when both changed.
+- **Defaults.** Without `create_instance`, processors come from
+  `PluginExport::create`, no extra state is saved, and `product` messages go
+  to `PluginExport::editor_message`.
+- **Which instance the editor sees.** CLAP, AUv2 and AAX editors run on the
+  processing instance. A VST3 controller has its own table instance, which
+  mirrors parameter values for the host. When the component runs in the same
+  process, the adapter opens the editor on the component's instance instead
+  (see [VST3](vst3.md)). LV2 editors run on a mirror in the UI binary, so their
+  sessions see a separate instance.
 
 ### CLAP export
 
@@ -256,8 +343,7 @@ The `clap` feature (`plugin-clap` on the umbrella crate) builds the CLAP side:
 Limits for now:
 
 - Only the first declared layout is used (no audio-port configurations).
-- Processing is f32.
-- Product extra state is not exported.
+- `Both` products process f32; see [processing precision](#processing-precision).
 - Floating editor windows are not offered, and the CLAP `set_scale` hint is
   accepted but not applied (see [editors](#editors) for the Windows DPI limit).
 - The automation reflection racing a concurrent state load can keep the
@@ -273,8 +359,7 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
 
 - **Static data.** The product record, per-format identities, layouts (with
   their AAX type IDs) and parameter records are built once, on the first call,
-  and live as long as the library. An invalid product, or one declaring only
-  f64 processing, has no table (`NULL`).
+  and live as long as the library. An invalid product has no table (`NULL`).
 - **Parameters.** Text uses the same formatting as CLAP; text that does not fit
   the caller's buffer is truncated at a character boundary and reported with 1.
   `normalize`/`denormalize` honour scale and steps and clamp and snap.
@@ -288,7 +373,17 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
   migrate and import hooks; before the next block the processor receives every
   value in a zero-frame block, then a reset (events the processor generates in
   that zero-frame block are discarded).
-- **Processing** is 32-bit float. `prepare` takes the main bus followed by
+- **Precision.** `product->precision` reports the [processing
+  precision](#processing-precision). `process` takes 32-bit float host
+  buffers. `prepare_precision(instance, config, 64)` followed by `process64`
+  takes double buffers (`F64` and `Both` products only); `prepare` is
+  `prepare_precision` with 32. The host precision chosen at prepare is
+  binding: the other process function rejects and silences its outputs. The
+  processor runs at its own precision either way, converting where the two
+  differ. These two functions follow `editor_idle`; adapters read them only
+  when `byte_size` covers them and accept tables of at least
+  `RAVET_PLUGIN_ENTRY_V1_BASE_SIZE` (the pre-0.2.0 layout).
+- **Processing.** `prepare` takes the main bus followed by
   every [auxiliary bus](#auxiliary-buses-and-sidechains) with its declared
   channel counts (`bus_count = 1 + auxiliary_count`), and `process` takes the
   same buses; adapters supply silence for buses the host leaves disconnected.
@@ -314,7 +409,7 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
   the adapter to report to the host. The web view polls the cache itself;
   `editor_idle` pumps GTK on Linux and does nothing elsewhere.
 
-Limits for now: product extra state is not saved. Named-host runs of the Delay through the native adapters are
+Named-host runs of the Delay through the native adapters are
 recorded separately in the [support matrix](support-matrix.md); those runs do
 not qualify arbitrary products. The table's own unit tests drive every function through the
 table (including a C99 compile of the header that checks every record offset
@@ -438,7 +533,8 @@ derivation, which never changes within a major version.
 
 `ravet_plugin::state` defines one little-endian envelope for every format:
 magic `RAVETSTA`, envelope version, product tag and state version, parameter
-ID/value pairs and optional product extra data (up to 16 MiB). Read-only
+ID/value pairs and optional product extra data (up to 16 MiB), written by the
+product's [instance](#instance-state-and-editor-sessions). Read-only
 parameters are not saved.
 
 `state::restore` matches saved values to the current product by ID. Unknown IDs
@@ -566,7 +662,7 @@ RAVET injects its editor client into the page's `<head>`. The client speaks the
 | `on("info" \| "values" \| "product", listener)` | Metadata, value updates (`{values, changed}`) and product messages |
 | `set(key, value)`, `setNormalized(key, n)` | One complete edit |
 | `begin(key)`, `update(key, value)`, `updateNormalized(key, n)`, `end(key)` | A continuous gesture |
-| `send(data)` | A product-channel message; `PluginExport::editor_message` may reply |
+| `send(data)` | A product-channel message; the instance's editor session (or `PluginExport::editor_message`) may reply |
 
 On macOS, focusing a text field in the page takes keyboard focus from hosts
 that keep it for their own shortcuts, such as Pro Tools, and gives it back when

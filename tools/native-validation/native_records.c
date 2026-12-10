@@ -28,7 +28,8 @@ RECORD_ASSERT(offsetof(RavetNativeTransportV1, sample_position) == 8, "native sa
 RECORD_ASSERT(offsetof(RavetNativeTransportV1, bar_start) == 72, "native bar offset");
 RECORD_ASSERT(offsetof(RavetNativeTransportV1, reserved) == 92, "native reserved offset");
 RECORD_ASSERT(RAVET_TRANSPORT_BAR == 512 && RAVET_TRANSPORT_FLAG_PRE_ROLL == 16, "transport conventions");
-RECORD_ASSERT(sizeof(RavetNativeProcessorConfigV1) == 104, "native config size");
+RECORD_ASSERT(sizeof(RavetNativeProcessorConfigV1) == 168, "native config size");
+RECORD_ASSERT(offsetof(RavetNativeProcessorConfigV1, buses) + RAVET_NATIVE_PROCESSOR_CONFIG_V1_BUSES * sizeof(RavetNativeBusLayoutV1) == 104, "version-1 config prefix");
 RECORD_ASSERT(offsetof(RavetNativeProcessorConfigV1, buses) == 32, "native config layouts");
 RECORD_ASSERT(offsetof(RavetNativeProcessorEntryV1, create) == 16, "native entry callbacks");
 RECORD_ASSERT(sizeof(RavetNativeProcessorEntryV1) == 16 + 7 * sizeof(void (*)(void)), "native entry size");
