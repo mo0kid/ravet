@@ -48,6 +48,16 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   ships three presets. See
   [plug-in export](docs/plugin-export.md#factory-presets) and
   [decision 0307](docs/decisions/0307-factory-presets.md).
+- AUv3 export on the generic layer: `scripts/bundle-auv3.py` builds any
+  `ravet_plugin_v1` product as a sandboxed macOS app extension inside a minimal
+  container app (`adapters/auv3`), with auxiliary buses, parameter automation
+  and ramps, state compatible with the AUv2 ClassInfo keys, MIDI and SysEx,
+  MIDI event lists, the MPE property and MIDI 2.0 protocol by note model, f64
+  products behind f32 buffers, and the web editor in an `AUViewController`.
+  `--register` registers it temporarily, runs `auval` and an out-of-process
+  check, and unregisters it. Offline macOS evidence only; no DAW run. See
+  [AudioUnit exports](docs/audio-unit.md#auv3-app-extension-020-prototype) and
+  [decision 0308](docs/decisions/0308-auv3-generic.md).
 - Plug-in products can keep per-instance state beside their parameters with
   `PluginExport::create_instance`, which returns an `Instance` (new traits
   `Instance`, `InstanceState` and `EditorSession`):

@@ -37,6 +37,7 @@ members = [
     "examples/vst3-reference-native",
     "examples/tutorials",
     "tools/clap-smoke",
+    "tools/auv3-plugin-validation/f64-product",
     "tools/editor-smoke",
     "crates/ravet-device",
     "crates/ravet-runtime",

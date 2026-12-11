@@ -264,6 +264,76 @@ only:
 - Not done: any host or DAW listing or loading a preset; Linux and Windows
   builds of the changed adapters.
 
+<a id="auv3-generic"></a>
+
+## AUv3 on the generic export layer — 11 December 2026
+
+`adapters/auv3` builds any `ravet_plugin_v1` product as a sandboxed AUv3 app
+extension inside a minimal container app
+([decision 0308](decisions/0308-auv3-generic.md),
+[guide](audio-unit.md#auv3-app-extension-020-prototype)). This also covers the
+AUv3 parts of 0.2.0 sections 1 (MIDI event lists, the MPE property) and 2
+(f64 products behind f32 buffers). Evidence, macOS 27.2.1 arm64, Xcode 27.2,
+CMake 4.4.3, offline only:
+
+- **In-process contracts** (`scripts/bundle-auv3.py --validate`, which runs
+  `tools/auv3-plugin-validation/contracts.mm` against the adapter dylib inside
+  the built extension) passed for the six mocks (`effect`, `instrument`,
+  `midi`, `midi2`, `stems`, `sidechain`), the Delay, the MPE Synth, the
+  Evidence Synth and the new f64 fixture
+  (`tools/auv3-plugin-validation/f64-product`). The mock contracts cover:
+  - parameters (host IDs, ranges, indexed value strings, text), refused
+    interleaved and undeclared channel formats;
+  - sample-accurate automation at offset 16, a 1,024-sample ramp carried over
+    two 512-sample blocks to its exact target, and a parameter scheduled
+    through the framework's `scheduleParameterBlock` at offset 8;
+  - transport (tempo 123, beat 5, a REAPER-style sample position 456 plus one
+    ulp reaching the product as exactly 456);
+  - bypass through the bypass parameter, latency and tail from the table with
+    a KVO notification, state recall with observer refresh, refusal of
+    another identity's state, and document state;
+  - MIDI echo at offset 7, a ten-byte SysEx returned whole, MIDI scheduled
+    through `scheduleMIDIEventBlock`, MIDI 1.0 UMP (`0x20903c64`) to a host
+    that sets only an event-list block, and the AUv2 bridge
+    (`MusicDeviceMIDIEvent`, `MusicDeviceSysEx`, MIDI output callback,
+    ClassInfo);
+  - for the MIDI 2.0 mock: `supportsMPE`, `AudioUnitMIDIProtocol` = MIDI 2.0,
+    a MIDI 2.0 note-on event list reaching the product at offset 3 and coming
+    back as an event list at offset 3, and the framework translating a
+    scheduled MIDI 1 note-on (velocity 100) to MIDI 2.0 `40903c00 c9240000`;
+  - 17 named output buses rendered once per cycle, sidechain and duplex
+    routing, and a silent sidechain when its pull fails;
+  - the editor: opened in the view controller's view at the table's size,
+    idled, edits reported as touch/value/release, closed with the
+    controller; all instances destroyed and every MAIN call on the main
+    thread.
+
+  For the real products: render, state round trip into a second instance,
+  and for the Delay the web editor attached to the controller's view in a
+  window (560×340). The MPE Synth reports `supportsMPE`; the f64 fixture
+  turned an input of 1e-9 into 1e-9 through `(x + 1) - 1`, which is 0 in f32.
+- **Registration, auval and out-of-process check** (`--register`): each
+  container was registered in place with `lsregister -f` and
+  `pluginkit -a` (PlugInKit lists the extension only after LaunchServices
+  knows the container; `pluginkit -a` alone was not enough), then
+  `auval -v` and `tools/auv3-plugin-validation/host.mm`, then `pluginkit -r`
+  and `lsregister -u`. `auval -v` printed "AU VALIDATION SUCCEEDED" for all
+  ten (six mocks, Delay as `aufx RvD3` because an AUv2 RAVET Delay with the
+  product identity is installed on this machine, MPE Synth, Evidence Synth,
+  f64 fixture), each "Loaded AudioUnit out-of-process: true" and "This
+  AudioUnit is a version 3 implementation". Every run warned "CurrentPreset
+  property is deprectated" (factory presets are not implemented). The host
+  check instantiated each out of process, rendered 40 blocks with audible,
+  finite output, recalled state into a second out-of-process instance and,
+  for products with an editor, received a remote view controller at the
+  editor size (320×180 mocks, 560×340 Delay). Afterwards `pluginkit -m`
+  listed no `org.ravet` extension and LaunchServices held no built
+  container.
+- `python3 scripts/check-docs.py` passes.
+
+Not established: any DAW (Logic, GarageBand or another host), iOS (not
+built), x86_64, real-time deadlines, production signing or notarization.
+
 <a id="plugin-sysex"></a>
 
 ## SysEx in the generic exports, and LV2 layouts — 11 December 2026

@@ -537,5 +537,6 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0305](0305-lv2-first-layout.md) | LV2 exports only the first declared layout | Accepted; documents existing behaviour |
 | [0306](0306-file-dialogs.md) | Native file dialogs with a Rust binding | Prototype in ravet-webview and ravet-surface/native; macOS sheet fixtures, Windows probe under Wine, Linux type-checked only |
 | [0307](0307-factory-presets.md) | Factory presets in the generic plug-in exports | Prototype in ravet-plugin and the VST3, AUv2 and LV2 adapters; CLAP preset discovery; AAX excluded; offline macOS evidence only |
+| [0308](0308-auv3-generic.md) | AUv3 on the generic export layer | Prototype in adapters/auv3 (macOS); in-process contracts, auval and an out-of-process host check, offline evidence only |
 | [0309](0309-standalone-midi2-sysex-precision.md) | MIDI 2.0 input, SysEx and f64 processing in the standalone runner | Prototype in ravet-plugin and ravet-midi-device; CoreMIDI runs on macOS, Linux ALSA UMP compile-checked only |
 | [0310](0310-standalone-headless.md) | Processing without an audio device, and fixed-size windows on every platform | Prototype in ravet-plugin (standalone feature) and ravet-webview; macOS evidence only |

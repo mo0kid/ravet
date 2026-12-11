@@ -27,7 +27,8 @@ int main(int argc, char **argv) {
         std::cout << "{\"name\":" << quoted(p.name) << ",\"vendor\":" << quoted(p.vendor)
                   << ",\"version\":" << quoted(p.version) << ",\"plugin_id\":" << quoted(p.plugin_id)
                   << ",\"au_type\":" << p.au_type << ",\"au_subtype\":" << p.au_subtype
-                  << ",\"au_manufacturer\":" << p.au_manufacturer << ",\"auxiliaries\":[";
+                  << ",\"au_manufacturer\":" << p.au_manufacturer << ",\"editor_width\":" << p.editor_width
+                  << ",\"editor_height\":" << p.editor_height << ",\"auxiliaries\":[";
         for (uint32_t i = 0; i < p.auxiliary_count; ++i)
             std::cout << (i ? "," : "") << "{\"name\":" << quoted(p.auxiliaries[i].name)
                       << ",\"inputs\":" << p.auxiliaries[i].inputs << ",\"outputs\":" << p.auxiliaries[i].outputs << '}';
