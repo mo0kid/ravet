@@ -21,6 +21,18 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- Factory presets: `Product::with_presets` declares named presets (parameter
+  values by key, or a complete state envelope; optional category and tags),
+  loaded like saved state. CLAP exports a preset-discovery factory and
+  `clap.preset-load`; VST3 a program list with a program-change parameter;
+  AUv2 `FactoryPresets`/`PresentPreset`; LV2 a generated `presets.ttl`. AAX
+  is not covered. `export_plugin!` now exports `ravet_plugin::clap::ClapEntry`
+  (in-process hosts load `ClapEntry<MyPlugin>`; `SinglePluginEntry<ClapPlugin<_>>`
+  still works but has no preset factory). `RavetPluginEntryV1` gains a
+  `presets` tail field (`ravet_plugin_presets(entry)`). The Delay example
+  ships three presets. See
+  [plug-in export](docs/plugin-export.md#factory-presets) and
+  [decision 0307](docs/decisions/0307-factory-presets.md).
 - Plug-in products can keep per-instance state beside their parameters with
   `PluginExport::create_instance`, which returns an `Instance` (new traits
   `Instance`, `InstanceState` and `EditorSession`):
@@ -119,6 +131,8 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 - VST3: a host's SysEx (data event), chord or scale event no longer fails and
   silences the whole processing block. Chords and scales are dropped, and so
   is SysEx unless the product declares it.
+- AUv2: saved state (`ClassInfo`) carries the present preset's name; it
+  always carried the product name before.
 
 ### Changed
 

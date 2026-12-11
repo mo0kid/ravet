@@ -46,6 +46,8 @@ pub mod clap;
 ))]
 mod clap_gui;
 #[cfg(feature = "clap")]
+mod clap_presets;
+#[cfg(feature = "clap")]
 mod clap_sysex;
 pub mod editor;
 #[cfg(all(
@@ -59,6 +61,7 @@ pub mod identity;
 #[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
 pub mod notes;
 pub mod policy;
+pub mod preset;
 pub mod product;
 #[cfg(all(
     feature = "standalone",
@@ -85,6 +88,7 @@ pub const fn precision_code(product: &Product<'_>) -> u8 {
 }
 pub use identity::{Identities, IdentityOverrides};
 pub use policy::{AutomationPolicy, BypassPolicy, PolicyProcessor};
+pub use preset::{Preset, PresetData};
 pub use product::{
     AuxiliaryBus, Category, Editor, EditorAsset, MAXIMUM_BUS_NAME_BYTES,
     MAXIMUM_EDITOR_ASSET_BYTES, MAXIMUM_EDITOR_ASSETS, MAXIMUM_EDITOR_ASSETS_TOTAL_BYTES,
@@ -140,12 +144,10 @@ macro_rules! export_plugin {
 macro_rules! __export_clap {
     ($plugin:ty) => {
         $crate::__private::clack_plugin::clack_export_entry!(
-            $crate::__private::clack_plugin::entry::SinglePluginEntry<
-                $crate::clap::ClapPlugin<
-                    $plugin,
-                    $crate::Kernel<
-                        { $crate::precision_code(&<$plugin as $crate::PluginExport>::PRODUCT) },
-                    >,
+            $crate::clap::ClapEntry<
+                $plugin,
+                $crate::Kernel<
+                    { $crate::precision_code(&<$plugin as $crate::PluginExport>::PRODUCT) },
                 >,
             >
         );

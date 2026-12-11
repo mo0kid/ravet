@@ -345,6 +345,20 @@ int32_t editorResize(void *, uint32_t width, uint32_t height) {
 void editorClose(void *handle) { static_cast<Instance *>(handle)->editor = false; probe.editor_close_calls++; }
 void editorIdle(void *) { probe.editor_idle_calls++; }
 
+// Factory presets in the mock's state format ("MOCKSTA1", four doubles:
+// gain, bypass, mode, level). "Loud Fuzz" is bypassed, so its lv2:enabled
+// port value is 0.
+struct PresetState { char magic[8]; double values[4]; };
+static_assert(sizeof(PresetState) == 8 + 8 * parameterCount, "mock state layout");
+const PresetState presetStates[] = {{{'M', 'O', 'C', 'K', 'S', 'T', 'A', '1'}, {-12.0, 0.0, 2.0, 0.0}},
+                                    {{'M', 'O', 'C', 'K', 'S', 'T', 'A', '1'}, {6.0, 1.0, 3.0, 0.0}}};
+const char *const quietTags[] = {"soft"};
+const RavetPluginPresetV1 presetRecords[] = {
+    {"Quiet", "Utility", 1, sizeof(PresetState), quietTags, reinterpret_cast<const uint8_t *>(&presetStates[0])},
+    {"Loud Fuzz", "", 0, sizeof(PresetState), nullptr, reinterpret_cast<const uint8_t *>(&presetStates[1])},
+};
+const RavetPluginPresetsV1 presets = {2, 0, presetRecords};
+
 // MIDI 1 notes that carry SysEx.
 const RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
 
@@ -354,7 +368,7 @@ const RavetPluginEntryV1 entry = {
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
-    nullptr, nullptr, &notes, nullptr,
+    nullptr, nullptr, &notes, nullptr, &presets,
 };
 } // namespace
 

@@ -161,6 +161,11 @@ record the validator version and results with the build.
 
 ### Limits
 
+- [Factory presets](plugin-export.md#factory-presets) are not offered in AAX.
+  Pro Tools reads factory presets from `.tfx` files in the bundle, a format
+  RAVET does not generate; Pro Tools' own user presets keep working through
+  the state chunk.
+
 - Main stems are mapped for 0, 1 and 2 channels. Layouts with other channel
   counts are skipped, because the table carries no channel roles.
 - [Auxiliary buses](plugin-export.md#auxiliary-buses-and-sidechains): the first

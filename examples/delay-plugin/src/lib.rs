@@ -9,7 +9,7 @@ pub mod dsp;
 
 use dsp::{DEFAULTS, DIVISIONS, MAXIMUM_TIME_MS, MINIMUM_TIME_MS, SyncedDelay};
 use ravet_foundation::AudioLayout;
-use ravet_plugin::{Category, Editor, Parameter, PluginExport, Product, StateFormat};
+use ravet_plugin::{Category, Editor, Parameter, PluginExport, Preset, Product, StateFormat};
 
 const PARAMETERS: &[Parameter] = &[
     Parameter::logarithmic(
@@ -44,6 +44,34 @@ const PARAMETERS: &[Parameter] = &[
         .with_unit("Hz"),
 ];
 
+/// Factory presets. Each sets the values it names; the others take their
+/// defaults. Hosts list them in this order.
+const PRESETS: &[Preset] = &[
+    Preset::values(
+        "Slapback",
+        &[
+            ("sync", 0.0),
+            ("time", 90.0),
+            ("feedback", 10.0),
+            ("mix", 25.0),
+        ],
+    )
+    .with_category("Short")
+    .with_tags(&["vocal", "rockabilly"]),
+    Preset::values(
+        "Ping-pong eighths",
+        &[("ping_pong", 1.0), ("division", 5.0), ("mix", 30.0)],
+    )
+    .with_category("Synced")
+    .with_tags(&["stereo"]),
+    Preset::values(
+        "Dark repeats",
+        &[("feedback", 70.0), ("tone", 1500.0), ("mix", 30.0)],
+    )
+    .with_category("Synced")
+    .with_tags(&["ambient", "dark"]),
+];
+
 /// The exported product.
 pub struct DelayPlugin;
 
@@ -62,6 +90,7 @@ impl PluginExport for DelayPlugin {
     )
     .with_layouts(&[AudioLayout::STEREO, AudioLayout::MONO])
     .with_parameters(PARAMETERS)
+    .with_presets(PRESETS)
     .with_editor(Editor {
         html: include_str!("../editor/index.html"),
         width: 560,

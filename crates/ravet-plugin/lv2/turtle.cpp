@@ -5,10 +5,14 @@
 //       --binary <adapter file> [--ui-binary <ui file>] [--ui-class X11UI|CocoaUI|WindowsUI]
 //       [--license <URI>]
 //
+// Products with factory presets also get presets.ttl (pset:Preset resources
+// with control-port values and the state envelope), listed in manifest.ttl.
+//
 // The port layout comes from RavetLv2Product.hpp, the same code the adapter
 // uses at run time.
 #include "RavetLv2Product.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -96,6 +100,42 @@ const char *channelDesignation(uint32_t channel, uint32_t channels) {
     return nullptr;
 }
 
+std::string base64(const uint8_t *data, size_t length) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((length + 2) / 3 * 4);
+    for (size_t i = 0; i < length; i += 3) {
+        const uint32_t chunk = uint32_t(data[i]) << 16 | (i + 1 < length ? uint32_t(data[i + 1]) << 8 : 0) |
+                               (i + 2 < length ? uint32_t(data[i + 2]) : 0);
+        out += digits[chunk >> 18 & 63];
+        out += digits[chunk >> 12 & 63];
+        out += i + 1 < length ? digits[chunk >> 6 & 63] : '=';
+        out += i + 2 < length ? digits[chunk & 63] : '=';
+    }
+    return out;
+}
+
+// A preset URI: the plug-in URI, then "#preset-" (or "-preset-" when the URI
+// already has a fragment) and the preset name, percent-encoded except for
+// unreserved characters. Names are unique, so the URIs are.
+std::string presetUri(const std::string &plugin, const std::string &name) {
+    std::string out = plugin + (plugin.find('#') == std::string::npos ? "#preset-" : "-preset-");
+    for (unsigned char c : name) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += char(c);
+        else { char buffer[4]; std::snprintf(buffer, sizeof buffer, "%%%02X", c); out += buffer; }
+    }
+    return out;
+}
+
+// One factory preset as LV2 describes it: its control-port values (read from a
+// table instance after loading the preset) and the state envelope.
+struct PresetRecord {
+    std::string uri, name;
+    std::vector<std::pair<std::string, double>> ports;
+    const uint8_t *state = nullptr;
+    uint32_t length = 0;
+};
+
 void usage() {
     std::cerr << "usage: ravet_lv2_turtle <product library> <bundle directory> --binary <file> "
                  "[--ui-binary <file>] [--ui-class X11UI|CocoaUI|WindowsUI] [--license <URI>]\n";
@@ -132,6 +172,36 @@ int main(int argc, char **argv) {
     unsigned major = 0, minor = 0, patch = 0;
     std::sscanf(product.version ? product.version : "0.0.0", "%u.%u.%u", &major, &minor, &patch);
 
+    // Factory presets: each is loaded into a scratch instance so the control
+    // ports get the values the product holds after loading (migration included).
+    const auto layout = portLayout(*entry);
+    std::vector<PresetRecord> presets;
+    if (const RavetPluginPresetsV1 *list = ravet_plugin_presets(entry); list && list->count) {
+        if (!list->presets || list->count > 1024) { std::cerr << "ravet_lv2_turtle: invalid preset list\n"; return 1; }
+        void *instance = entry->create();
+        if (!instance) { std::cerr << "ravet_lv2_turtle: cannot create an instance for presets\n"; return 1; }
+        for (uint32_t i = 0; i < list->count; ++i) {
+            const auto &preset = list->presets[i];
+            if (!preset.name || !*preset.name || !preset.state ||
+                entry->load_state(instance, preset.state, preset.state_length) != 0) {
+                std::cerr << "ravet_lv2_turtle: preset " << i << " cannot be loaded\n";
+                entry->destroy(instance);
+                return 1;
+            }
+            PresetRecord record{presetUri(uri, preset.name), preset.name, {}, preset.state, preset.state_length};
+            for (const auto &port : layout) {
+                if (port.kind != PortKind::Parameter && port.kind != PortKind::Enabled) continue;
+                const double value = entry->get_value(instance, port.parameter);
+                if (port.kind == PortKind::Parameter) { record.ports.emplace_back(port.symbol, value); continue; }
+                RavetPluginParameterV1 bypass{};
+                if (entry->parameter(port.parameter, &bypass) != 0) { entry->destroy(instance); return 1; }
+                record.ports.emplace_back(port.symbol, isBypassed(bypass, value) ? 0.0 : 1.0);
+            }
+            presets.push_back(std::move(record));
+        }
+        entry->destroy(instance);
+    }
+
     {
         std::ofstream manifest(directory + "/manifest.ttl");
         manifest << "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
@@ -141,6 +211,10 @@ int main(int argc, char **argv) {
         if (editor)
             manifest << "\n<" << ui << "> a ui:" << uiClass << " ;\n  ui:binary <" << uiBinary
                      << "> ;\n  rdfs:seeAlso <plugin.ttl> .\n";
+        if (!presets.empty()) manifest << "\n@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n";
+        for (const auto &preset : presets)
+            manifest << "\n<" << preset.uri << "> a pset:Preset ;\n  lv2:appliesTo <" << uri
+                     << "> ;\n  rdfs:label " << literal(preset.name) << " ;\n  rdfs:seeAlso <presets.ttl> .\n";
         if (!manifest) { std::cerr << "ravet_lv2_turtle: cannot write manifest.ttl\n"; return 1; }
     }
 
@@ -338,5 +412,28 @@ int main(int argc, char **argv) {
     std::ofstream plugin(directory + "/plugin.ttl");
     plugin << out.str();
     if (!plugin) { std::cerr << "ravet_lv2_turtle: cannot write plugin.ttl\n"; return 1; }
+
+    if (!presets.empty()) {
+        std::ofstream file(directory + "/presets.ttl");
+        file << "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
+                "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n"
+                "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                "@prefix state: <http://lv2plug.in/ns/ext/state#> .\n"
+                "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+                "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+             // Declares the state key so validators know the property.
+             << "\n<" << stateKey << ">\n  a rdf:Property ;\n  rdfs:label \"RAVET state envelope\" ;\n"
+                "  rdfs:comment \"The product's versioned saved-state envelope (RAVET plug-in export layer).\" .\n";
+        for (const auto &preset : presets) {
+            file << "\n<" << preset.uri << ">\n  a pset:Preset ;\n  lv2:appliesTo <" << uri << "> ;\n  rdfs:label "
+                 << literal(preset.name);
+            for (size_t i = 0; i < preset.ports.size(); ++i)
+                file << (i ? " , [\n" : " ;\n  lv2:port [\n") << "    lv2:symbol " << literal(preset.ports[i].first)
+                     << " ;\n    pset:value " << number(preset.ports[i].second) << "\n  ]";
+            file << " ;\n  state:state [\n    <" << stateKey << "> \"" << base64(preset.state, preset.length)
+                 << "\"^^xsd:base64Binary\n  ] .\n";
+        }
+        if (!file) { std::cerr << "ravet_lv2_turtle: cannot write presets.ttl\n"; return 1; }
+    }
     return 0;
 }

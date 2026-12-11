@@ -79,6 +79,29 @@ typedef struct RavetPluginNotesV1 {
     uint32_t sysex;
 } RavetPluginNotesV1;
 
+/* One factory preset (0.2.0, decision 0307). Strings and the state envelope
+   belong to the library and live as long as it. Names are unique, nonblank,
+   at most 128 bytes; category is "" when the preset has none; tags (at most
+   16, each at most 64 bytes, no commas) are NULL when tag_count is 0.
+   Loading a preset is load_state with its envelope: it replaces the whole
+   state, so parameters the preset does not set take their defaults. */
+typedef struct RavetPluginPresetV1 {
+    const char *name;
+    const char *category;
+    uint32_t tag_count;
+    uint32_t state_length;
+    const char *const *tags;
+    const uint8_t *state;
+} RavetPluginPresetV1;
+
+/* The product's factory presets in the order hosts should list them (at most
+   1024); presets is NULL when count is 0. */
+typedef struct RavetPluginPresetsV1 {
+    uint32_t count;
+    uint32_t reserved;
+    const RavetPluginPresetV1 *presets;
+} RavetPluginPresetsV1;
+
 /* Where a product's generated note events go (set_note_output). */
 enum RavetPluginNoteOutputV1 {
     RAVET_PLUGIN_NOTE_OUTPUT_MIDI1 = 0,       /* RAVET_NATIVE_MIDI only (default) */
@@ -317,6 +340,13 @@ typedef struct RavetPluginEntryV1 {
        Products with RAVET_PLUGIN_NOTE_MODEL_MIDI1 output unchanged events
        whatever the choice. Returns 1 for an unknown target. */
     int32_t (*set_note_output)(void *instance, uint32_t target);
+
+    /* ---- Factory presets (0.2.0) ----
+       Present when RAVET_PLUGIN_ENTRY_HAS(entry, presets); never NULL then
+       (count may be 0). Earlier tables have no presets. Load preset i with
+       load_state(instance, presets->presets[i].state,
+       presets->presets[i].state_length) on MAIN. */
+    const RavetPluginPresetsV1 *presets;
 } RavetPluginEntryV1;
 
 /* Whether a table of byte_size has the member `field` (a function or pointer). */
@@ -326,6 +356,11 @@ typedef struct RavetPluginEntryV1 {
 /* Whether the product carries SysEx (RavetPluginNotesV1::sysex). */
 static inline int ravet_plugin_sysex(const RavetPluginEntryV1 *entry) {
     return RAVET_PLUGIN_ENTRY_HAS(entry, notes) && entry->notes && entry->notes->sysex;
+}
+
+/* The factory presets of a table; NULL for tables without the field. */
+static inline const RavetPluginPresetsV1 *ravet_plugin_presets(const RavetPluginEntryV1 *entry) {
+    return RAVET_PLUGIN_ENTRY_HAS(entry, presets) ? entry->presets : NULL;
 }
 
 /* The smallest valid table: version 1 as built before 0.2.0, ending at

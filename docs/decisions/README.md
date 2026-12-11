@@ -535,3 +535,4 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0303](0303-standalone-runner.md) | A generic standalone runner for plug-in products | Prototype in ravet-plugin (standalone feature), ravet-midi-device and ravet-webview; macOS evidence only |
 | [0304](0304-sysex-in-plugin-exports.md) | SysEx in the generic plug-in exports | Prototype in ravet-plugin, ravet-native and the VST3, AUv2 and LV2 adapters; AAX adapter tests on macOS and a Windows cross-build; offline evidence only |
 | [0305](0305-lv2-first-layout.md) | LV2 exports only the first declared layout | Accepted; documents existing behaviour |
+| [0307](0307-factory-presets.md) | Factory presets in the generic plug-in exports | Prototype in ravet-plugin and the VST3, AUv2 and LV2 adapters; CLAP preset discovery; AAX excluded; offline macOS evidence only |

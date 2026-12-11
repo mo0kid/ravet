@@ -255,11 +255,18 @@ const RavetPluginNotesV1 notes{noteModel, 0, 0, 0, 48, 2, 1};
 int32_t setNoteOutput(void *, uint32_t target) {
     mainThread(); if (target > RAVET_PLUGIN_NOTE_OUTPUT_UMP) return 1; noteOutput = target; return 0;
 }
+// Factory presets are mock state blobs, loaded through load().
+const State presetStates[]{{{'R','A','V','E','T','T','S','T'}, {.5, 0, 2}}, {{'R','A','V','E','T','T','S','T'}, {2, 0, 0}}};
+const char *const quietTags[]{"quiet", "test"};
+const RavetPluginPresetV1 presetRecords[]{
+    {"Half", "Utility", 2, sizeof(State), quietTags, reinterpret_cast<const uint8_t *>(&presetStates[0])},
+    {"Loud", "", 0, sizeof(State), nullptr, reinterpret_cast<const uint8_t *>(&presetStates[1])}};
+const RavetPluginPresetsV1 presets{2, 0, presetRecords};
 // No precision functions: adapters treat their null entries as f32 only.
 const RavetPluginEntryV1 entry{1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, format, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits,
-    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput};
+    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets};
 }
 extern "C" const RavetPluginEntryV1 *ravet_plugin_v1() { return &entry; }
 // The UMP events received so far (at most 8 kept); returns how many arrived.

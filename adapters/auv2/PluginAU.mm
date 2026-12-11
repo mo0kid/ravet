@@ -169,6 +169,17 @@ public:
                 throw std::runtime_error("invalid AU parameter metadata");
             this->Globals()->SetParameter(p.id, p.default_value);
         }
+        // Factory presets (0.2.0 tables): numbered in product order, named once.
+        if (const auto *presets = ravet_plugin_presets(&entry_)) {
+            if (presets->count > 1024 || (presets->count && !presets->presets))
+                throw std::runtime_error("invalid RAVET preset list");
+            for (uint32_t i = 0; i < presets->count; ++i) {
+                const auto &preset = presets->presets[i];
+                auto name = preset.name && preset.state ? string(preset.name) : nullptr;
+                if (!name) throw std::runtime_error("invalid RAVET preset");
+                factoryPresets_.push_back({SInt32(i), name});
+            }
+        }
         auto format = defaultFormat(product_.layouts[0].outputs);
         this->Output(0).SetStreamFormat(format);
         if (product_.layouts[0].inputs) this->Input(0).SetStreamFormat(defaultFormat(product_.layouts[0].inputs));
@@ -212,6 +223,32 @@ public:
             entry_.destroy(instance);
             life_.reset();
         });
+        for (auto &preset : factoryPresets_) CFRelease(preset.presetName);
+    }
+    // kAudioUnitProperty_FactoryPresets: the product's presets, numbered from
+    // 0. The array holds pointers to presets the unit owns (AUBase convention).
+    OSStatus GetPresets(CFArrayRef *output) const override {
+        if (factoryPresets_.empty()) return kAudioUnitErr_InvalidProperty;
+        if (!output) return noErr;
+        auto array = CFArrayCreateMutable(nullptr, CFIndex(factoryPresets_.size()), nullptr);
+        if (!array) return memFullErr;
+        for (const auto &preset : factoryPresets_) CFArrayAppendValue(array, &preset);
+        *output = array;
+        return noErr;
+    }
+    // PresentPreset with a factory number: load that preset's envelope.
+    OSStatus NewFactoryPresetSet(const AUPreset &preset) override {
+        if (preset.presetNumber < 0 || size_t(preset.presetNumber) >= factoryPresets_.size())
+            return kAudioUnitErr_InvalidPropertyValue;
+        const auto &record = ravet_plugin_presets(&entry_)->presets[preset.presetNumber];
+        int32_t result = 1;
+        mainCall([&] {
+            result = entry_.load_state(life_->instance, record.state, record.state_length);
+            if (!result) stateReplaced();
+        });
+        if (result) return kAudioUnitErr_InvalidPropertyValue;
+        Base::SetAFactoryPresetAsCurrent(factoryPresets_[preset.presetNumber]);
+        return noErr;
     }
     OSStatus Initialize() override {
         const auto &out = this->Output(0).GetStreamFormat();
@@ -627,8 +664,14 @@ public:
                 CFDictionarySetValue(dictionary, field.first, number); CFRelease(number);
             }
             auto data = CFDataCreate(nullptr, bytes.data(), length);
+            // The present preset (AUBase handles it in DispatchGetProperty, which
+            // retains the name), unless it is AUBase's "Untitled" default.
             AUPreset preset{};
-            Base::GetProperty(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &preset);
+            if (this->DispatchGetProperty(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &preset) != noErr)
+                preset.presetName = nullptr;
+            if (preset.presetName && preset.presetNumber < 0 && CFEqual(preset.presetName, CFSTR("Untitled"))) {
+                CFRelease(preset.presetName); preset.presetName = nullptr;
+            }
             auto name = preset.presetName ? preset.presetName : string(product_.name);
             CFDictionarySetValue(dictionary, CFSTR("RAVET"), data); CFRelease(data);
             CFDictionarySetValue(dictionary, CFSTR("name"), name); CFRelease(name);
@@ -657,9 +700,7 @@ public:
                 auto name = CFDictionaryGetValue(dictionary, CFSTR("name"));
                 if (name && CFGetTypeID(name) == CFStringGetTypeID())
                     Base::NewCustomPresetSet({-1, static_cast<CFStringRef>(name)});
-                AudioUnitParameter parameter{this->GetComponentInstance(), kAUParameterListener_AnyParameter, kAudioUnitScope_Global, 0};
-                AUParameterListenerNotify(nullptr, nullptr, &parameter);
-                this->PropertyChanged(kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0);
+                stateReplaced();
             }
         });
         return result ? OSStatus(kAudioUnitErr_InvalidPropertyValue) : OSStatus(noErr);
@@ -778,6 +819,7 @@ private:
     const RavetPluginEntryV1 &entry_;
     const RavetPluginProductV1 &product_;
     std::vector<AUChannelInfo> channels_, advertised_;
+    std::vector<AUPreset> factoryPresets_;
     // bus 0 is the main bus (channels negotiated through channels_); an
     // auxiliary element has bus 1 + auxiliary index and fixed channels.
     struct Element { uint32_t bus, channels; };
@@ -953,6 +995,12 @@ private:
             packet = MIDIPacketListAdd(list, sysexPackets_.size(), packet, MIDITimeStamp(message.offset), message.size, message.data);
             if (packet) midiCallback_.midiOutputCallback(midiCallback_.userData, &time, 0, list);
         }
+    }
+    // Tell listeners every parameter (and the bypass property) may have changed.
+    void stateReplaced() {
+        AudioUnitParameter parameter{this->GetComponentInstance(), kAUParameterListener_AnyParameter, kAudioUnitScope_Global, 0};
+        AUParameterListenerNotify(nullptr, nullptr, &parameter);
+        this->PropertyChanged(kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0);
     }
     bool sysex() const { return ravet_plugin_sysex(&entry_) != 0; }
     // The note model, from tables that carry it (0.2.0); MIDI 1 otherwise.

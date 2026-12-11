@@ -8,6 +8,7 @@
 #include <lv2/atom/atom.h>
 #include <lv2/core/lv2.h>
 #include <lv2/port-groups/port-groups.h>
+#include <lv2/presets/presets.h>
 #include <lv2/state/state.h>
 #include <lv2/ui/ui.h>
 #include <lv2/urid/urid.h>
@@ -222,6 +223,50 @@ int main(int argc, char **argv) {
         lilv_free(text);
     }
     if (state) lilv_state_free(state);
+
+    // Factory presets: every pset:Preset related to the plug-in loads from the
+    // bundle as a lilv state with the RAVET envelope and restores. The mock's
+    // "Quiet" sets gain -12 dB and mode 2; "Loud Fuzz" is bypassed.
+    {
+        LilvNode *presetClass = lilv_new_uri(world, LV2_PRESETS__Preset);
+        LilvNode *label = lilv_new_uri(world, LILV_NS_RDFS "label");
+        LilvNodes *presets = lilv_plugin_get_related(plugin, presetClass);
+        const unsigned presetCount = presets ? lilv_nodes_size(presets) : 0;
+        std::printf("presets: %u\n", presetCount);
+        if (mock) CHECK(presetCount == 2);
+        const uint32_t enabledIndex = enabledPort ? lilv_port_get_index(plugin, enabledPort) : 0;
+        bool quiet = false, loud = false;
+        LILV_FOREACH (nodes, p, presets) {
+            const LilvNode *preset = lilv_nodes_get(presets, p);
+            CHECK(lilv_world_load_resource(world, preset) >= 0);
+            LilvNode *name = lilv_world_get(world, preset, label, nullptr);
+            const std::string presetName = name ? lilv_node_as_string(name) : "";
+            lilv_node_free(name);
+            LilvState *presetState = lilv_state_new_from_world(world, &map, preset);
+            CHECK(presetState != nullptr);
+            if (!presetState) continue;
+            CHECK(lilv_state_get_num_properties(presetState) == 1);
+            CHECK(presetName == lilv_state_get_label(presetState));
+            std::printf("  %s: %s\n", lilv_node_as_uri(preset), presetName.c_str());
+            lilv_state_restore(presetState, instance, setPort, &host, 0, features);
+            lilv_instance_run(instance, frames);
+            if (mock && gainPort >= 0 && presetName == "Quiet") {
+                quiet = true;
+                CHECK(host.controls[size_t(gainPort)] == -12.f);
+                CHECK(host.controls[enabledIndex] == 1.f);
+                CHECK(std::fabs(audio[size_t(firstOut)][100] - 0.5f * std::pow(10.f, -12.f / 20.f)) < 1e-5f);
+            } else if (mock && gainPort >= 0 && presetName == "Loud Fuzz") {
+                loud = true;
+                CHECK(host.controls[size_t(gainPort)] == 6.f);
+                CHECK(host.controls[enabledIndex] == 0.f);
+            }
+            lilv_state_free(presetState);
+        }
+        if (mock) CHECK(quiet && loud);
+        lilv_nodes_free(presets);
+        lilv_node_free(label);
+        lilv_node_free(presetClass);
+    }
 
     lilv_instance_deactivate(instance);
     lilv_instance_free(instance);

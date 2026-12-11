@@ -25,6 +25,7 @@ extern std::vector<void*> created;
 extern void* opened;
 extern RavetPluginProductV1 product;
 extern RavetPluginNotesV1 notes;
+extern RavetPluginPresetsV1 presets;
 extern uint32_t noteOutput;
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
 }
@@ -33,11 +34,14 @@ using namespace ravet::plugin::vst3;
 class Handler final : public FObject, public IComponentHandler {
 public:
     std::vector<int> edits;
-    uint32_t restarts = 0;
+    uint32_t restarts = 0, valueRestarts = 0;
     tresult PLUGIN_API beginEdit(ParamID id) override { CHECK(id == 101); edits.push_back(0); return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID id, ParamValue v) override { CHECK(id == 101 && v == .75); edits.push_back(1); return kResultOk; }
     tresult PLUGIN_API endEdit(ParamID id) override { CHECK(id == 101); edits.push_back(2); return kResultOk; }
-    tresult PLUGIN_API restartComponent(int32 flags) override { CHECK(flags == kLatencyChanged); ++restarts; return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32 flags) override {
+        if (flags == kParamValuesChanged) { ++valueRestarts; return kResultOk; }
+        CHECK(flags == kLatencyChanged); ++restarts; return kResultOk;
+    }
     OBJ_METHODS(Handler, FObject)
     DEFINE_INTERFACES DEF_INTERFACE(IComponentHandler) END_DEFINE_INTERFACES(FObject)
     REFCOUNT_METHODS(FObject)
@@ -287,6 +291,69 @@ static void noteExpressionContracts(FUnknown* host) {
         CHECK(component->terminate() == kResultOk);
     }
 }
+static std::string narrow(const TChar* text) {
+    std::string out; for (auto c = text; *c; ++c) out.push_back(char(*c)); return out;
+}
+// Factory presets: the root unit's program list and the program-change
+// parameter, which loads a preset into the controller's mirror and sends it
+// to the component.
+static void programContracts(FUnknown* host) {
+    auto component = owned(new ravet::plugin::vst3::Component); auto controller = owned(new Controller);
+    auto handler = owned(new Handler);
+    CHECK(component->initialize(host) == kResultOk && controller->initialize(host) == kResultOk);
+    CHECK(controller->setComponentHandler(handler) == kResultOk);
+    CHECK(component->connect(controller) == kResultOk && controller->connect(component) == kResultOk);
+    const int32 count = controller->getParameterCount();
+    ParameterInfo info{}; CHECK(controller->getParameterInfo(count - 1, info) == kResultOk);
+    // The hidden mock parameter holds 0x60000000, so the program change takes the next ID down.
+    CHECK(info.id == 0x5fffffffu && info.stepCount == 2 && info.unitId == kRootUnitId);
+    CHECK((info.flags & ParameterInfo::kIsProgramChange) && (info.flags & ParameterInfo::kIsList));
+    const ParamID program = info.id;
+    FUnknownPtr<IUnitInfo> units(controller->unknownCast());
+    CHECK(units && units->getUnitCount() == 1);
+    UnitInfo unit{}; CHECK(units->getUnitInfo(0, unit) == kResultTrue);
+    CHECK(unit.id == kRootUnitId && unit.parentUnitId == kNoParentUnitId && unit.programListId == 1);
+    CHECK(units->getUnitInfo(1, unit) == kResultFalse);
+    CHECK(units->getProgramListCount() == 1);
+    ProgramListInfo list{}; CHECK(units->getProgramListInfo(0, list) == kResultTrue);
+    CHECK(list.id == 1 && list.programCount == 3 && narrow(list.name) == "Factory Presets");
+    String128 name{};
+    CHECK(units->getProgramName(1, 1, name) == kResultTrue && narrow(name) == "Double");
+    CHECK(units->getProgramName(1, 3, name) == kResultFalse && units->getProgramName(2, 0, name) == kResultFalse);
+    // Program 1 ("Double", gain 2): the mirror and the component both load it.
+    CHECK(controller->setParamNormalized(program, .5) == kResultOk);
+    CHECK(controller->getParamNormalized(101) == 1. && controller->getParamNormalized(103) == 0.);
+    CHECK(controller->getParamNormalized(program) == .5 && handler->valueRestarts == 1);
+    MemoryStream state; CHECK(component->getState(&state) == kResultOk);
+    double gain = 0.; std::memcpy(&gain, static_cast<char*>(state.getData()) + 8, 8); CHECK(gain == 2.);
+    // Writing the current program again changes nothing.
+    CHECK(controller->setParamNormalized(101, .25) == kResultOk);
+    CHECK(controller->setParamNormalized(program, .5) == kResultOk);
+    CHECK(controller->getParamNormalized(101) == .25 && handler->valueRestarts == 1);
+    // Program 2 ("Bypassed") and back to program 0 ("Half", gain .5, mode 2).
+    CHECK(controller->setParamNormalized(program, 1.) == kResultOk && controller->getParamNormalized(102) == 1.);
+    CHECK(controller->setParamNormalized(program, .1) == kResultOk);
+    CHECK(controller->getParamNormalized(program) == 0. && controller->getParamNormalized(101) == .25);
+    CHECK(controller->getParamNormalized(102) == 0. && controller->getParamNormalized(103) == 2. / 3.);
+    MemoryStream half; CHECK(component->getState(&half) == kResultOk);
+    std::memcpy(&gain, static_cast<char*>(half.getData()) + 8, 8); CHECK(gain == .5 && handler->valueRestarts == 3);
+    CHECK(controller->disconnect(component) == kResultOk && component->disconnect(controller) == kResultOk);
+    CHECK(controller->terminate() == kResultOk && component->terminate() == kResultOk);
+    // Without presets there is no program list and no program-change parameter.
+    ravet_mock::presets.count = 0;
+    {
+        auto plain = owned(new Controller); CHECK(plain->initialize(host) == kResultOk);
+        CHECK(plain->getParameterCount() == count - 1);
+        FUnknownPtr<IUnitInfo> plainUnits(plain->unknownCast());
+        CHECK(plainUnits->getProgramListCount() == 0);
+        CHECK(plainUnits->getUnitInfo(0, unit) == kResultTrue && unit.programListId == kNoProgramListId);
+        CHECK(plain->terminate() == kResultOk);
+    }
+    // A table from before presets (ending at set_note_output) has none either.
+    RavetPluginEntryV1 old = *entry(); old.byte_size = uint32_t(offsetof(RavetPluginEntryV1, presets));
+    CHECK(validTable(&old) && !ravet_plugin_presets(&old));
+    ravet_mock::presets.count = 3;
+}
 int main() {
     CHECK(validTable(entry()));
     auto host = owned(new HostApplication);
@@ -297,7 +364,8 @@ int main() {
     CHECK(controller->setComponentHandler(handler) == kResultOk);
     CHECK(component->connect(controller) == kResultOk);
     CHECK(controller->connect(component) == kResultOk);
-    CHECK(controller->getParameterCount() == 5 + 16 * 130);
+    // Five product parameters, the MIDI controller lanes, the program change.
+    CHECK(controller->getParameterCount() == 5 + 16 * 130 + 1);
     ParameterInfo info{}; CHECK(controller->getParameterInfo(1, info) == kResultOk);
     CHECK(info.id == 102 && info.stepCount == 1 && (info.flags & ParameterInfo::kIsBypass));
     CHECK(controller->getParameterInfo(2, info) == kResultOk && info.stepCount == 3);
@@ -446,5 +514,6 @@ int main() {
     sixteenOutputContracts(host);
     precisionContracts(host);
     noteExpressionContracts(host);
-    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
+    programContracts(host);
+    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, factory programs, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
 }

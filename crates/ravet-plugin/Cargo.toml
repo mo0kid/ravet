@@ -42,7 +42,7 @@ ravet-clap = { workspace = true, optional = true }
 ravet-native = { workspace = true, optional = true }
 ravet-native-dsp = { workspace = true, optional = true, features = ["std", "processor"] }
 clack-plugin = { workspace = true, optional = true }
-clack-extensions = { workspace = true, optional = true, features = ["clack-plugin", "audio-ports", "audio-ports-config", "note-ports", "params", "state", "tail", "latency", "gui", "timer"] }
+clack-extensions = { workspace = true, optional = true, features = ["clack-plugin", "audio-ports", "audio-ports-config", "note-ports", "params", "state", "tail", "latency", "gui", "timer", "preset-discovery"] }
 ravet-webview = { workspace = true, optional = true }
 ravet-device = { workspace = true, optional = true }
 ravet-midi-device = { workspace = true, optional = true }
@@ -52,5 +52,5 @@ sha2 = "=0.10.9"
 [dev-dependencies]
 allocation-counter = "=0.8.1"
 clack-host = { workspace = true, features = ["clack-plugin"] }
-clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "audio-ports-config", "note-ports", "state"] }
+clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "audio-ports-config", "note-ports", "state", "preset-discovery", "params"] }
 ravet-clap-smoke = { path = "../../tools/clap-smoke" }

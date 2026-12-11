@@ -3534,6 +3534,16 @@ tests = ["crates/ravet-plugin/tests/clap_sysex.rs", "crates/ravet-plugin/src/not
 docs = ["docs/plugin-export.md", "docs/vst3.md", "docs/audio-unit.md", "docs/lv2.md", "docs/aax.md", "docs/decisions/0304-sysex-in-plugin-exports.md", "docs/releases/0.2.0.md"]
 
 [[feature]]
+id = "plugin-factory-presets"
+title = "Factory presets in the generic export layer"
+status = "prototype"
+summary = "Product::with_presets declares named factory presets (Preset::values by parameter key with optional instance extra data, or Preset::state with a complete envelope; optional category and tags). Each becomes one state envelope loaded like saved state (migrate/import hooks, InstanceState::load_extra). CLAP: the entry (ClapEntry) exports clap.preset-discovery-factory/2 with one provider and one in-plug-in location (load key = name, category and tags as features) and the plug-in implements clap.preset-load. The native table lists presets with their envelopes (RavetPluginEntryV1::presets, a compatible tail field); VST3 offers them as the root unit's program list with a program-change parameter, AUv2 as kAudioUnitProperty_FactoryPresets/PresentPreset, and LV2 as pset:Preset resources in a generated presets.ttl (port values plus the envelope)."
+limits = "Offline macOS arm64 evidence only: product and native-table unit tests, an in-process CLAP host (discovery metadata, preset-load with host notification), VST3 mock contracts and SDK validator 47/0 listing units and programs (mock and Delay), AUv2 contracts on nine mocks and auval on two, LV2 CTest with lilv restoring every preset and lv2_validate (mock and Delay), clap-validator 0.4.1 on the Delay (descriptor consistency passes; crawl and load deadlock inside clap-validator's metadata receiver with more than one preset and pass with one). No host or DAW has listed or loaded a preset. AAX factory presets (.tfx files) are not generated. A preset replaces the whole state. CLAP load keys and LV2 preset URIs are preset names. VST3: program names only (no getProgramInfo attributes, no setUnitProgramData), the program-change parameter starts at program 0 and reselecting the current program does nothing. AUv2 and LV2 carry names only (no categories or tags). LV2 port values are read at bundle time from a scratch product instance. At most 1,024 presets, 16 tags each."
+sources = ["crates/ravet-plugin/src/preset.rs", "crates/ravet-plugin/src/product.rs", "crates/ravet-plugin/src/clap_presets.rs", "crates/ravet-plugin/src/clap.rs", "crates/ravet-plugin/src/native.rs", "crates/ravet-plugin/include/RavetPlugin.h", "crates/ravet-plugin/adapters/vst3/adapter.cpp", "adapters/auv2/PluginAU.mm", "crates/ravet-plugin/lv2/turtle.cpp", "examples/delay-plugin/src/lib.rs"]
+tests = ["crates/ravet-plugin/tests/clap_presets.rs", "crates/ravet-plugin/tests/product.rs", "crates/ravet-plugin/src/native/tests.rs", "crates/ravet-plugin/adapters/vst3/contracts.cpp", "tools/au-plugin-validation/contracts.mm", "crates/ravet-plugin/lv2/tests/lilv_host.cpp"]
+docs = ["docs/plugin-export.md", "docs/decisions/0307-factory-presets.md", "docs/vst3.md", "docs/audio-unit.md", "docs/lv2.md", "docs/aax.md", "docs/releases/0.2.0.md"]
+
+[[feature]]
 id = "mpe-synth-example"
 title = "MPE sine instrument example"
 status = "prototype"
