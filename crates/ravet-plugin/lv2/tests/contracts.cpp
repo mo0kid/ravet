@@ -377,8 +377,6 @@ int main(int argc, char **argv) {
         CHECK(stateIface->restore(plugin, StateStore::retrieve, &store, 0, nullptr) == LV2_STATE_SUCCESS);
         run(frames);
         // UI: open the product's editor in a native parent, idle, resize, close.
-        // Only macOS (Cocoa) hosts an editor in this release; elsewhere the UI
-        // refuses to instantiate, which is what this checks there.
         const bool shipsUi = entry->product->editor_width && std::string(argv[3]) != "-";
         CHECK(shipsUi == (manifest.find("ui:binary") != std::string::npos));
         void *uiModule = shipsUi ? open(bundle + argv[3]) : nullptr;
@@ -393,12 +391,11 @@ int main(int argc, char **argv) {
             const LV2_Feature *uiFeatures[] = {&parentFeature, nullptr};
             LV2UI_Widget widget = nullptr;
             LV2UI_Handle handle = ui->instantiate(ui, descriptor->URI, bundle.c_str(), write, &recorder, &widget, uiFeatures);
-#if defined(__APPLE__)
+            // Every platform hosts the editor in ui:parent (X11 on Linux and
+            // other Unix, Cocoa on macOS, Win32 on Windows); the mock accepts
+            // any parent, and without a matching child the parent is the widget.
             CHECK(handle != nullptr && widget != nullptr);
             std::printf("UI widget %p in parent %p\n", widget, parentView);
-#else
-            CHECK(handle == nullptr);  // X11/Win32 editors are not hosted by this table release
-#endif
             if (handle) {
                 for (uint32_t i = 0; i < ports.size(); ++i)
                     if (ports[i].kind == PortKind::Parameter || ports[i].kind == PortKind::Enabled)
