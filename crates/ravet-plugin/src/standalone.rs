@@ -18,7 +18,20 @@
 //!   locks or allocation in the callback.
 //! - **MIDI.** Selected inputs are read in the callback and each message is
 //!   placed at the sample offset its arrival time maps to ([`MidiBlockClock`]),
-//!   one block late, instead of at block start.
+//!   one block late, instead of at block start. Products whose note model is
+//!   `Expressive` or `Midi2` get MIDI 2.0 protocol UMP input where the
+//!   platform has a UMP backend ([`open_ump_input`]: CoreMIDI on macOS, the
+//!   ALSA sequencer on Linux 6.5 or later) and MIDI 1 otherwise; `Midi1`
+//!   products always get MIDI 1. Either way the events go through the
+//!   product's note model conversion, as in the plug-in exports.
+//! - **SysEx.** For products declaring [`Product::with_sysex`], SysEx from
+//!   MIDI inputs arrives as SysEx7 packets ([decision 0304]), and the
+//!   product's SysEx7 output is reassembled and sent to the selected MIDI
+//!   outputs as whole messages of up to 1,024 bytes.
+//! - **Precision.** [`run_standalone!`](crate::run_standalone) and
+//!   [`run_kernel`] process at the product's declared precision: f64 products
+//!   process in f64 behind the f32 device buffers, converting while copying
+//!   ([`DeviceSample`]). [`run`] processes in f32.
 //! - **Engine ownership.** The product instance (parameters and extra state)
 //!   belongs to the runner and outlives streams: every Start creates and
 //!   prepares a fresh processor from the instance for the new device rate, and
@@ -28,14 +41,28 @@
 //!   window closes, in the per-user application-data directory
 //!   ([`RunnerOptions::state_path`]).
 //!
-//! Limits of this first version: f32 processing only (products declaring
-//! `Precision::F64` alone are refused at compile time through the `Processor<f32>`
-//! bound); auxiliary buses and generated MIDI output are not routed to devices;
-//! a fixed-size window is applied on macOS only.
+//! Limits: auxiliary buses are not routed; generated MIDI is sent without its
+//! offsets; MIDI outputs are MIDI 1 (a `Midi2` product's output is translated);
+//! Windows has no UMP backend yet (Windows MIDI Services is not used), so it
+//! gets MIDI 1; a fixed-size window is applied on macOS only
+//! ([decision 0309]).
 //!
 //! [decision 0303]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0303-standalone-runner.md
+//! [decision 0304]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0304-sysex-in-plugin-exports.md
+//! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
+//! [`Product::with_sysex`]: crate::Product::with_sysex
+mod midi;
+
+/// The MIDI device crate the runner uses, for listing ports and for fixtures.
+pub use ravet_midi_device as midi_device;
+
+pub use midi::{
+    MAXIMUM_OUTPUT_SYSEX_BYTES, SysEx7Packets, SysExBytes, UMP_CAPACITY, UmpConnection, UmpRoute,
+    open_ump_input, route_ump, sysex7_packets, wants_ump,
+};
+
 use crate::{
-    PluginExport, ResolvedProduct,
+    Kernel, NoteModel, PluginExport, ResolvedProduct,
     editor_host::EditorTarget,
     export::{Edit, EditQueue, EditorSession, FnHooks, Instance, ParameterCache},
     notes::NoteOutput,
@@ -47,9 +74,11 @@ use ravet_device::{
 };
 use ravet_foundation::{
     AudioBuffer, Event, EventData, MidiMessage, OutputEvents, ParameterId, PrepareError,
-    ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Transport,
+    ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Sample, Transport,
 };
-use ravet_midi_device::{MidiBlockClock, MidiInputStream, MidiReceiver, PreparedMidiInput};
+use ravet_midi_device::{
+    MidiBlockClock, MidiInputStream, MidiReceiver, PreparedMidiInput, UmpReceiver,
+};
 use ravet_webview::{Callbacks, StandaloneOptions, StandaloneWindow};
 use serde_json::{Value, json};
 use std::{
@@ -342,6 +371,92 @@ pub fn selected_channels(pairs: &[usize], device_channels: usize) -> Vec<usize> 
     channels
 }
 
+// ---- Processing precision ------------------------------------------------
+
+/// A sample type the engine processes in, converted while copying from and to
+/// the f32 device buffers ([decision 0299]).
+///
+/// [decision 0299]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0299-configurable-export-precision.md
+pub trait DeviceSample: Sample + Send + 'static {
+    /// From an f32 device sample; f64 widens exactly.
+    fn from_device(sample: f32) -> Self;
+    /// To an f32 device sample; f64 narrows to the nearest f32 with Rust `as`
+    /// semantics (values beyond the f32 range become infinities).
+    fn to_device(self) -> f32;
+}
+impl DeviceSample for f32 {
+    fn from_device(sample: f32) -> Self {
+        sample
+    }
+    fn to_device(self) -> f32 {
+        self
+    }
+}
+impl DeviceSample for f64 {
+    fn from_device(sample: f32) -> Self {
+        f64::from(sample)
+    }
+    fn to_device(self) -> f32 {
+        self as f32
+    }
+}
+
+/// The engine's processing precision for a product's declared [`Precision`]
+/// ([`Kernel`]): `Kernel<0>` (`F32`) and `Kernel<2>` (`Both`, following the
+/// f32 device buffers) process in f32, `Kernel<1>` (`F64`) in f64 behind the
+/// f32 device buffers. Implemented by RAVET; name it with [`kernel_of!`].
+///
+/// [`Precision`]: crate::Precision
+/// [`kernel_of!`]: crate::kernel_of
+#[doc(hidden)]
+pub trait StandaloneKernel<P>: 'static {
+    /// The internal sample type.
+    type Sample: DeviceSample;
+    fn prepare(processor: &mut Wrapped<P>, config: ProcessConfig) -> Result<(), PrepareError>;
+    fn process(
+        processor: &mut Wrapped<P>,
+        block: &mut ProcessBlock<'_, '_, '_, Self::Sample>,
+    ) -> ProcessStatus;
+    fn reset(processor: &mut Wrapped<P>);
+    fn deactivate(processor: &mut Wrapped<P>);
+    fn latency(processor: &Wrapped<P>) -> u32;
+}
+
+macro_rules! standalone_kernel {
+    ($code:literal, $sample:ty) => {
+        impl<P: 'static> StandaloneKernel<P> for Kernel<$code>
+        where
+            Wrapped<P>: Processor<$sample>,
+        {
+            type Sample = $sample;
+            fn prepare(
+                processor: &mut Wrapped<P>,
+                config: ProcessConfig,
+            ) -> Result<(), PrepareError> {
+                Processor::<$sample>::prepare(processor, config)
+            }
+            fn process(
+                processor: &mut Wrapped<P>,
+                block: &mut ProcessBlock<'_, '_, '_, $sample>,
+            ) -> ProcessStatus {
+                processor.process(block)
+            }
+            fn reset(processor: &mut Wrapped<P>) {
+                Processor::<$sample>::reset(processor);
+            }
+            fn deactivate(processor: &mut Wrapped<P>) {
+                Processor::<$sample>::deactivate(processor);
+            }
+            fn latency(processor: &Wrapped<P>) -> u32 {
+                Processor::<$sample>::latency_samples(processor)
+            }
+        }
+    };
+}
+standalone_kernel!(0, f32);
+standalone_kernel!(1, f64);
+standalone_kernel!(2, f32);
+
 // ---- The audio engine ----------------------------------------------------
 
 /// Shared by the window (editor, popup) and the audio engine.
@@ -417,16 +532,25 @@ impl<P: PluginExport> EditorTarget for Arc<RunnerShared<P>> {
 }
 
 /// The device processor: the product's wrapped processor with parameter and
-/// MIDI delivery and channel routing. Processing allocates nothing.
-pub struct Engine<P: PluginExport>
-where
-    Wrapped<P::Processor>: Processor<f32>,
-{
+/// MIDI delivery, channel routing and precision conversion. Processing
+/// allocates nothing and takes no locks.
+///
+/// `K` is the processing precision ([`StandaloneKernel`]); the default,
+/// `Kernel<0>`, processes in f32. Products declaring `Precision::F64` use
+/// `kernel_of!(P)`, which processes in f64 behind the f32 device buffers.
+pub struct Engine<P: PluginExport, K: StandaloneKernel<P::Processor> = Kernel<0>> {
     shared: Arc<RunnerShared<P>>,
     processor: Wrapped<P::Processor>,
     midi: Vec<MidiReceiver>,
+    /// MIDI 2.0 protocol inputs from native UMP backends.
+    ump: Vec<UmpReceiver>,
+    /// The product declares SysEx ([`crate::Product::with_sysex`]).
+    sysex: bool,
+    model: NoteModel,
     /// Generated MIDI on its way to the sender thread.
     midi_out: Option<PreparedMidiInput>,
+    /// Reassembly of generated SysEx7 packets for the sender thread.
+    sysex_out: SysExBytes,
     generated: Vec<Event>,
     /// Device output channel for each product output channel.
     outputs: Vec<usize>,
@@ -437,8 +561,8 @@ where
     events: Vec<Event>,
     values: Vec<f32>,
     generation: u64,
-    scratch_in: Vec<Vec<f32>>,
-    scratch_out: Vec<Vec<f32>>,
+    scratch_in: Vec<Vec<K::Sample>>,
+    scratch_out: Vec<Vec<K::Sample>>,
     dropped_midi: u64,
 }
 
@@ -446,12 +570,13 @@ impl<P: PluginExport> Engine<P>
 where
     Wrapped<P::Processor>: Processor<f32>,
 {
-    /// A new processor from the runner's instance. `outputs`/`inputs` are the
-    /// selected device channels ([`selected_channels`]); `midi` the receivers
-    /// of the selected MIDI inputs; `midi_out`, when the product has a note
-    /// output, the queue its generated MIDI messages are copied to (complete
-    /// short messages only, without their offsets). Fails for products with
-    /// auxiliary buses.
+    /// A new f32 processor from the runner's instance. `outputs`/`inputs` are
+    /// the selected device channels ([`selected_channels`]); `midi` the
+    /// receivers of the selected MIDI 1 inputs; `midi_out`, when the product
+    /// has a note output, the queue its generated MIDI messages are copied to
+    /// (short messages and whole SysEx messages, without their offsets).
+    /// Fails for products with auxiliary buses. [`Engine::with_kernel`] chooses
+    /// another precision; [`Engine::with_ump_inputs`] adds UMP inputs.
     pub fn new(
         shared: Arc<RunnerShared<P>>,
         outputs: Vec<usize>,
@@ -459,9 +584,24 @@ where
         midi: Vec<MidiReceiver>,
         midi_out: Option<PreparedMidiInput>,
     ) -> Result<Self, Error> {
-        if !shared.product.product().auxiliary_buses().is_empty() {
+        Self::with_kernel(shared, outputs, inputs, midi, midi_out)
+    }
+}
+
+impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
+    /// [`Engine::new`] at precision `K`.
+    pub fn with_kernel(
+        shared: Arc<RunnerShared<P>>,
+        outputs: Vec<usize>,
+        inputs: Vec<usize>,
+        midi: Vec<MidiReceiver>,
+        midi_out: Option<PreparedMidiInput>,
+    ) -> Result<Self, Error> {
+        let product = shared.product.product();
+        if !product.auxiliary_buses().is_empty() {
             return Err("The standalone runner does not route auxiliary buses yet".into());
         }
+        let (sysex, model) = (product.sysex(), product.note_model());
         let processor = wrap(
             shared.instance.processor(),
             &shared.product,
@@ -473,7 +613,11 @@ where
             shared,
             processor,
             midi,
+            ump: Vec::new(),
+            sysex,
+            model,
             midi_out,
+            sysex_out: SysExBytes::new(),
             generated: Vec::new(),
             outputs,
             inputs,
@@ -486,9 +630,23 @@ where
             dropped_midi: 0,
         })
     }
-    /// MIDI packets that were not short messages or did not fit a block.
+    /// Also read these MIDI 2.0 protocol UMP inputs ([`midi::open_ump_input`]).
+    /// Their packets go through [`midi::route_ump`] and the product's note
+    /// model conversion, placed at their arrival offsets like MIDI 1 input.
+    pub fn with_ump_inputs(mut self, ump: Vec<UmpReceiver>) -> Self {
+        self.ump = ump;
+        self
+    }
+    /// MIDI input that could not be delivered: packets that are neither short
+    /// messages nor (for products declaring SysEx) SysEx, UMP the product
+    /// cannot receive, and messages that did not fit a block.
     pub fn dropped_midi(&self) -> u64 {
         self.dropped_midi
+    }
+    /// Generated SysEx that could not be sent: malformed packet sequences and
+    /// messages longer than [`midi::MAXIMUM_OUTPUT_SYSEX_BYTES`].
+    pub fn dropped_sysex_output(&self) -> u64 {
+        self.sysex_out.dropped()
     }
     /// Changed parameter values since the last block, at offset 0: every
     /// cached value is compared (at most 1,024 atomic loads), and a restore
@@ -518,13 +676,47 @@ where
         }
         count
     }
-    /// MIDI short messages placed at their arrival offsets, after `start`
-    /// events, in offset order.
+    /// MIDI 1 and UMP input placed at their arrival offsets, after `start`
+    /// events, in offset order (arrival order among equal offsets). A MIDI 1
+    /// SysEx message becomes SysEx7 packets for products declaring SysEx,
+    /// all or nothing.
     fn midi_events(&mut self, start: usize, frames: usize, clock: MidiBlockClock) -> usize {
+        let offset_of = |received| {
+            if frames == 0 {
+                0
+            } else {
+                clock.offset(received)
+            }
+        };
         let mut count = start;
         for receiver in &mut self.midi {
             while let Some(packet) = receiver.pop() {
-                let Ok(message) = MidiMessage::from_bytes(packet.as_bytes()) else {
+                let offset = offset_of(packet.received());
+                let bytes = packet.as_bytes();
+                if bytes.first() == Some(&0xf0) {
+                    let packets = match midi::sysex7_packets(bytes) {
+                        Some(packets) if self.sysex => packets,
+                        _ => {
+                            self.dropped_midi += 1;
+                            continue;
+                        }
+                    };
+                    if count + packets.len() > self.events.len() {
+                        self.dropped_midi += 1;
+                        continue;
+                    }
+                    for packet in packets {
+                        insert(
+                            &mut self.events,
+                            start,
+                            &mut count,
+                            offset,
+                            EventData::Ump(packet),
+                        );
+                    }
+                    continue;
+                }
+                let Ok(message) = MidiMessage::from_bytes(bytes) else {
                     self.dropped_midi += 1;
                     continue;
                 };
@@ -532,32 +724,52 @@ where
                     self.dropped_midi += 1;
                     continue;
                 }
-                let offset = if frames == 0 {
-                    0
-                } else {
-                    clock.offset(packet.received())
-                };
-                // Insertion keeps arrival order among equal offsets.
-                let mut at = count;
-                while at > start && self.events[at - 1].frame_offset > offset {
-                    self.events[at] = self.events[at - 1];
-                    at -= 1;
+                insert(
+                    &mut self.events,
+                    start,
+                    &mut count,
+                    offset,
+                    EventData::Midi(message),
+                );
+            }
+        }
+        for receiver in &mut self.ump {
+            while let Some((record, received)) = receiver.pop_received() {
+                match midi::route_ump(record.packet, self.model, self.sysex) {
+                    UmpRoute::Deliver(data) if count < self.events.len() => {
+                        insert(
+                            &mut self.events,
+                            start,
+                            &mut count,
+                            offset_of(received),
+                            data,
+                        );
+                    }
+                    UmpRoute::Ignore => {}
+                    _ => self.dropped_midi += 1,
                 }
-                self.events[at] = Event {
-                    frame_offset: offset,
-                    data: EventData::Midi(message),
-                };
-                count += 1;
             }
         }
         count
     }
 }
 
-impl<P: PluginExport> Processor<f32> for Engine<P>
-where
-    Wrapped<P::Processor>: Processor<f32>,
-{
+/// Insert `data` at `offset` into the sorted events `events[start..*count]`,
+/// after events with the same offset. The caller checked there is room.
+fn insert(events: &mut [Event], start: usize, count: &mut usize, offset: usize, data: EventData) {
+    let mut at = *count;
+    while at > start && events[at - 1].frame_offset > offset {
+        events[at] = events[at - 1];
+        at -= 1;
+    }
+    events[at] = Event {
+        frame_offset: offset,
+        data,
+    };
+    *count += 1;
+}
+
+impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engine<P, K> {
     fn prepare(&mut self, device: ProcessConfig) -> Result<(), PrepareError> {
         self.config = None;
         let product = self.shared.product.product();
@@ -573,10 +785,11 @@ where
         } else {
             0
         });
-        self.processor.prepare(config)?;
+        K::prepare(&mut self.processor, config)?;
         let frames = device.maximum_frames();
-        self.scratch_in = vec![vec![0.0; frames]; layout.input_channels()];
-        self.scratch_out = vec![vec![0.0; frames]; layout.output_channels()];
+        let zero = K::Sample::default();
+        self.scratch_in = vec![vec![zero; frames]; layout.input_channels()];
+        self.scratch_out = vec![vec![zero; frames]; layout.output_channels()];
         self.events = vec![
             Event {
                 frame_offset: 0,
@@ -588,6 +801,7 @@ where
             MAXIMUM_EVENTS
         ];
         self.generated = vec![self.events[0]; config.maximum_output_events()];
+        self.sysex_out.reset();
         // Deliver every value on the first block.
         self.values.fill(f32::NAN);
         self.generation = u64::MAX;
@@ -611,7 +825,8 @@ where
         let parameters = self.parameter_events();
         let clock = MidiBlockClock::new(callback, frames, config.sample_rate());
         let count = self.midi_events(parameters, frames, clock);
-        // Inputs from the selected device channels.
+        // Inputs from the selected device channels, converted to the
+        // processing precision.
         let device_inputs = block.audio.input_channels();
         for (channel, scratch) in self.scratch_in.iter_mut().enumerate() {
             let source = self
@@ -620,17 +835,21 @@ where
                 .copied()
                 .filter(|c| *c < device_inputs);
             match source.and_then(|c| block.audio.input(c)) {
-                Some(input) => scratch[..frames].copy_from_slice(&input[..frames]),
-                None => scratch[..frames].fill(0.0),
+                Some(input) => {
+                    for (target, sample) in scratch[..frames].iter_mut().zip(&input[..frames]) {
+                        *target = K::Sample::from_device(*sample);
+                    }
+                }
+                None => scratch[..frames].fill(K::Sample::default()),
             }
         }
         let status = {
             let (ins, outs) = (self.scratch_in.len(), self.scratch_out.len());
-            let mut input_refs: [&[f32]; 64] = [&[]; 64];
+            let mut input_refs: [&[K::Sample]; 64] = [&[]; 64];
             for (slot, scratch) in input_refs.iter_mut().zip(&self.scratch_in) {
                 *slot = &scratch[..frames];
             }
-            let mut output_refs: [&mut [f32]; 64] = std::array::from_fn(|_| &mut [][..]);
+            let mut output_refs: [&mut [K::Sample]; 64] = std::array::from_fn(|_| &mut [][..]);
             for (slot, scratch) in output_refs.iter_mut().zip(self.scratch_out.iter_mut()) {
                 *slot = &mut scratch[..frames];
             }
@@ -642,13 +861,23 @@ where
                         product.output_events =
                             Some(OutputEvents::new(&mut self.generated, frames));
                     }
-                    let status = self.processor.process(&mut product);
+                    let status = K::process(&mut self.processor, &mut product);
                     if let (Some(queue), Some(generated)) =
                         (&mut self.midi_out, &product.output_events)
                     {
                         for event in generated.as_slice() {
-                            if let EventData::Midi(message) = event.data {
-                                let _ = queue.capture_received(0, message.as_bytes(), callback);
+                            match event.data {
+                                EventData::Midi(message) => {
+                                    let _ = queue.capture_received(0, message.as_bytes(), callback);
+                                }
+                                EventData::Ump(packet)
+                                    if self.sysex && packet.message_type() == 3 =>
+                                {
+                                    if let Some(message) = self.sysex_out.push(packet) {
+                                        let _ = queue.capture_received(0, message, callback);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -670,20 +899,25 @@ where
                 continue;
             }
             if let Some(output) = block.audio.output_mut(device) {
-                output[..frames].copy_from_slice(&self.scratch_out[source][..frames]);
+                for (target, sample) in output[..frames]
+                    .iter_mut()
+                    .zip(&self.scratch_out[source][..frames])
+                {
+                    *target = sample.to_device();
+                }
             }
         }
         status
     }
     fn reset(&mut self) {
-        self.processor.reset();
+        K::reset(&mut self.processor);
     }
     fn deactivate(&mut self) {
         self.config = None;
-        self.processor.deactivate();
+        K::deactivate(&mut self.processor);
     }
     fn latency_samples(&self) -> u32 {
-        self.processor.latency_samples()
+        K::latency(&self.processor)
     }
 }
 
@@ -704,22 +938,21 @@ impl Stream {
 }
 
 /// Popup state and the running stream, owned by the main thread.
-struct Session<P: PluginExport> {
+struct Session<P: PluginExport, K> {
     shared: Arc<RunnerShared<P>>,
     inventory: IoInventory,
     status: String,
     mismatch: Option<Value>,
     stream: Option<Stream>,
     midi: Vec<MidiInputStream>,
+    ump: Vec<UmpConnection>,
     sender: Option<MidiSender>,
     /// The popup needs a fresh `io` snapshot.
     dirty: bool,
+    kernel: std::marker::PhantomData<fn() -> K>,
 }
 
-impl<P: PluginExport> Session<P>
-where
-    Wrapped<P::Processor>: Processor<f32>,
-{
+impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
     fn new(shared: Arc<RunnerShared<P>>) -> Self {
         let mut session = Self {
             shared,
@@ -728,8 +961,10 @@ where
             mismatch: None,
             stream: None,
             midi: Vec::new(),
+            ump: Vec::new(),
             sender: None,
             dirty: true,
+            kernel: std::marker::PhantomData,
         };
         session.refresh();
         session
@@ -752,12 +987,7 @@ where
         if let Some(stream) = self.stream.take() {
             stream.pause();
         }
-        for midi in self.midi.drain(..) {
-            drop(midi.close());
-        }
-        if let Some(sender) = self.sender.take() {
-            sender.stop();
-        }
+        self.close_midi();
         self.mismatch = None;
         self.status = "Stopped".into();
         self.dirty = true;
@@ -774,20 +1004,51 @@ where
         match self.open(&request) {
             Ok(stream) => {
                 self.stream = Some(stream);
-                self.status = format!("Running · {} Hz", request.sample_rate);
+                let midi = match (self.ump.is_empty(), self.midi.is_empty()) {
+                    (false, true) => " · MIDI 2.0 input",
+                    (false, false) => " · MIDI 2.0 and MIDI 1 input",
+                    (true, false) => " · MIDI 1 input",
+                    (true, true) => "",
+                };
+                self.status = format!("Running · {} Hz{midi}", request.sample_rate);
             }
             Err(error) => {
-                for midi in self.midi.drain(..) {
-                    drop(midi.close());
-                }
-                if let Some(sender) = self.sender.take() {
-                    sender.stop();
-                }
+                self.close_midi();
                 self.mismatch = rate_mismatch(error.as_ref(), &request);
                 self.status = error.to_string();
             }
         }
         self.dirty = true;
+    }
+    /// Disconnect MIDI inputs and stop the sender, after the stream stopped.
+    fn close_midi(&mut self) {
+        for midi in self.midi.drain(..) {
+            drop(midi.close());
+        }
+        self.ump.clear();
+        if let Some(sender) = self.sender.take() {
+            sender.stop();
+        }
+    }
+    /// Connect the selected MIDI inputs: as MIDI 2.0 UMP where the product's
+    /// note model asks for it and the platform has a UMP backend, else MIDI 1.
+    fn open_midi(
+        &mut self,
+        ids: &[String],
+    ) -> Result<(Vec<MidiReceiver>, Vec<UmpReceiver>), Error> {
+        let ump = midi::wants_ump(self.shared.product.product().note_model());
+        let (mut receivers, mut packets) = (Vec::new(), Vec::new());
+        for id in ids {
+            if ump && let Ok((connection, receiver)) = midi::open_ump_input(id) {
+                self.ump.push(connection);
+                packets.push(receiver);
+                continue;
+            }
+            let (stream, receiver) = ravet_midi_device::open_input(id, MIDI_CAPACITY)?;
+            self.midi.push(stream);
+            receivers.push(receiver);
+        }
+        Ok((receivers, packets))
     }
     fn open(&mut self, request: &StartRequest) -> Result<Stream, Error> {
         let output = ravet_device::output_device(Some(&request.output))?
@@ -802,12 +1063,7 @@ where
                 cpal::BufferSize::Fixed(request.buffer_size)
             },
         };
-        let mut receivers = Vec::new();
-        for id in &request.midis {
-            let (stream, receiver) = ravet_midi_device::open_input(id, MIDI_CAPACITY)?;
-            self.midi.push(stream);
-            receivers.push(receiver);
-        }
+        let (receivers, packets) = self.open_midi(&request.midis)?;
         let outputs = selected_channels(&request.output_pairs, usize::from(config.channels));
         if outputs.is_empty() {
             return Err("Select at least one output channel pair".into());
@@ -840,7 +1096,9 @@ where
             } else {
                 None
             };
-        let engine = Engine::new(self.shared.clone(), outputs, inputs, receivers, midi_out)?;
+        let engine =
+            Engine::<P, K>::with_kernel(self.shared.clone(), outputs, inputs, receivers, midi_out)?
+                .with_ump_inputs(packets);
         let stream = match (input, input_config) {
             (Some(device), Some(input_config)) => {
                 if input_config.sample_format() != cpal::SampleFormat::F32 {
@@ -962,15 +1220,14 @@ fn rate_mismatch(
 /// the editor protocol. Snapshots alternate: a pending `io` state first, then
 /// the editor's message (the popup ignores states without `io`, and the
 /// editor client ignores messages without a known `type`).
-struct RunnerCallbacks<P: PluginExport, E> {
-    session: std::rc::Rc<std::cell::RefCell<Session<P>>>,
+struct RunnerCallbacks<P: PluginExport, K, E> {
+    session: std::rc::Rc<std::cell::RefCell<Session<P, K>>>,
     editor: E,
     polls: u32,
 }
 
-impl<P: PluginExport, E: Callbacks> Callbacks for RunnerCallbacks<P, E>
-where
-    Wrapped<P::Processor>: Processor<f32>,
+impl<P: PluginExport, K: StandaloneKernel<P::Processor>, E: Callbacks> Callbacks
+    for RunnerCallbacks<P, K, E>
 {
     fn message(&mut self, json: &str) {
         if let Ok(value) = serde_json::from_str::<Value>(json)
@@ -1021,7 +1278,9 @@ pub struct RunnerOptions {
 
 /// Run product `P` hidden, without opening devices or saved state, until every
 /// script in `checks` evaluates truthy in the page (in order), or fail after
-/// `timeout`. A fixture for the window, editor and settings popup.
+/// `timeout`. A fixture for the window, editor and settings popup. Processes
+/// in f32 if a check starts audio; [`check_hidden_kernel`] chooses the
+/// precision.
 pub fn check_hidden<P: PluginExport>(
     checks: &[&str],
     timeout: std::time::Duration,
@@ -1029,6 +1288,15 @@ pub fn check_hidden<P: PluginExport>(
 where
     Wrapped<P::Processor>: Processor<f32>,
 {
+    check_hidden_kernel::<P, Kernel<0>>(checks, timeout)
+}
+
+/// [`check_hidden`] at precision `K`, normally `kernel_of!(P)` (the product's
+/// declared precision); works for products declaring `Precision::F64` only.
+pub fn check_hidden_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
+    checks: &[&str],
+    timeout: std::time::Duration,
+) -> Result<(), Error> {
     let options = RunnerOptions {
         hidden: true,
         state_path: Some(PathBuf::new()),
@@ -1037,7 +1305,7 @@ where
     let deadline = Instant::now() + timeout;
     let mut next = 0;
     let mut failure = None;
-    run_with::<P>(options, |window| {
+    run_with::<P, K>(options, |window| {
         while next < checks.len() {
             match window.eval(checks[next]) {
                 Ok(true) => next += 1,
@@ -1146,24 +1414,32 @@ fn save(shared: &RunnerShared<impl PluginExport>, path: &Path) -> Result<(), Err
 }
 
 /// Run product `P` as a standalone application on the main thread until its
-/// window closes. See the [module documentation](self).
+/// window closes, processing in f32. See the [module documentation](self).
+/// [`run_standalone!`](crate::run_standalone) (or [`run_kernel`] with
+/// [`kernel_of!`](crate::kernel_of)) processes at the product's declared
+/// precision instead, as the plug-in exports do.
 pub fn run<P: PluginExport>(options: RunnerOptions) -> Result<(), Error>
 where
     Wrapped<P::Processor>: Processor<f32>,
 {
+    run_kernel::<P, Kernel<0>>(options)
+}
+
+/// [`run`] at precision `K`: `kernel_of!(P)` processes `Precision::F64`
+/// products in f64 behind the f32 device buffers, converting while copying.
+pub fn run_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
+    options: RunnerOptions,
+) -> Result<(), Error> {
     let hidden = options.hidden;
-    run_with::<P>(options, |_| !hidden)
+    run_with::<P, K>(options, |_| !hidden)
 }
 
 /// [`run`], calling `tick` after each pump; returning false ends the run as
 /// closing the window does.
-fn run_with<P: PluginExport>(
+fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     options: RunnerOptions,
     mut tick: impl FnMut(&StandaloneWindow) -> bool,
-) -> Result<(), Error>
-where
-    Wrapped<P::Processor>: Processor<f32>,
-{
+) -> Result<(), Error> {
     let shared = RunnerShared::<P>::new()?;
     let state_path = match &options.state_path {
         Some(path) if path.as_os_str().is_empty() => None,
@@ -1214,7 +1490,9 @@ where
             data: asset.data,
         })
         .collect();
-    let session = std::rc::Rc::new(std::cell::RefCell::new(Session::new(shared.clone())));
+    let session = std::rc::Rc::new(std::cell::RefCell::new(Session::<P, K>::new(
+        shared.clone(),
+    )));
     let callbacks = RunnerCallbacks {
         session: session.clone(),
         editor: crate::editor_host::bridge_for(shared.clone()),

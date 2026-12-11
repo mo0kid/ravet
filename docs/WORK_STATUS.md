@@ -6,6 +6,66 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="standalone-midi2"></a>
+
+## Standalone runner: MIDI 2.0 input, SysEx and f64 processing — 11 December 2026
+
+The generic runner now gives `Expressive` and `Midi2` products MIDI 2.0 (UMP)
+input where the platform has a backend, carries SysEx for products that
+declare it, and processes `Precision::F64` products in f64 behind the f32
+device buffers ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
+[guide](plugin-export.md#standalone-runner)). No hardware MIDI device was
+attached; every MIDI source below is a virtual one.
+
+Per backend:
+
+| Backend | State |
+| --- | --- |
+| macOS CoreMIDI UMP (protocol 2.0 input ports) | Implemented and run with midir virtual sources |
+| Linux ALSA sequencer UMP (`AlsaUmpInput`) | Implemented; `ravet-midi-device` compile- and clippy-checked for `x86_64-unknown-linux-gnu` from macOS; not run |
+| Windows MIDI Services | Not done; WinMM MIDI 1 stays (reasons in the decision) |
+| Android AMidi UMP | Not done; the runner is not built for Android and no NDK is installed |
+
+Evidence, macOS 27.2.1 arm64:
+
+- `cargo test -p ravet-plugin --all-features`: 90 library tests pass,
+  including the runner's new tests: UMP routing per note model and SysEx flag;
+  MIDI 1 SysEx split into SysEx7 packets and reassembled (0 to 1,000 bytes);
+  output reassembly dropping stray, interrupted and over-long messages; a
+  13-byte SysEx from a MIDI 1 input arriving as three packets at its arrival
+  offset after an earlier note, echoed by the product and sent as one message;
+  UMP notes placed by arrival time (key 60 queued second but arriving 8 ms
+  before the callback lands before key 64), SysEx7 delivered, SysEx8 dropped
+  and counted; an `Expressive` product receiving `NoteWithId` from a MIDI 2.0
+  note; an f64-only product whose output keeps a 1e-12 offset that f32
+  arithmetic loses; `Both` resolving to f32; and renders with MIDI 1, UMP,
+  SysEx in and out, and f64 processing making no heap allocation.
+- `cargo test -p ravet-midi-device`: UMP arrival times map to block offsets
+  (frames 48, 432 and 479 of a 480-frame block).
+- CoreMIDI (ignored test, run with `--ignored`, three runs): a midir MIDI 1
+  virtual source's note-on arrives through the runner's UMP input as a MIDI
+  2.0 note-on with velocity 100 upscaled to 0xC924, and a 10-byte SysEx as
+  SysEx7 packets that reassemble to the same bytes. It found a bug, fixed
+  before commit: midir prints the CoreMIDI unique ID unsigned, so IDs above
+  2^31 failed to parse as the signed ID.
+- `ravet-mpe-synth --check-ump` (hidden window): with a CoreMIDI virtual
+  source selected in the settings popup, Start on the first audio output
+  reported a status starting "Running" and ending "MIDI 2.0 input", then Stop
+  reported "Stopped". `--check` and
+  `--check-audio` still pass.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and the
+  `ravet-plugin` docs with `standalone`, `native` and `clap` build cleanly;
+  `python3 scripts/check-docs.py` passes.
+- `cargo clippy -p ravet-plugin --features standalone --all-targets -D warnings`
+  reports only two `needless_range_loop` findings in `src/policy/tests.rs`,
+  which this change does not touch (clippy 0.1.100).
+
+Not done or not shown: Linux runs (the Linux machine was unreachable during this
+work, so `ravet-plugin`'s standalone code was not compiled for Linux or
+Windows; its WebKitGTK and WebView2 build scripts cannot be cross-built from
+macOS), Windows MIDI Services, Android, MIDI 2.0 output, and any hardware or
+UMP-native device.
+
 <a id="plugin-sysex"></a>
 
 ## SysEx in the generic exports, and LV2 layouts — 11 December 2026

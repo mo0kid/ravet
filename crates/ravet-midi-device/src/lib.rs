@@ -8,9 +8,18 @@
 //! ([`MidiPacket::received`]); [`MidiBlockClock`] maps arrival times to sample
 //! offsets of an audio block.
 //! Packet capture and pop never panic or allocate; see decision 0295.
+//!
+//! On Linux, `AlsaUmpInput` connects an ALSA sequencer port as a MIDI 2.0 UMP
+//! client (kernel 6.5 or later, alsa-lib 1.2.10 or later, loaded at run time);
+//! see decision 0309. It is the crate's only `unsafe` code.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod alsa_ump;
 mod ump;
+#[cfg(target_os = "linux")]
+pub use alsa_ump::{AlsaUmpInput, parse_port_id as parse_alsa_port_id};
 pub use midir;
 use ravet_foundation::MidiMessage;
 use std::sync::{

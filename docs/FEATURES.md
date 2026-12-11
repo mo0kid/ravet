@@ -190,7 +190,8 @@ See [Getting started](getting-started.md) for commands,
 | [Captured sostenuto voice ownership](#sostenuto-voice-ownership) | Implemented | CC66 rising edges capture held notes with independent sustain release, channel/MPE-zone isolation and sample-timed sine integration. |
 | [Staged MIDI bank and program requests](#midi-program-requests) | Implemented | Sixteen fixed channel selectors stage CC0/32 and emit exact bank/program requests on Program Change, preserving pending/request distinction. |
 | [Master-routed MPE program requests](#mpe-program-requests) | Implemented | Negotiated single-/two-zone receivers return independently staged master program requests without changing voices; ordinary polyphony retains per-channel requests. |
-| [Prepared UMP device packet handoff](#prepared-ump-device-handoff) | Implemented | Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery. |
+| [Prepared UMP device packet handoff](#prepared-ump-device-handoff) | Implemented | Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery; each packet also records its monotonic arrival time (pop_received) for MidiBlockClock placement. |
+| [ALSA sequencer UMP input](#alsa-ump-input) | Prototype | On Linux, AlsaUmpInput subscribes to a sequencer port as a MIDI 2.0 UMP client, so the kernel translates MIDI 1 clients into MIDI 2.0 protocol UMP (SysEx as SysEx7), and hands packets with arrival times to a prepared UMP queue; alsa-lib's UMP functions are loaded at run time so older systems fall back to MIDI 1. |
 | [Explicit MIDI devices and bounded complete packets](#midi-device-packets) | Prototype | Native midir connections enumerate/select exact ports, receive short/SysEx packets through prepared SPSC storage and send validated packets to explicit destinations. |
 | [Guarded macOS CoreMIDI UMP endpoints](#core-midi-ump-endpoints) | Prototype | Exact-ID protocol-selected native inputs/outputs and owned virtual destinations/sources connect bounded exact-word UMP handoff through guarded native callback lifetime. |
 | [Bounded OSC packet codecs and explicit UDP](#osc-codecs-udp) | Implemented | Explicit worker/control APIs encode/decode padded ASCII OSC messages and nested bundles, preserve borrowed data/timetags and exchange datagrams only with caller-selected numeric endpoints. |
@@ -364,6 +365,7 @@ See [Getting started](getting-started.md) for commands,
 | [MPE sine instrument example](#mpe-synth-example) | Prototype | A sixteen-voice sine instrument declaring the Expressive note model with a fifteen-member lower MPE zone: per-note tuning bends each voice, pressure replaces velocity as its level and brightness adds the second harmonic, identically in every generic format. |
 | [Configurable processing precision in generic exports](#generic-configurable-precision) | Prototype | Products choose f32 (default), f64 or both; export_plugin! checks the processor at compile time, and f64 processing runs behind f32 or f64 host buffers with conversion while copying. |
 | [Generic standalone runner](#generic-standalone-runner) | Prototype | ravet_plugin::standalone::run runs any PluginExport product as a desktop application: a StandaloneWindow named after the product with its editor (or a generated parameter page) and the settings popup, a reusable IoInventory for the popup, audio through ravet-device with the exports' processor wrapper, editor edits per block, MIDI inputs at arrival offsets (MidiBlockClock), generated MIDI to selected MIDI outputs, a fresh processor per stream from a runner-owned instance, and state loaded at launch and saved on quit. |
+| [Standalone runner: MIDI 2.0 input, SysEx and f64 processing](#standalone-midi2-sysex-precision) | Prototype | The generic standalone runner gives Expressive and Midi2 products MIDI 2.0 protocol UMP input (CoreMIDI on macOS, the ALSA sequencer on Linux) through the exports' note model conversion with arrival-time placement, falling back to MIDI 1; carries SysEx as SysEx7 packets in and whole messages out for products declaring it; and processes Precision::F64 products in f64 behind the f32 device buffers (run_standalone!, run_kernel, kernel_of!). |
 | [ARA plug-in extension](#ara-extension) | Planned | Support Celemony ARA document controllers alongside real-time processing in the formats that carry ARA. |
 
 ## Implemented capabilities
@@ -1842,15 +1844,15 @@ Negotiated single-/two-zone receivers return independently staged master program
 
 ### Prepared UMP device packet handoff
 
-Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery.
+Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery; each packet also records its monotonic arrival time (pop_received) for MidiBlockClock placement.
 
-**Limits:** 1..4096 packets, 4096 words per batch; malformed whole batches publish nothing, full/abandoned suffix discarded. Protocol/clock semantics belong to native producers. Construction/drop outside callbacks; no native device connection or deadline claim. A framing failure after preflight, which cannot occur, refuses the suffix as Malformed rather than panicking on a MIDI callback thread (decision 0295).
+**Limits:** 1..4096 packets, 4096 words per batch; malformed whole batches publish nothing, full/abandoned suffix discarded. Protocol/clock semantics belong to native producers; arrival times include the native callback's scheduling delay. Construction/drop outside callbacks; no native device connection or deadline claim. A framing failure after preflight, which cannot occur, refuses the suffix as Malformed rather than panicking on a MIDI callback thread (decision 0295).
 
 **Source:** [`crates/ravet-midi-device/src/ump.rs`](../crates/ravet-midi-device/src/ump.rs), [`crates/ravet-midi-device/Cargo.toml`](../crates/ravet-midi-device/Cargo.toml).
 
 **Tests:** [`crates/ravet-midi-device/tests/ump.rs`](../crates/ravet-midi-device/tests/ump.rs).
 
-**Documentation:** [`docs/midi.md`](../docs/midi.md), [`docs/decisions/0060-prepared-ump-handoff.md`](../docs/decisions/0060-prepared-ump-handoff.md), [`docs/decisions/0295-device-crate-robustness.md`](../docs/decisions/0295-device-crate-robustness.md).
+**Documentation:** [`docs/midi.md`](../docs/midi.md), [`docs/decisions/0060-prepared-ump-handoff.md`](../docs/decisions/0060-prepared-ump-handoff.md), [`docs/decisions/0295-device-crate-robustness.md`](../docs/decisions/0295-device-crate-robustness.md), [`docs/decisions/0309-standalone-midi2-sysex-precision.md`](../docs/decisions/0309-standalone-midi2-sysex-precision.md).
 
 <a id="osc-codecs-udp"></a>
 
@@ -3968,6 +3970,20 @@ Framed UMP portable events preserve ordered sample offsets and map to/from selec
 
 **Documentation:** [`docs/extended-processing.md`](../docs/extended-processing.md), [`docs/decisions/0052-sample-timed-ump.md`](../docs/decisions/0052-sample-timed-ump.md).
 
+<a id="alsa-ump-input"></a>
+
+### ALSA sequencer UMP input
+
+On Linux, AlsaUmpInput subscribes to a sequencer port as a MIDI 2.0 UMP client, so the kernel translates MIDI 1 clients into MIDI 2.0 protocol UMP (SysEx as SysEx7), and hands packets with arrival times to a prepared UMP queue; alsa-lib's UMP functions are loaded at run time so older systems fall back to MIDI 1.
+
+**Limits:** Needs Linux 6.5+ with CONFIG_SND_SEQ_UMP and alsa-lib 1.2.10+. Compile-checked for x86_64 Linux only; not run on any Linux machine, no hardware or UMP-native device. Input only; 20 ms poll timeout for closing; ALSA event times unused. The crate's only unsafe code (lint deny with the module allowed).
+
+**Source:** [`crates/ravet-midi-device/src/alsa_ump.rs`](../crates/ravet-midi-device/src/alsa_ump.rs), [`crates/ravet-midi-device/Cargo.toml`](../crates/ravet-midi-device/Cargo.toml).
+
+**Tests:** [`crates/ravet-midi-device/src/alsa_ump.rs`](../crates/ravet-midi-device/src/alsa_ump.rs).
+
+**Documentation:** [`docs/midi.md`](../docs/midi.md), [`docs/decisions/0309-standalone-midi2-sysex-precision.md`](../docs/decisions/0309-standalone-midi2-sysex-precision.md).
+
 <a id="midi-device-packets"></a>
 
 ### Explicit MIDI devices and bounded complete packets
@@ -5192,13 +5208,27 @@ Products choose f32 (default), f64 or both; export_plugin! checks the processor 
 
 ravet_plugin::standalone::run runs any PluginExport product as a desktop application: a StandaloneWindow named after the product with its editor (or a generated parameter page) and the settings popup, a reusable IoInventory for the popup, audio through ravet-device with the exports' processor wrapper, editor edits per block, MIDI inputs at arrival offsets (MidiBlockClock), generated MIDI to selected MIDI outputs, a fresh processor per stream from a runner-owned instance, and state loaded at launch and saved on quit.
 
-**Limits:** macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. f32 processing only (Processor<f32> bound); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; fixed-size window on macOS only; no file dialogs; no processing without a device (the window and state still work). The macOS bold application name comes from the bundle or executable, not the runner.
+**Limits:** macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. run::<P> processes in f32 (Processor<f32> bound); run_standalone! follows the declared precision (record standalone-midi2-sysex-precision); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; fixed-size window on macOS only; no file dialogs; no processing without a device (the window and state still work). The macOS bold application name comes from the bundle or executable, not the runner.
 
 **Source:** [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs), [`crates/ravet-plugin/src/editor_host.rs`](../crates/ravet-plugin/src/editor_host.rs), [`crates/ravet-midi-device/src/lib.rs`](../crates/ravet-midi-device/src/lib.rs), [`crates/ravet-webview/src/standalone.rs`](../crates/ravet-webview/src/standalone.rs), [`crates/ravet-webview/web/io-settings.html`](../crates/ravet-webview/web/io-settings.html), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
 
 **Tests:** [`crates/ravet-plugin/src/standalone/tests.rs`](../crates/ravet-plugin/src/standalone/tests.rs), [`crates/ravet-midi-device/tests/packets.rs`](../crates/ravet-midi-device/tests/packets.rs), [`crates/ravet-webview/web/io-settings.test.js`](../crates/ravet-webview/web/io-settings.test.js), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
 
 **Documentation:** [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/native-editor.md`](../docs/native-editor.md), [`docs/midi.md`](../docs/midi.md), [`docs/decisions/0303-standalone-runner.md`](../docs/decisions/0303-standalone-runner.md), [`docs/releases/0.2.0.md`](../docs/releases/0.2.0.md).
+
+<a id="standalone-midi2-sysex-precision"></a>
+
+### Standalone runner: MIDI 2.0 input, SysEx and f64 processing
+
+The generic standalone runner gives Expressive and Midi2 products MIDI 2.0 protocol UMP input (CoreMIDI on macOS, the ALSA sequencer on Linux) through the exports' note model conversion with arrival-time placement, falling back to MIDI 1; carries SysEx as SysEx7 packets in and whole messages out for products declaring it; and processes Precision::F64 products in f64 behind the f32 device buffers (run_standalone!, run_kernel, kernel_of!).
+
+**Limits:** Evidence macOS arm64 only: unit tests (UMP routing, SysEx7 splitting and reassembly, UMP and SysEx arrival offsets, Expressive notes from UMP, f64 conversion and processing, no allocation while processing MIDI, UMP, SysEx and f64), an ignored CoreMIDI test with a midir virtual source (MIDI 1 note and SysEx translated to MIDI 2.0 UMP), and the MPE synth --check-ump hidden run (source connected as MIDI 2.0 input, real output started and stopped). Linux ALSA UMP compile-checked only. No Windows MIDI Services (WinMM MIDI 1 stays) and no Android. MIDI outputs are MIDI 1; MIDI 1 SysEx up to 1,024 bytes each way; UMP SysEx7 group 0 only; SysEx8, flex data and stream messages dropped. Both products process in f32. No hardware MIDI device or deadline claim.
+
+**Source:** [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs), [`crates/ravet-plugin/src/standalone/midi.rs`](../crates/ravet-plugin/src/standalone/midi.rs), [`crates/ravet-plugin/src/lib.rs`](../crates/ravet-plugin/src/lib.rs), [`crates/ravet-plugin/Cargo.toml`](../crates/ravet-plugin/Cargo.toml), [`crates/ravet-midi-device/src/ump.rs`](../crates/ravet-midi-device/src/ump.rs), [`crates/ravet-midi-device/src/alsa_ump.rs`](../crates/ravet-midi-device/src/alsa_ump.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Tests:** [`crates/ravet-plugin/src/standalone/tests.rs`](../crates/ravet-plugin/src/standalone/tests.rs), [`crates/ravet-midi-device/tests/ump.rs`](../crates/ravet-midi-device/tests/ump.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Documentation:** [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/midi.md`](../docs/midi.md), [`docs/core-midi-ump.md`](../docs/core-midi-ump.md), [`docs/decisions/0309-standalone-midi2-sysex-precision.md`](../docs/decisions/0309-standalone-midi2-sysex-precision.md), [`docs/releases/0.2.0.md`](../docs/releases/0.2.0.md).
 
 ## Planned capabilities
 

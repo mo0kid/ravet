@@ -1,7 +1,7 @@
 use super::*;
-use crate::{Category, NotePorts, Parameter, Product, StateFormat};
-use ravet_foundation::AudioLayout;
-use ravet_midi_device::PreparedMidiInput;
+use crate::{Category, NoteModel, NotePorts, Parameter, Precision, Product, StateFormat};
+use ravet_foundation::{AudioLayout, Midi2Kind, Midi2Message, SysExForm, UmpPacket, UmpSysExChunk};
+use ravet_midi_device::{PreparedMidiInput, PreparedUmpInput, TimedUmp, UmpProtocol};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -25,8 +25,13 @@ impl Processor<f32> for Level {
             if let EventData::ParameterValue { value, .. } = event.data {
                 self.level = value;
             }
-            // Echo MIDI when the product has a note output.
-            if let (EventData::Midi(_), Some(output)) = (event.data, block.output_events.as_mut()) {
+            // Echo MIDI and SysEx7 when the product has a note output.
+            let echo = match event.data {
+                EventData::Midi(_) => true,
+                EventData::Ump(packet) => packet.message_type() == 3,
+                _ => false,
+            };
+            if let (true, Some(output)) = (echo, block.output_events.as_mut()) {
                 let _ = output.push(*event);
             }
         }
@@ -172,7 +177,7 @@ fn the_engine_routes_channels_and_places_midi_by_arrival() {
         &[0x90, 60, 100],
         Instant::now() - Duration::from_millis(5),
     );
-    // SysEx is not a short message: dropped and counted.
+    // SysEx for a product that does not declare it: dropped and counted.
     producer.capture_received(0, &[0xf0, 1, 0xf7], Instant::now());
     SEEN.with_borrow_mut(Vec::clear);
     output.render(&mut buffer);
@@ -247,4 +252,552 @@ fn generated_midi_reaches_the_output_queue() {
         Some(vec![0x91, 64, 90])
     );
     assert!(sent.pop().is_none());
+}
+
+// ---- MIDI 2.0, SysEx and precision (decision 0309) ------------------------
+
+/// A product declaring a note model and SysEx, with a note output.
+macro_rules! level_product {
+    ($name:ident, $model:expr, $sysex:expr) => {
+        struct $name;
+        impl PluginExport for $name {
+            type Processor = Level;
+            const PRODUCT: Product<'static> = LevelPlugin::PRODUCT
+                .with_notes(NotePorts {
+                    input: true,
+                    output: true,
+                })
+                .with_note_model($model)
+                .with_sysex($sysex);
+            fn create() -> Level {
+                Level::default()
+            }
+        }
+    };
+}
+level_product!(SysExMidi1, NoteModel::Midi1, true);
+level_product!(SysExMidi2, NoteModel::Midi2, true);
+level_product!(PlainExpressive, NoteModel::Expressive, false);
+
+fn sysex7(form: SysExForm, payload: &[u8]) -> UmpPacket {
+    UmpSysExChunk::new(0, None, form, payload).unwrap().packet()
+}
+
+fn note_on_ump(key: u8) -> UmpPacket {
+    Midi2Message::new(
+        0,
+        0,
+        Midi2Kind::NoteOn {
+            key,
+            velocity: 0x8000,
+            attribute_type: 0,
+            attribute: 0,
+        },
+    )
+    .unwrap()
+    .packet()
+}
+
+#[test]
+fn midi1_sysex_splits_into_sysex7_packets_and_back() {
+    for length in [0usize, 1, 5, 6, 7, 12, 13, 1000] {
+        let mut message = vec![0xf0];
+        message.extend((0..length).map(|i| (i % 128) as u8));
+        message.push(0xf7);
+        let packets: Vec<_> = sysex7_packets(&message).unwrap().collect();
+        assert_eq!(packets.len(), length.div_ceil(6).max(1), "{length}");
+        assert!(packets.iter().all(|p| p.message_type() == 3));
+        let mut bytes = SysExBytes::new();
+        let mut complete = None;
+        for (index, packet) in packets.iter().enumerate() {
+            let result = bytes.push(*packet).map(<[u8]>::to_vec);
+            assert_eq!(result.is_some(), index + 1 == packets.len());
+            complete = result.or(complete);
+        }
+        assert_eq!(complete.as_deref(), Some(&message[..]));
+    }
+    // Not a complete message, or eight-bit data.
+    for bad in [
+        &[0xf0, 1][..],
+        &[1, 0xf7],
+        &[0xf0, 0x80, 0xf7],
+        &[0x90, 60, 1],
+    ] {
+        assert!(sysex7_packets(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn sysex_output_reassembly_drops_bad_sequences_and_long_messages() {
+    let mut bytes = SysExBytes::new();
+    // Continue or End without a Start.
+    assert!(bytes.push(sysex7(SysExForm::End, &[1])).is_none());
+    // A Start interrupted by a new message: the first is dropped.
+    assert!(bytes.push(sysex7(SysExForm::Start, &[1, 2])).is_none());
+    assert_eq!(
+        bytes.push(sysex7(SysExForm::Complete, &[3])),
+        Some(&[0xf0, 3, 0xf7][..])
+    );
+    assert_eq!(bytes.dropped(), 2);
+    // A message over the 1,024-byte limit is dropped whole; the next works.
+    assert!(bytes.push(sysex7(SysExForm::Start, &[0; 6])).is_none());
+    for _ in 0..200 {
+        assert!(bytes.push(sysex7(SysExForm::Continue, &[0; 6])).is_none());
+    }
+    assert!(bytes.push(sysex7(SysExForm::End, &[])).is_none());
+    assert_eq!(bytes.dropped(), 3);
+    assert_eq!(
+        bytes.push(sysex7(SysExForm::Complete, &[])),
+        Some(&[0xf0, 0xf7][..])
+    );
+    // SysEx8 is not MIDI 1 SysEx.
+    let sysex8 = UmpSysExChunk::new(0, Some(1), SysExForm::Complete, &[1])
+        .unwrap()
+        .packet();
+    assert!(bytes.push(sysex8).is_none());
+    assert_eq!(bytes.dropped(), 4);
+}
+
+#[test]
+fn ump_packets_route_by_note_model_and_sysex() {
+    let utility = UmpPacket::from_words(&[0x0020_1234]).unwrap();
+    let clock = UmpPacket::from_words(&[0x10f8_0000]).unwrap();
+    let midi1 = UmpPacket::from_words(&[0x2090_3c64]).unwrap();
+    let note = note_on_ump(60);
+    let sysex = sysex7(SysExForm::Complete, &[1, 2]);
+    let other_group = UmpPacket::from_words(&[0x3100_0000, 0]).unwrap();
+    let flex = UmpPacket::from_words(&[0xd000_0000, 0, 0, 0]).unwrap();
+    for model in [NoteModel::Expressive, NoteModel::Midi2] {
+        assert_eq!(route_ump(utility, model, true), UmpRoute::Ignore);
+        for packet in [clock, midi1, note] {
+            assert_eq!(
+                route_ump(packet, model, false),
+                UmpRoute::Deliver(EventData::Ump(packet))
+            );
+        }
+        assert_eq!(
+            route_ump(sysex, model, true),
+            UmpRoute::Deliver(EventData::Ump(sysex))
+        );
+        assert_eq!(route_ump(sysex, model, false), UmpRoute::Drop);
+        assert_eq!(route_ump(other_group, model, true), UmpRoute::Drop);
+        assert_eq!(route_ump(flex, model, true), UmpRoute::Drop);
+    }
+    // MIDI 1 products never receive UMP: MIDI 1 in UMP becomes bytes again.
+    let midi1_route = route_ump(midi1, NoteModel::Midi1, false);
+    assert!(
+        matches!(midi1_route, UmpRoute::Deliver(EventData::Midi(m)) if m.as_bytes() == [0x90, 0x3c, 0x64]),
+        "{midi1_route:?}"
+    );
+    let clock_route = route_ump(clock, NoteModel::Midi1, false);
+    assert!(
+        matches!(clock_route, UmpRoute::Deliver(EventData::Midi(m)) if m.as_bytes() == [0xf8]),
+        "{clock_route:?}"
+    );
+    assert_eq!(route_ump(note, NoteModel::Midi1, false), UmpRoute::Drop);
+    assert!(wants_ump(NoteModel::Midi2) && wants_ump(NoteModel::Expressive));
+    assert!(!wants_ump(NoteModel::Midi1));
+}
+
+#[test]
+fn device_midi1_sysex_reaches_products_that_declare_it() {
+    let shared = RunnerShared::<SysExMidi1>::new().unwrap();
+    let (mut producer, receiver) = PreparedMidiInput::new(8).unwrap();
+    let (queue, mut sent) = PreparedMidiInput::new(8).unwrap();
+    let engine = Engine::new(shared, vec![0, 1], Vec::new(), vec![receiver], Some(queue)).unwrap();
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 480).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 480];
+    output.render(&mut buffer);
+    let message: Vec<u8> = [0xf0].into_iter().chain(1..=13).chain([0xf7]).collect();
+    producer.capture_received(
+        0,
+        &[0x90, 60, 100],
+        Instant::now() - Duration::from_millis(8),
+    );
+    producer.capture_received(0, &message, Instant::now() - Duration::from_millis(5));
+    SEEN.with_borrow_mut(Vec::clear);
+    output.render(&mut buffer);
+    let seen = SEEN.with_borrow(Clone::clone);
+    let packets: Vec<_> = seen
+        .iter()
+        .filter_map(|(offset, data)| match data {
+            EventData::Ump(packet) => Some((*offset, *packet)),
+            _ => None,
+        })
+        .collect();
+    // Thirteen bytes: Start, Continue, End, all at the message's arrival.
+    assert_eq!(packets.len(), 3, "{seen:?}");
+    assert!(packets.iter().all(|(offset, _)| *offset == packets[0].0));
+    assert!((100..=300).contains(&packets[0].0), "{packets:?}");
+    let note = seen
+        .iter()
+        .find(|(_, data)| matches!(data, EventData::Midi(_)))
+        .unwrap();
+    assert!(note.0 < packets[0].0, "the note arrived first");
+    // The product echoes the packets: one whole message reaches the outputs.
+    let mut out = Vec::new();
+    while let Some(packet) = sent.pop() {
+        out.push(packet.as_bytes().to_vec());
+    }
+    assert_eq!(out, [vec![0x90, 60, 100], message]);
+    assert_eq!(output.into_processor().dropped_midi(), 0);
+}
+
+#[test]
+fn ump_input_lands_at_arrival_offsets_through_the_note_model() {
+    // A MIDI 2.0 product receives MIDI 2.0 notes and SysEx7 unchanged.
+    let shared = RunnerShared::<SysExMidi2>::new().unwrap();
+    let (mut producer, receiver) = PreparedUmpInput::new(16).unwrap();
+    let engine = Engine::new(shared, vec![0, 1], Vec::new(), Vec::new(), None)
+        .unwrap()
+        .with_ump_inputs(vec![receiver]);
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 480).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 480];
+    output.render(&mut buffer);
+    let record = |packet| TimedUmp {
+        timestamp: 0,
+        protocol: UmpProtocol::Midi2,
+        packet,
+    };
+    let now = Instant::now();
+    let early = now - Duration::from_millis(8);
+    let late = now - Duration::from_millis(3);
+    producer
+        .try_push_received(record(note_on_ump(64)), late)
+        .unwrap();
+    producer
+        .try_push_received(record(note_on_ump(60)), early)
+        .unwrap();
+    let words = [0x0000_0000];
+    producer
+        .push_words_received(0, UmpProtocol::Midi2, &words, early)
+        .unwrap();
+    producer
+        .try_push_received(record(sysex7(SysExForm::Complete, &[7])), late)
+        .unwrap();
+    // SysEx8 cannot reach a product: dropped and counted.
+    let sysex8 = UmpSysExChunk::new(0, Some(1), SysExForm::Complete, &[1])
+        .unwrap()
+        .packet();
+    producer.try_push_received(record(sysex8), late).unwrap();
+    SEEN.with_borrow_mut(Vec::clear);
+    output.render(&mut buffer);
+    let seen = SEEN.with_borrow(Clone::clone);
+    let umps: Vec<_> = seen
+        .iter()
+        .filter_map(|(offset, data)| match data {
+            EventData::Ump(packet) => Some((*offset, *packet)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(umps.len(), 3, "{seen:?}");
+    // Offsets follow arrival, not queue order: key 60 (8 ms before the
+    // callback) first, near frame 96; key 64 and the SysEx near frame 336.
+    assert_eq!(umps[0].1, note_on_ump(60));
+    assert!((40..=200).contains(&umps[0].0), "{umps:?}");
+    assert_eq!(umps[1].1, note_on_ump(64));
+    assert!((260..=479).contains(&umps[1].0), "{umps:?}");
+    assert_eq!(umps[2], (umps[1].0, sysex7(SysExForm::Complete, &[7])));
+    assert_eq!(output.into_processor().dropped_midi(), 1);
+}
+
+#[test]
+fn expressive_products_get_notes_with_ids_from_ump() {
+    let shared = RunnerShared::<PlainExpressive>::new().unwrap();
+    let (mut producer, receiver) = PreparedUmpInput::new(4).unwrap();
+    let engine = Engine::new(shared, vec![0, 1], Vec::new(), Vec::new(), None)
+        .unwrap()
+        .with_ump_inputs(vec![receiver]);
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 64).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 64];
+    output.render(&mut buffer);
+    producer
+        .push_words(0, UmpProtocol::Midi2, note_on_ump(62).as_words())
+        .unwrap();
+    // No SysEx declared: SysEx7 is dropped.
+    producer
+        .push_words(
+            0,
+            UmpProtocol::Midi2,
+            sysex7(SysExForm::Complete, &[]).as_words(),
+        )
+        .unwrap();
+    SEEN.with_borrow_mut(Vec::clear);
+    output.render(&mut buffer);
+    let seen = SEEN.with_borrow(Clone::clone);
+    assert!(
+        seen.iter().any(|(_, data)| matches!(
+            data,
+            EventData::NoteWithId { key: 62, velocity, .. } if (*velocity - 0x8000 as f32 / 65535.0).abs() < 1e-6
+        )),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|(_, data)| matches!(data, EventData::Ump(_)))
+    );
+    assert_eq!(output.into_processor().dropped_midi(), 1);
+}
+
+/// An f64-only effect: adds a tiny offset that f32 arithmetic would lose,
+/// then scales the difference up.
+#[derive(Default)]
+struct Precise {
+    prepared: bool,
+}
+impl Processor<f64> for Precise {
+    fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+        self.prepared = true;
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f64>) -> ProcessStatus {
+        let frames = block.audio.frames().min(64);
+        for channel in 0..block.audio.output_channels() {
+            let mut input = [0.0f64; 64];
+            input[..frames].copy_from_slice(&block.audio.input(channel).unwrap()[..frames]);
+            for (output, x) in block
+                .audio
+                .output_mut(channel)
+                .unwrap()
+                .iter_mut()
+                .zip(input)
+            {
+                *output = ((x + 1e-12) - x) * 1e6 + x;
+            }
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {}
+}
+struct PrecisePlugin;
+impl PluginExport for PrecisePlugin {
+    type Processor = Precise;
+    const PRODUCT: Product<'static> = Product::new(
+        "Precise",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.runner-precise",
+        Category::Effect,
+        StateFormat {
+            tag: *b"RVTPRC01",
+            version: 1,
+        },
+    )
+    .with_layouts(&[AudioLayout::STEREO])
+    .with_precision(Precision::F64);
+    fn create() -> Precise {
+        Precise::default()
+    }
+}
+
+#[test]
+fn device_samples_widen_exactly_and_narrow_to_the_nearest() {
+    for sample in [0.0f32, -1.0, 0.1, f32::MIN_POSITIVE, f32::MAX] {
+        assert_eq!(f64::from_device(sample), f64::from(sample));
+        assert_eq!(f64::from_device(sample).to_device(), sample);
+        assert_eq!(f32::from_device(sample).to_device(), sample);
+    }
+    assert_eq!(0.1f64.to_device(), 0.1f32);
+    assert_eq!(1e300f64.to_device(), f32::INFINITY);
+}
+
+#[test]
+fn f64_products_process_in_f64_behind_f32_device_buffers() {
+    type K = crate::kernel_of!(PrecisePlugin);
+    let shared = RunnerShared::<PrecisePlugin>::new().unwrap();
+    let mut engine =
+        Engine::<PrecisePlugin, K>::with_kernel(shared, vec![0, 1], vec![0, 1], Vec::new(), None)
+            .unwrap();
+    engine
+        .prepare(ProcessConfig::new(48000.0, 64, 0, AudioLayout::STEREO).unwrap())
+        .unwrap();
+    let input = vec![0.5f32; 64];
+    let inputs: [&[f32]; 2] = [&input, &input];
+    let (mut left, mut right) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+    let render = |engine: &mut Engine<PrecisePlugin, K>, left: &mut [f32], right: &mut [f32]| {
+        let mut outputs: [&mut [f32]; 2] = [left, right];
+        let audio = AudioBuffer::separate(&inputs, &mut outputs, 64).unwrap();
+        let mut block = ProcessBlock::new(audio, &[], Transport::default());
+        engine.process(&mut block)
+    };
+    assert_eq!(
+        render(&mut engine, &mut left, &mut right),
+        ProcessStatus::Continue
+    );
+    // In f32, 0.5 + 1e-12 rounds back to 0.5 and the output would be 0.5;
+    // in f64 the difference survives: 0.5 + 1e-6, narrowed once on output.
+    let expected = (0.5f64 + ((0.5f64 + 1e-12) - 0.5) * 1e6) as f32;
+    assert_ne!(expected, 0.5);
+    assert!(
+        left.iter().chain(&right).all(|s| *s == expected),
+        "{left:?}"
+    );
+    // Rendering again allocates nothing.
+    let counts = allocation_counter::measure(|| {
+        render(&mut engine, &mut left, &mut right);
+    });
+    assert_eq!(counts.count_total, 0);
+}
+
+#[test]
+fn both_products_follow_the_f32_device() {
+    fn internal<P: PluginExport, K: StandaloneKernel<P::Processor>>() -> usize {
+        std::mem::size_of::<K::Sample>()
+    }
+    struct Both;
+    impl PluginExport for Both {
+        type Processor = Level;
+        const PRODUCT: Product<'static> = LevelPlugin::PRODUCT.with_precision(Precision::Both);
+        fn create() -> Level {
+            Level::default()
+        }
+    }
+    // `Level` implements f32 only, so `kernel_of!` for an F64 declaration
+    // would not compile; `Both` resolves to f32 processing.
+    assert_eq!(internal::<Both, crate::kernel_of!(Both)>(), 4);
+    assert_eq!(
+        internal::<PrecisePlugin, crate::kernel_of!(PrecisePlugin)>(),
+        8
+    );
+    assert_eq!(internal::<LevelPlugin, crate::kernel_of!(LevelPlugin)>(), 4);
+}
+
+#[test]
+fn midi_paths_allocate_nothing_while_processing() {
+    /// Echoes every event without recording it.
+    #[derive(Default)]
+    struct Quiet;
+    impl Processor<f32> for Quiet {
+        fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+            // Clearing outputs also clears output events, so it comes first.
+            block.clear_outputs();
+            if let Some(output) = block.output_events.as_mut() {
+                for event in block.events {
+                    let _ = output.push(*event);
+                }
+            }
+            ProcessStatus::Continue
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {}
+    }
+    struct QuietPlugin;
+    impl PluginExport for QuietPlugin {
+        type Processor = Quiet;
+        const PRODUCT: Product<'static> = SysExMidi2::PRODUCT;
+        fn create() -> Quiet {
+            Quiet
+        }
+    }
+    let shared = RunnerShared::<QuietPlugin>::new().unwrap();
+    let (mut midi, midi_receiver) = PreparedMidiInput::new(8).unwrap();
+    let (mut ump, ump_receiver) = PreparedUmpInput::new(64).unwrap();
+    let (queue, mut sent) = PreparedMidiInput::new(64).unwrap();
+    let engine = Engine::new(
+        shared,
+        vec![0, 1],
+        Vec::new(),
+        vec![midi_receiver],
+        Some(queue),
+    )
+    .unwrap()
+    .with_ump_inputs(vec![ump_receiver]);
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 256).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 256];
+    output.render(&mut buffer);
+    let message: Vec<u8> = [0xf0].into_iter().chain(0..40).chain([0xf7]).collect();
+    for _ in 0..3 {
+        midi.capture_received(0, &message, Instant::now());
+        midi.capture_received(0, &[0x90, 60, 1], Instant::now());
+        ump.push_words(0, UmpProtocol::Midi2, note_on_ump(61).as_words())
+            .unwrap();
+        for packet in sysex7_packets(&message).unwrap() {
+            ump.push_words(0, UmpProtocol::Midi2, packet.as_words())
+                .unwrap();
+        }
+        let counts = allocation_counter::measure(|| output.render(&mut buffer));
+        assert_eq!(counts.count_total, 0);
+        // Two whole SysEx messages (MIDI 1 and UMP input) went out.
+        let mut sysex = 0;
+        while let Some(packet) = sent.pop() {
+            sysex += usize::from(packet.as_bytes() == message);
+        }
+        assert_eq!(sysex, 2);
+    }
+}
+
+#[test]
+fn the_runner_macros_name_the_declared_precision() {
+    // Type-checks `run_standalone!` for an f64-only product without running it.
+    let _ = || crate::run_standalone!(PrecisePlugin);
+    let _ = || crate::run_standalone!(LevelPlugin, RunnerOptions::default());
+}
+
+/// CoreMIDI translates a MIDI 1 source (a midir virtual source) into MIDI 2.0
+/// protocol UMP for the runner's UMP input, SysEx included. Needs the CoreMIDI
+/// server, so it is ignored by default:
+/// `cargo test -p ravet-plugin --features standalone coremidi -- --ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs the CoreMIDI server"]
+fn coremidi_translates_a_midi1_source_into_ump_for_the_runner() {
+    use ravet_midi_device::midir::{self, os::unix::VirtualOutput};
+    let name = format!("RAVET runner UMP probe {}", std::process::id());
+    let mut source = midir::MidiOutput::new(&name)
+        .unwrap()
+        .create_virtual(&name)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let id = loop {
+        let ports = ravet_midi_device::input_ports().unwrap();
+        if let Some(port) = ports.into_iter().find(|port| port.name.contains(&name)) {
+            break port.id;
+        }
+        assert!(Instant::now() < deadline, "virtual source not listed");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (connection, mut receiver) = open_ump_input(&id).unwrap();
+    assert!(matches!(connection, UmpConnection::CoreMidi(_)));
+    let message = [0xf0, 0x7d, 1, 2, 3, 4, 5, 6, 7, 0xf7];
+    source.send(&[0x90, 60, 100]).unwrap();
+    source.send(&message).unwrap();
+    let mut packets = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while packets.len() < 3 && Instant::now() < deadline {
+        match receiver.pop_received() {
+            Some((record, received)) => {
+                assert_eq!(record.protocol, UmpProtocol::Midi2);
+                assert!(received <= Instant::now());
+                packets.push(record.packet);
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    // The note as MIDI 2.0 channel voice, velocity upscaled (100 << 9 plus
+    // the Min-Center-Max repeat bits).
+    let note = Midi2Message::from_packet(packets[0]).unwrap();
+    assert!(
+        matches!(
+            note.kind(),
+            Midi2Kind::NoteOn { key: 60, velocity, .. } if velocity == crate::notes::scale_up(100, 7, 16) as u16
+        ),
+        "{note:?}"
+    );
+    // The SysEx as SysEx7 packets that the runner delivers and reassembles.
+    let mut bytes = SysExBytes::new();
+    let mut whole = None;
+    for packet in &packets[1..] {
+        assert!(matches!(
+            route_ump(*packet, NoteModel::Midi2, true),
+            UmpRoute::Deliver(EventData::Ump(_))
+        ));
+        whole = bytes.push(*packet).map(<[u8]>::to_vec).or(whole);
+    }
+    assert_eq!(whole.as_deref(), Some(&message[..]));
+    drop(connection);
 }

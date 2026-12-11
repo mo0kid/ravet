@@ -36,7 +36,8 @@ late: the block covers arrivals during the previous block period, spread over
 its frames, with earlier arrivals at offset 0 and later ones at the last frame.
 Messages keep their relative timing within a block for one block of added
 latency. The arrival time includes the backend callback's scheduling delay. The
-[standalone runner](plugin-export.md#standalone-runner) uses it.
+[standalone runner](plugin-export.md#standalone-runner) uses it, for UMP input
+too ([`pop_received`](#prepared-ump-device-handoff)).
 
 Framework capture/pop use atomic prepared storage without allocation, locks or
 I/O. Native backend callback allocation, scheduling and output-send behavior are
@@ -402,6 +403,29 @@ The separate [CoreMIDI UMP backend](core-midi-ump.md) now supplies protocol-sele
 macOS inputs, exact-ID outputs and owned virtual destinations through this queue.
 Its synthetic native test preserves MIDI 1/2 words across all groups; physical
 UMP devices and negotiated protocol/clock integration remain unvalidated.
+
+Each queued packet also records its arrival on the process's monotonic clock.
+`UmpReceiver::pop_received` returns it with the record, and
+`try_push_received`/`push_words_received` take an explicit time, so UMP input
+can be placed in audio blocks with `MidiBlockClock` like MIDI 1 packets. The
+producer's own timestamp is not used for this.
+
+### ALSA sequencer UMP input (Linux)
+
+On Linux, `ravet_midi_device::AlsaUmpInput::connect(client_name, id, capacity)`
+subscribes to the sequencer port `id` (`client:port`, as midir lists ALSA
+ports) as a MIDI 2.0 UMP client and returns a `UmpReceiver`. The kernel
+translates events from MIDI 1 (legacy) clients into MIDI 2.0 protocol UMP,
+SysEx as SysEx7 packets. It needs Linux 6.5 or later with `CONFIG_SND_SEQ_UMP`
+and alsa-lib 1.2.10 or later. The alsa-lib functions are looked up in
+`libasound.so.2` at run time, so a program still starts against an older
+library; `connect` then fails with `MidiDeviceError::Unavailable` and the
+caller can use `open_input` (MIDI 1) instead. A reader thread polls with a
+20 ms timeout and labels packets `UmpProtocol::Midi2` with timestamp 0; use the
+arrival times. Dropping the input stops the thread and closes the client.
+`overruns()` counts kernel input overruns. This module is the crate's only
+`unsafe` code ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
+It has been compile-checked, not run on a Linux machine.
 
 ## Sustain and sostenuto ownership
 

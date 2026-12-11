@@ -190,6 +190,10 @@ processor must implement it. `export_plugin!` checks this at compile time:
 | `F64` | `Processor<f64>` | f64 in every format | f64 and f32 in CLAP (64-bit preferred) and VST3; f32 in AUv2, AAX and LV2 |
 | `Both` | both | the VST3 host's choice; f32 in other formats | f64 and f32 in VST3; f32 elsewhere |
 
+The [standalone runner](#standalone-runner) follows the same table with f32
+device buffers when started with `run_standalone!`: `F64` processes in f64,
+`F32` and `Both` in f32.
+
 Internal precision is independent of the host's buffers. An `F64` product
 behind f32 buffers (AUv2, AAX, LV2, or a CLAP/VST3 host that keeps 32-bit
 processing) still processes in f64. Samples convert while being copied into and
@@ -344,7 +348,9 @@ Limits:
 - Output messages are reassembled in a fixed 64 KiB area per block; larger,
   malformed or out-of-order output is dropped and counted.
 - Without `with_sysex`, hosts' SysEx is dropped and a product's SysEx7 output
-  is not sent. The standalone runner does not carry SysEx yet.
+  is not sent. The [standalone runner](#standalone-runner) carries SysEx
+  between MIDI devices and products that declare it, up to 1,024 bytes per
+  MIDI 1 message.
 - Offline evidence only: unit tests on macOS and Linux, an in-process CLAP
   host, the VST3, AUv2 and LV2 mock contracts, the shared C++ helper's tests
   and the AAX adapter tests on macOS and in a Windows cross-build under Wine
@@ -589,7 +595,9 @@ closes ([decision 0303](decisions/0303-standalone-runner.md)):
 
 ```rust,ignore
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ravet_plugin::standalone::run::<MyPlugin>(Default::default())
+    // At the product's declared precision; `standalone::run::<MyPlugin>`
+    // processes in f32.
+    ravet_plugin::run_standalone!(MyPlugin)
 }
 ```
 
@@ -609,6 +617,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   the processor at the next block. MIDI inputs are placed at the offsets their
   arrival times map to, one block late (`MidiBlockClock`). Generated MIDI goes
   to the selected MIDI outputs through a sender thread, without its offsets.
+- **MIDI 2.0 input.** `Expressive` and `Midi2` products get MIDI 2.0 protocol
+  UMP input where the platform has a UMP backend: CoreMIDI on macOS (which
+  translates MIDI 1 sources) and the ALSA sequencer on Linux 6.5 or later with
+  alsa-lib 1.2.10 or later (the kernel translates MIDI 1 clients). An input
+  whose UMP connection fails, and every input on Windows (WinMM; Windows MIDI
+  Services is not used), falls back to MIDI 1. `Midi1` products always get
+  MIDI 1. Both protocols go through the product's [note model](#note-models-mpe-and-midi-20)
+  conversion and the same arrival timing; the popup's status says which
+  protocol is in use ("MIDI 2.0 input", "MIDI 1 input"). Utility messages are
+  ignored; SysEx8, flex data and stream messages are dropped.
+- **SysEx.** Products declaring [`with_sysex`](#sysex) receive SysEx from MIDI
+  inputs as SysEx7 packets: a MIDI 1 message (up to 1,024 bytes) as a run of
+  packets at its arrival offset, all or nothing within the block's 1,024
+  events, and UMP SysEx7 packets at their own arrival offsets. Their SysEx7
+  output is reassembled and sent to the selected MIDI outputs as whole messages
+  of up to 1,024 bytes; longer or malformed output is dropped and counted
+  (`Engine::dropped_sysex_output`). Other products drop SysEx.
+- **Precision.** `run_standalone!(P)` (or `standalone::run_kernel::<P,
+  ravet_plugin::kernel_of!(P)>`) processes at the product's declared
+  precision: `Precision::F64` products process in f64 behind the f32 device
+  buffers, converting while copying (f32 widens exactly, f64 narrows with Rust
+  `as` semantics); `F32` and `Both` process in f32. `standalone::run::<P>`
+  processes in f32 and needs `Processor<f32>`. `check_hidden_kernel` is the
+  fixture form.
 - **Engine ownership.** The product instance outlives streams; each Start
   prepares a fresh processor from it, and Stop drops it with the stream. The
   callback takes no locks and allocates nothing.
@@ -618,10 +650,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Fixtures.** `check_hidden::<P>(scripts, timeout)` runs the window hidden,
   without devices or saved state, until each script evaluates truthy.
 
-Limits: f32 processing only (`Processor<f32>` is required), no auxiliary buses,
-no file dialogs, and macOS-only evidence; Windows and Linux have not been built
-or run. `examples/mpe-synth-plugin` has a `standalone` feature and binary
-(`ravet-mpe-synth`, with `--check` and `--check-audio` fixtures).
+Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
+input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
+have not been run, and the Linux UMP input has only been compile-checked
+([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
+`examples/mpe-synth-plugin` has a `standalone` feature and binary
+(`ravet-mpe-synth`, with `--check`, `--check-audio` and, on macOS,
+`--check-ump` fixtures; the last selects a CoreMIDI virtual source and checks
+that it is connected as MIDI 2.0 input).
 
 ## Robustness at the host boundary
 

@@ -74,3 +74,10 @@ protocol negotiation and other OS backends
 remain separately unvalidated. See
 [decision 0061](decisions/0061-core-midi-ump-endpoints.md) and
 [decision 0072](decisions/0072-owned-ump-sources.md).
+
+The [standalone runner](plugin-export.md#standalone-runner) connects the MIDI
+inputs of `Expressive` and `Midi2` products through `CoreUmpInput` with
+protocol 2.0, using the unique ID that midir lists (midir prints it unsigned).
+An ignored test in `ravet-plugin` (`coremidi_translates_a_midi1_source_into_ump_for_the_runner`)
+and the MPE synth's `--check-ump` fixture exercise that path with midir virtual
+sources; see [decision 0309](decisions/0309-standalone-midi2-sysex-precision.md).

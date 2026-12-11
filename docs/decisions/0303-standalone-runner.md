@@ -80,7 +80,9 @@ bridge.
 ## Consequences
 
 - f32 processing only: the runner requires `Processor<f32>`, so products
-  declaring `Precision::F64` alone are refused at compile time.
+  declaring `Precision::F64` alone are refused at compile time. (Changed by
+  [decision 0309](0309-standalone-midi2-sysex-precision.md): `run_standalone!`
+  processes at the declared precision; `run` stays f32.)
 - Auxiliary buses are refused at Start; generated MIDI loses its offsets.
 - File dialogs, headless processing without a window, and Windows/Linux runs
   remain open.
