@@ -50,9 +50,13 @@ windows on Windows and Linux. Evidence, macOS arm64 only:
 
 Not done: the Windows (`StandaloneWindowWindows.cpp`: sizing border, maximize
 button and maximized size) and Linux (`StandaloneWindowLinux.cpp`,
-`RavetGtk.h`: non-resizable GTK window) changes have not been compiled or run:
+`RavetGtk.h`: non-resizable GTK window) changes have not been built or run:
 the Linux build machine did not answer on the network during this work, so
-there is no cargo-xwin or Linux build, and no Linux window run. The clock has
+there is no cargo-xwin or Linux build, and no Linux window run. The only
+non-macOS check is a syntax-only parse of `StandaloneWindowWindows.cpp` with
+mingw-w64 `g++ -fsyntax-only` on the Mac (no errors; not the clang-cl build the
+crate uses). The Linux file could not be parsed on the Mac (no WebKitGTK
+headers). The clock has
 not run on Windows or Linux, no MIDI hardware was connected, and no human drag
 of a fixed window was tried on any platform.
 
