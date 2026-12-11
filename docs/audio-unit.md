@@ -88,7 +88,9 @@ prefixes; backing tails remain outside the processing range.
 ClassInfo and ClassInfoFromDocument dictionaries store the unchanged versioned
 `save_state` envelope as CFData under `RAVET`, alongside standard component
 identity and preset-name keys. Restore validates the dictionary and delegates
-all-or-none decoding/import/migration to `load_state`. The bypass property maps
+all-or-none decoding/import/migration to `load_state`. Without a `RAVET` key,
+restore reads the product's [legacy key](plugin-export.md#saved-state), if it
+has one, so sessions from an earlier version load. The bypass property maps
 to `bypass_index` and is included in complete state recall. This differs from
 the historical VST3 wrapper's separate bypass preservation below.
 

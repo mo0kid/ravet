@@ -528,6 +528,15 @@ fn loading_state_resets_and_delivers_every_value() {
 }
 
 #[test]
+fn legacy_state_keys_are_empty_without_overrides() {
+    let table = table();
+    // SAFETY: the table and its records live as long as the library.
+    let legacy = unsafe { table.legacy_state.as_ref() }.expect("legacy state");
+    assert_eq!((text(legacy.au_key), text(legacy.lv2_key)), ("", ""));
+    assert_eq!((legacy.aax_chunk_id, legacy.reserved), (0, 0));
+}
+
+#[test]
 fn factory_presets_are_listed_and_load_through_load_state() {
     let table = table();
     let product = TestPlugin::PRODUCT.resolve().unwrap();
@@ -873,7 +882,9 @@ fn rust_records_match_the_c_header() {
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
         latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
-        prepare_precision, process64, notes, set_note_output, presets);
+        prepare_precision, process64, notes, set_note_output, presets, legacy_state);
+    check!("RavetPluginLegacyStateV1", RavetPluginLegacyStateV1; au_key, lv2_key, aax_chunk_id,
+        reserved);
     check!("RavetPluginPresetV1", RavetPluginPresetV1; name, category, tag_count, state_length,
         tags, state);
     check!("RavetPluginPresetsV1", RavetPluginPresetsV1; count, reserved, presets);

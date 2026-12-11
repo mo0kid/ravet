@@ -2,12 +2,26 @@
 //!
 //! The derivations match the identities RAVET Foundry has generated since
 //! 0.0.1, and never change within a major version. Products that must keep
-//! identities from an earlier framework override them with [`IdentityOverrides`].
+//! identities from an earlier framework override them with [`IdentityOverrides`],
+//! which also names where that framework saved state in formats whose
+//! adapters look the state up by key, so sessions saved by it still load.
 use crate::product::{Category, Product, ProductError};
 use ravet_foundation::AudioLayout;
 use sha2::{Digest, Sha256};
 
 /// Identities a product keeps from elsewhere. Unset fields are derived.
+///
+/// Construct it with `..IdentityOverrides::NONE` so fields added later keep
+/// their defaults.
+///
+/// The `legacy_*` fields name where an earlier version of the product, built
+/// with another framework, saved its state in AUv2, AAX and LV2, whose
+/// adapters look state up by key. When a session has no RAVET state under
+/// RAVET's own key but has state under the legacy key, the adapter passes
+/// those bytes to the state loader, which hands them to
+/// [`PluginExport::import_state`](crate::PluginExport::import_state). State is
+/// always saved under RAVET's key. CLAP, VST3 and the standalone runner store
+/// one unnamed state stream, so they need no legacy key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IdentityOverrides<'a> {
     pub clap_id: Option<&'a str>,
@@ -17,7 +31,16 @@ pub struct IdentityOverrides<'a> {
     pub au_manufacturer: Option<[u8; 4]>,
     pub aax_manufacturer: Option<u32>,
     pub aax_product: Option<u32>,
+    /// AAX plug-in type IDs (`AAX_eProperty_PlugInID_Native`), one per
+    /// supported layout in layout order. Distinct and nonzero.
+    pub aax_types: Option<&'a [u32]>,
     pub lv2_uri: Option<&'a str>,
+    /// AUv2 `ClassInfo` dictionary key holding earlier state as data.
+    pub legacy_au_state_key: Option<&'a str>,
+    /// AAX chunk ID holding earlier state.
+    pub legacy_aax_state_chunk: Option<u32>,
+    /// LV2 state property URI holding earlier state as an `atom:Chunk`.
+    pub legacy_lv2_state_key: Option<&'a str>,
 }
 impl IdentityOverrides<'_> {
     /// No overrides; every identity is derived.
@@ -28,7 +51,11 @@ impl IdentityOverrides<'_> {
         au_manufacturer: None,
         aax_manufacturer: None,
         aax_product: None,
+        aax_types: None,
         lv2_uri: None,
+        legacy_au_state_key: None,
+        legacy_aax_state_chunk: None,
+        legacy_lv2_state_key: None,
     };
 }
 
@@ -47,7 +74,26 @@ pub struct Identities {
     /// One AAX plug-in type ID per supported layout, in layout order.
     pub aax_types: Vec<(AudioLayout, u32)>,
     pub lv2_uri: String,
+    /// Where an earlier version saved state; see [`IdentityOverrides`].
+    pub legacy_au_state_key: Option<String>,
+    pub legacy_aax_state_chunk: Option<u32>,
+    pub legacy_lv2_state_key: Option<String>,
 }
+
+/// The `ClassInfo` keys RAVET's AUv2 adapter reads or writes itself.
+const AU_RESERVED_KEYS: [&str; 7] = [
+    "version",
+    "type",
+    "subtype",
+    "manufacturer",
+    "data",
+    "name",
+    "RAVET",
+];
+/// RAVET's own AAX state chunk ID (`RvSt`).
+const AAX_STATE_CHUNK: u32 = u32::from_be_bytes(*b"RvSt");
+/// RAVET's own LV2 state property.
+const LV2_STATE_KEY: &str = "urn:ravet:lv2:state";
 
 fn digest(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
@@ -73,6 +119,13 @@ fn layout_key(layout: AudioLayout) -> String {
         (inputs, outputs) => format!("{inputs}x{outputs}"),
     }
 }
+fn valid_uri(uri: &str) -> bool {
+    uri.contains(':')
+        && uri.len() <= 1024
+        && !uri
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "<>\"{}|\\^`".contains(c))
+}
 fn valid_code(code: [u8; 4]) -> bool {
     code.iter().all(|c| c.is_ascii_graphic() || *c == b' ') && code[0] != b' '
 }
@@ -89,12 +142,7 @@ impl Identities {
             .lv2_uri
             .map(str::to_owned)
             .unwrap_or_else(|| format!("urn:{id}"));
-        if !lv2_uri.contains(':')
-            || lv2_uri.len() > 1024
-            || lv2_uri
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || "<>\"{}|\\^`".contains(c))
-        {
+        if !valid_uri(&lv2_uri) {
             return Err(ProductError::InvalidIdentity("lv2_uri"));
         }
         let (vst3_processor, vst3_controller) = overrides
@@ -115,15 +163,45 @@ impl Identities {
                 return Err(ProductError::InvalidIdentity(field));
             }
         }
-        let aax_types: Vec<_> = product
-            .layouts()
-            .iter()
-            .map(|layout| (*layout, word(&format!("{id}/{}", layout_key(*layout)))))
-            .collect();
-        for (index, (_, type_id)) in aax_types.iter().enumerate() {
-            if aax_types[..index].iter().any(|(_, other)| other == type_id) {
+        let aax_types: Vec<_> = match overrides.aax_types {
+            Some(types) if types.len() != product.layouts().len() => {
                 return Err(ProductError::InvalidIdentity("aax_types"));
             }
+            Some(types) => product
+                .layouts()
+                .iter()
+                .copied()
+                .zip(types.iter().copied())
+                .collect(),
+            None => product
+                .layouts()
+                .iter()
+                .map(|layout| (*layout, word(&format!("{id}/{}", layout_key(*layout)))))
+                .collect(),
+        };
+        for (index, (_, type_id)) in aax_types.iter().enumerate() {
+            if *type_id == 0 || aax_types[..index].iter().any(|(_, other)| other == type_id) {
+                return Err(ProductError::InvalidIdentity("aax_types"));
+            }
+        }
+        if let Some(key) = overrides.legacy_au_state_key
+            && (key.is_empty()
+                || key.len() > 255
+                || key.chars().any(char::is_control)
+                || AU_RESERVED_KEYS.contains(&key))
+        {
+            return Err(ProductError::InvalidIdentity("legacy_au_state_key"));
+        }
+        if overrides
+            .legacy_aax_state_chunk
+            .is_some_and(|chunk| chunk == 0 || chunk == AAX_STATE_CHUNK)
+        {
+            return Err(ProductError::InvalidIdentity("legacy_aax_state_chunk"));
+        }
+        if let Some(key) = overrides.legacy_lv2_state_key
+            && (!valid_uri(key) || key == LV2_STATE_KEY)
+        {
+            return Err(ProductError::InvalidIdentity("legacy_lv2_state_key"));
         }
         Ok(Self {
             clap_id: clap_id.into(),
@@ -144,6 +222,9 @@ impl Identities {
                 .unwrap_or_else(|| word(&format!("{id}/PRODUCT"))),
             aax_types,
             lv2_uri,
+            legacy_au_state_key: overrides.legacy_au_state_key.map(str::to_owned),
+            legacy_aax_state_chunk: overrides.legacy_aax_state_chunk,
+            legacy_lv2_state_key: overrides.legacy_lv2_state_key.map(str::to_owned),
         })
     }
 }

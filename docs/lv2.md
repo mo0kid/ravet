@@ -165,6 +165,8 @@ Restore calls `load_state`, which applies all values or none and accepts
 earlier versions and the product's import format. A wrong type is
 `LV2_STATE_ERR_BAD_TYPE`, a rejected envelope `LV2_STATE_ERR_UNKNOWN`; a
 missing property leaves values unchanged, because the control ports carry them.
+When the product names a [legacy state property](plugin-export.md#saved-state)
+and `urn:ravet:lv2:state` is absent, restore loads that property instead.
 Without `urid:map`, save and restore return `LV2_STATE_ERR_NO_FEATURE`.
 
 Hosts also store control port values. After a restore, the port values present

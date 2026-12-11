@@ -102,6 +102,19 @@ typedef struct RavetPluginPresetsV1 {
     const RavetPluginPresetV1 *presets;
 } RavetPluginPresetsV1;
 
+/* Where an earlier version of the product, built with another framework,
+   saved its state (0.2.0). Strings are "" and aax_chunk_id is 0 when absent.
+   On restore, when RAVET's own key (AUv2 "RAVET", AAX chunk 'RvSt', LV2
+   urn:ravet:lv2:state) is absent and the legacy key is present, adapters
+   pass the legacy bytes to load_state, which hands them to the product's
+   import. State is always saved under RAVET's key. */
+typedef struct RavetPluginLegacyStateV1 {
+    const char *au_key;           /* AUv2 ClassInfo key (CFData value) */
+    const char *lv2_key;          /* LV2 state property URI (atom:Chunk value) */
+    uint32_t aax_chunk_id;        /* AAX chunk ID */
+    uint32_t reserved;
+} RavetPluginLegacyStateV1;
+
 /* Where a product's generated note events go (set_note_output). */
 enum RavetPluginNoteOutputV1 {
     RAVET_PLUGIN_NOTE_OUTPUT_MIDI1 = 0,       /* RAVET_NATIVE_MIDI only (default) */
@@ -347,6 +360,11 @@ typedef struct RavetPluginEntryV1 {
        load_state(instance, presets->presets[i].state,
        presets->presets[i].state_length) on MAIN. */
     const RavetPluginPresetsV1 *presets;
+
+    /* ---- Legacy state keys (0.2.0) ----
+       Present when RAVET_PLUGIN_ENTRY_HAS(entry, legacy_state); never NULL
+       then. Earlier tables have no legacy keys. */
+    const RavetPluginLegacyStateV1 *legacy_state;
 } RavetPluginEntryV1;
 
 /* Whether a table of byte_size has the member `field` (a function or pointer). */
@@ -361,6 +379,11 @@ static inline int ravet_plugin_sysex(const RavetPluginEntryV1 *entry) {
 /* The factory presets of a table; NULL for tables without the field. */
 static inline const RavetPluginPresetsV1 *ravet_plugin_presets(const RavetPluginEntryV1 *entry) {
     return RAVET_PLUGIN_ENTRY_HAS(entry, presets) ? entry->presets : NULL;
+}
+
+/* The legacy state keys of a table; NULL for tables without the field. */
+static inline const RavetPluginLegacyStateV1 *ravet_plugin_legacy_state(const RavetPluginEntryV1 *entry) {
+    return RAVET_PLUGIN_ENTRY_HAS(entry, legacy_state) ? entry->legacy_state : NULL;
 }
 
 /* The smallest valid table: version 1 as built before 0.2.0, ending at

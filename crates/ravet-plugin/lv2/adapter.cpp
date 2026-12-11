@@ -61,6 +61,7 @@ struct Uris {
     LV2_URID atomSequence, atomChunk, atomObject, atomBlank, atomInt, atomLong, atomFloat, atomDouble,
         atomFrameTime, midiEvent, timePosition, timeFrame, timeSpeed, timeBeat, timeBar, timeBarBeat,
         timeBeatsPerBar, timeBeatUnit, timeBpm, bufMax, bufNominal, state;
+    LV2_URID legacyState;  // the product's legacy state property, or 0
 };
 
 // Host time:Position values are arbitrary finite doubles. Converting one that is
@@ -206,6 +207,8 @@ LV2_Handle instantiate(const LV2_Descriptor *, double rate, const char *, const 
         u.timeBeatsPerBar = map(LV2_TIME__beatsPerBar); u.timeBeatUnit = map(LV2_TIME__beatUnit);
         u.timeBpm = map(LV2_TIME__beatsPerMinute); u.bufMax = map(LV2_BUF_SIZE__maxBlockLength);
         u.bufNominal = map(LV2_BUF_SIZE__nominalBlockLength); u.state = map(stateKey);
+        const RavetPluginLegacyStateV1 *legacy = ravet_plugin_legacy_state(entry);
+        u.legacyState = legacy && legacy->lv2_key && *legacy->lv2_key ? map(legacy->lv2_key) : 0;
 
         const auto *optionsFeature = self->map ? findFeature(features, LV2_OPTIONS__options) : nullptr;
         if (optionsFeature) {
@@ -591,6 +594,9 @@ LV2_State_Status restore(LV2_Handle handle, LV2_State_Retrieve_Function retrieve
     size_t size = 0;
     uint32_t type = 0, flags = 0;
     const void *value = retrieve(state, self->uris.state, &size, &type, &flags);
+    // State an earlier version of the product saved under its own property:
+    // the product imports it.
+    if (!value && self->uris.legacyState) value = retrieve(state, self->uris.legacyState, &size, &type, &flags);
     if (!value) return LV2_STATE_SUCCESS;  // no saved envelope: control ports carry the values
     if (type != self->uris.atomChunk) return LV2_STATE_ERR_BAD_TYPE;
     if (size > std::numeric_limits<uint32_t>::max()) return LV2_STATE_ERR_UNKNOWN;

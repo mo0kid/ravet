@@ -45,6 +45,10 @@
 //! - **Presets.** `presets` lists the product's [factory presets](crate::preset)
 //!   with each one's state envelope, encoded once with the static data;
 //!   adapters load a preset by passing its envelope to `load_state`.
+//! - **Legacy state.** `legacy_state` names the AUv2, AAX and LV2 keys an
+//!   earlier version of the product saved state under
+//!   ([`IdentityOverrides`](crate::IdentityOverrides)); adapters pass state
+//!   found there to `load_state` when RAVET's own key is absent.
 //!
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
@@ -223,6 +227,20 @@ pub struct RavetPluginPresetsV1 {
     pub presets: *const RavetPluginPresetV1,
 }
 
+/// `RavetPluginLegacyStateV1`: where an earlier version of the product saved
+/// state, for adapters to read when RAVET's own key is absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RavetPluginLegacyStateV1 {
+    /// AUv2 `ClassInfo` key; `""` when none.
+    pub au_key: *const c_char,
+    /// LV2 state property URI; `""` when none.
+    pub lv2_key: *const c_char,
+    /// AAX chunk ID; 0 when none.
+    pub aax_chunk_id: u32,
+    pub reserved: u32,
+}
+
 /// `RavetPluginNoteOutputV1` codes for `set_note_output`.
 pub mod note_output {
     pub const MIDI1: u32 = 0;
@@ -326,6 +344,8 @@ pub struct RavetPluginEntryV1 {
     pub set_note_output: unsafe extern "C" fn(*mut c_void, u32) -> i32,
     /// The factory presets; added in 0.2.0, after `set_note_output`. Never null.
     pub presets: *const RavetPluginPresetsV1,
+    /// Legacy state keys; added in 0.2.0, after `presets`. Never null.
+    pub legacy_state: *const RavetPluginLegacyStateV1,
 }
 
 /// `RavetPluginPrecisionV1`: the product's internal processing precision.
@@ -639,6 +659,7 @@ pub struct NativeStatics {
     _preset_tags: Vec<Vec<*const c_char>>,
     _preset_records: Vec<RavetPluginPresetV1>,
     _presets: Box<RavetPluginPresetsV1>,
+    _legacy_state: Box<RavetPluginLegacyStateV1>,
     entry: Box<RavetPluginEntryV1>,
 }
 
@@ -819,10 +840,17 @@ impl NativeStatics {
                 preset_records.as_ptr()
             },
         });
+        let legacy_state = Box::new(RavetPluginLegacyStateV1 {
+            au_key: string(identities.legacy_au_state_key.as_deref().unwrap_or(""))?,
+            lv2_key: string(identities.legacy_lv2_state_key.as_deref().unwrap_or(""))?,
+            aax_chunk_id: identities.legacy_aax_state_chunk.unwrap_or(0),
+            reserved: 0,
+        });
         let mut entry = Box::new(Table::<H>::ENTRY);
         entry.product = &*record;
         entry.notes = &*notes;
         entry.presets = &*presets;
+        entry.legacy_state = &*legacy_state;
         let mut ids: Vec<_> = product
             .parameter_ids()
             .iter()
@@ -843,6 +871,7 @@ impl NativeStatics {
             _preset_tags: preset_tags,
             _preset_records: preset_records,
             _presets: presets,
+            _legacy_state: legacy_state,
             entry,
         })
     }
@@ -1055,6 +1084,7 @@ impl<H: NativeExport> Table<H> {
         notes: ptr::null(),
         set_note_output: Self::set_note_output,
         presets: ptr::null(),
+        legacy_state: ptr::null(),
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.

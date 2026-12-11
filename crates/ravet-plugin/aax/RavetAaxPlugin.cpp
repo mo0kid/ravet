@@ -634,7 +634,12 @@ AAX_Result Parameters::writeChunk(AAX_SPlugInChunk *chunk) const {
 
 AAX_Result Parameters::SetChunk(AAX_CTypeID id, const AAX_SPlugInChunk *chunk) {
     if (!chunk) return AAX_ERROR_NULL_ARGUMENT;
-    if (id != kStateChunkId) return AAX_ERROR_INVALID_CHUNK_ID;
+    // A session saved by an earlier version of the product carries its state
+    // under that version's chunk ID; the product imports it. Sessions saved
+    // by RAVET never carry that chunk, so the two never compete.
+    const RavetPluginLegacyStateV1 *legacy = ravet_plugin_legacy_state(table_);
+    const bool legacyChunk = legacy && legacy->aax_chunk_id && id == legacy->aax_chunk_id;
+    if (id != kStateChunkId && !legacyChunk) return AAX_ERROR_INVALID_CHUNK_ID;
     if (chunk->fSize < 0 || !owner_->instance) return AAX_ERROR_INCORRECT_CHUNK_SIZE;
     if (table_->load_state(owner_->instance, reinterpret_cast<const uint8_t *>(chunk->fData), uint32_t(chunk->fSize)) != 0)
         return AAX_ERROR_INCORRECT_CHUNK_SIZE;

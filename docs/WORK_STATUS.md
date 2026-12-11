@@ -6,6 +6,81 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="linux-windows-0-2-0-rerun"></a>
+
+## Linux and Windows re-run of the 0.2.0 work — 11 December 2026
+
+Linux x86_64 (omarchy: Arch, rustc 1.99.1, Hyprland over XWayland, REAPER
+7.82) and Windows x64 cross-builds (cargo-xwin 0.23.1, run under Wine 11.20),
+on the 0.2.0 work merged so far plus the legacy state keys:
+
+- Linux: `cargo test -p ravet-plugin --all-features --locked` 134 passed;
+  `cargo test -p ravet-webview --locked` passes; `cargo check --workspace
+  --all-targets` and ravet-plugin Clippy clean; `ravet-midi-device` tests
+  (ALSA UMP input compiles; kernel has `CONFIG_SND_SEQ_UMP`) pass.
+- Linux LV2 mock CTest 8/8, including the stems UI check that failed before
+  and the legacy-property restore; lilv 3/3; `lv2_validate` 0 errors.
+- Linux visible fixed-size window test: failed (window kept its 800×600
+  default), then passed at 700×501 for a 700×500 policy after
+  `StandaloneWindowLinux.cpp` resized an already-shown window.
+- `ravet-mpe-synth` standalone `--check`, `--check-clock`, `--check-audio`
+  pass on Linux; `--check-ump` and `--check-live-midi` are macOS-only, so no
+  ALSA UMP connection has been opened at run time.
+- Delay bundles on Linux: VST3 validator 47/0, LV2 CTest 10/10, clap-validator
+  35/0 with the two preset-discovery tests excluded (they time out, as on
+  macOS: the validator deadlock recorded under
+  [factory presets](#factory-presets)). REAPER 7.82 `delay.py` passes for
+  CLAP, VST3 and LV2 (83 checks each) and `instrument.py` for the synth CLAP
+  (31 checks).
+- Windows: AAX adapter tests against AAX SDK 2.8 3/3 under Wine, including
+  `legacy chunk: ok`; ravet-plugin standalone/editor cross-build and Clippy
+  clean after allowing `drop_non_drop` on the UMP close (UMP input does not
+  exist there); file-dialog probe passes under Wine; Delay VST3 47/0, AAX
+  bundle check passes, clap-validator 34/0 without the preset tests, LV2
+  CTest 6/6 after the contract test got a real hidden parent window (the
+  Delay's WebView2 editor has no runtime under Wine, so only the mock must
+  open one).
+
+Not run: native Windows, the Windows standalone app (no WebView2 runtime
+under Wine), a GTK file dialog, MIDI hardware, DAWs other than REAPER on
+Linux.
+
+<a id="legacy-state-keys"></a>
+
+## Legacy state keys and AAX type IDs — 11 December 2026
+
+The DW-303 port found that sessions saved by DW-303 0.1.x would lose their
+pattern memory in AUv2, AAX and LV2, and that Pro Tools would not find the
+plug-in, because RAVET's adapters read state only under RAVET's own keys and
+AAX type IDs were always derived. `IdentityOverrides` now keeps AAX type IDs
+and names legacy state keys, and the three adapters read them
+([decision 0311](decisions/0311-legacy-state-keys.md),
+[guide](plugin-export.md#saved-state)). Evidence, macOS arm64, offline:
+
+- `cargo test -p ravet-plugin --all-features --locked --lib --test product`:
+  100 library tests and 7 product tests pass. Overrides resolve, wrong AAX
+  type-ID counts, zero or repeated IDs and keys equal to RAVET's own are
+  rejected, and the Rust records match the C header (including
+  `RavetPluginLegacyStateV1`).
+- AUv2 (`scripts/bundle-au.py --mock effect|instrument|midi2 --validate`):
+  contracts pass. A `ClassInfo` without `RAVET` loads the legacy key, a
+  dictionary with both loads `RAVET`, and an unknown key is rejected.
+- AAX adapter tests (synthetic host, AAX SDK 2.10.0, Debug): 3/3 CTest,
+  including `legacy chunk: ok` (the legacy chunk reaches `load_state`, other
+  IDs are still rejected, only `RvSt` is offered for saving).
+- LV2 CTest with the LV2 SDK: 8/8, including legacy-property restore and
+  RAVET-over-legacy precedence in the mock contracts.
+- DW-303 (`generic-export-layer` branch with the legacy overrides, built
+  against this tree through a local Cargo patch): its tests pass. State saved
+  by the installed DW-303 0.1.0 AUv2 (`version` 0x100; parameters set and
+  rendered, then `ClassInfo` saved with `dw303State`) restored into a
+  RAVET-built DW-303 component in process: every parameter came back
+  (stepped ones snapped), and saving again wrote the `RAVET` key only.
+
+Not run: any DAW session through a legacy key, Pro Tools with the overridden
+type ID, the LV2 and AAX checks with real 0.1.x DW-303 sessions, Windows and
+Linux.
+
 <a id="standalone-live-midi"></a>
 
 ## Standalone runner: MIDI changes while audio runs — 11 December 2026

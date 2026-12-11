@@ -102,7 +102,11 @@ fn overrides_keep_earlier_identities() {
             au_manufacturer: Some(*b"Lgco"),
             aax_manufacturer: Some(11),
             aax_product: Some(12),
+            aax_types: Some(&[21, 22]),
             lv2_uri: Some("https://example.com/plugins/gain"),
+            legacy_au_state_key: Some("gainState"),
+            legacy_aax_state_chunk: Some(u32::from_be_bytes(*b"Gain")),
+            legacy_lv2_state_key: Some("https://example.com/plugins/gain#state"),
         })
         .resolve()
         .unwrap();
@@ -111,7 +115,20 @@ fn overrides_keep_earlier_identities() {
     assert_eq!(ids.vst3_processor, [1, 2, 3, 4]);
     assert_eq!(&ids.au_subtype, b"Lgcy");
     assert_eq!((ids.aax_manufacturer, ids.aax_product), (11, 12));
+    assert_eq!(
+        ids.aax_types,
+        [(AudioLayout::STEREO, 21), (AudioLayout::MONO, 22)]
+    );
     assert_eq!(ids.lv2_uri, "https://example.com/plugins/gain");
+    assert_eq!(ids.legacy_au_state_key.as_deref(), Some("gainState"));
+    assert_eq!(ids.legacy_aax_state_chunk, Some(0x4761_696e));
+    assert_eq!(
+        ids.legacy_lv2_state_key.as_deref(),
+        Some("https://example.com/plugins/gain#state")
+    );
+    let derived = GAIN.resolve().unwrap();
+    assert_eq!(derived.identities().legacy_au_state_key, None);
+    assert_eq!(derived.identities().legacy_aax_state_chunk, None);
 
     let bad = |overrides| GAIN.with_identities(overrides).resolve().unwrap_err();
     assert_eq!(
@@ -135,6 +152,44 @@ fn overrides_keep_earlier_identities() {
         }),
         ProductError::InvalidIdentity("vst3_classes")
     );
+    // One distinct, nonzero type ID per layout (GAIN has two).
+    for types in [&[1][..], &[1, 1], &[0, 1], &[1, 2, 3]] {
+        assert_eq!(
+            bad(IdentityOverrides {
+                aax_types: Some(types),
+                ..IdentityOverrides::NONE
+            }),
+            ProductError::InvalidIdentity("aax_types")
+        );
+    }
+    // Legacy keys must not collide with RAVET's own.
+    for key in ["", "RAVET", "data", "bad\nkey"] {
+        assert_eq!(
+            bad(IdentityOverrides {
+                legacy_au_state_key: Some(key),
+                ..IdentityOverrides::NONE
+            }),
+            ProductError::InvalidIdentity("legacy_au_state_key")
+        );
+    }
+    for chunk in [0, u32::from_be_bytes(*b"RvSt")] {
+        assert_eq!(
+            bad(IdentityOverrides {
+                legacy_aax_state_chunk: Some(chunk),
+                ..IdentityOverrides::NONE
+            }),
+            ProductError::InvalidIdentity("legacy_aax_state_chunk")
+        );
+    }
+    for key in ["no scheme", "urn:ravet:lv2:state"] {
+        assert_eq!(
+            bad(IdentityOverrides {
+                legacy_lv2_state_key: Some(key),
+                ..IdentityOverrides::NONE
+            }),
+            ProductError::InvalidIdentity("legacy_lv2_state_key")
+        );
+    }
 }
 
 #[test]

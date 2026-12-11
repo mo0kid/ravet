@@ -41,6 +41,14 @@ void hints(Host& w) {
     gtk_widget_set_size_request(w.socket, fixed ? int(std::lround(w.minimumWidth)) : 1,
                                 fixed ? int(std::lround(w.minimumHeight)) : 1);
     gtk_window_set_resizable(GTK_WINDOW(w.window), !fixed);
+    if (fixed) {
+        // A window already shown (or given a larger default size) keeps its
+        // size when it becomes non-resizable: size it to the policy as well.
+        // Default and resize sizes exclude the header bar (geometry hints include it).
+        const int width = int(std::lround(w.minimumWidth)), height = int(std::lround(w.minimumHeight));
+        gtk_window_set_default_size(GTK_WINDOW(w.window), width, height);
+        gtk_window_resize(GTK_WINDOW(w.window), width, height);
+    }
 }
 void openSettings(Host& w) {
     if (w.view && !w.closed)

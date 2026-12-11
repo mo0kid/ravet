@@ -69,8 +69,9 @@ the cross-build has.
 | Category | effect → `Effect`, instrument → `SWGenerators`, MIDI effect → `MIDIEffect` |
 | Parameters | every non-hidden parameter: ID `p` + host ID in uppercase hexadecimal, name, default, range, steps (discrete when stepped), automatable unless read-only; taper via `normalize`/`denormalize`, text via `value_to_text`/`text_to_value` |
 | Master bypass | the `bypass_index` parameter, registered under the SDK's `cDefaultMasterBypassID` (`"MasterBypassID"`); `CanBypass` is set only when there is one |
-| State | one chunk, `RvSt`, carrying the `save_state` envelope byte for byte; `SetChunk` calls `load_state`; chunk calls are requested on the main thread |
+| State | one chunk, `RvSt`, carrying the `save_state` envelope byte for byte; `SetChunk` calls `load_state`; chunk calls are requested on the main thread. `SetChunk` also accepts the product's [legacy chunk ID](plugin-export.md#saved-state) and passes its bytes to `load_state`; only `RvSt` is saved |
 | Latency | `timing()` after prepare → `SetSignalLatency`; later changes follow `latency_changed` |
+| Type IDs | one `PlugInID_Native` per layout, derived or kept from an earlier product with `IdentityOverrides::aax_types` |
 | MIDI | a local MIDI input node when `note_input`, a local MIDI output node when `note_output` |
 | Editor | an `AAX_CEffectGUI` when the product has an editor size |
 

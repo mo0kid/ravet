@@ -26,6 +26,15 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- Products replacing an earlier version built with another framework keep
+  its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved
+  state: `legacy_au_state_key`, `legacy_aax_state_chunk` and
+  `legacy_lv2_state_key`. The AUv2, AAX and LV2 adapters pass state found
+  there to the product's `import_state` when RAVET's own key is absent; state
+  is still saved under RAVET's key. The native table carries the keys in
+  `RavetPluginLegacyStateV1` (`RavetPluginEntryV1::legacy_state`). See
+  [plug-in export](docs/plugin-export.md#saved-state) and
+  [decision 0311](docs/decisions/0311-legacy-state-keys.md).
 - The standalone runner applies MIDI input and output changes from the
   settings popup while audio runs, instead of requiring Stop. The popup keeps
   its MIDI lists enabled while running when the consumer reports
@@ -185,6 +194,11 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Fixed
 
+- Linux: a fixed-size `StandaloneWindow` policy installed on a window that
+  was already shown now resizes it to the fixed size; it kept its default
+  size before.
+- LV2 contract tests on Windows use a real hidden window as the UI parent,
+  and require an editor widget only from the mock product.
 - VST3: a host's SysEx (data event), chord or scale event no longer fails and
   silences the whole processing block. Chords and scales are dropped, and so
   is SysEx unless the product declares it.
@@ -197,6 +211,9 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Changed
 
+- `IdentityOverrides` has four new fields. Build it with
+  `..IdentityOverrides::NONE`; struct literals naming every field no longer
+  compile.
 - C++ `ravet::surface::openFile` on Windows now opens the common item dialog
   after the call returns (from a thread timer) and completes then, as on macOS
   and Linux, instead of running its modal loop inside the call.
