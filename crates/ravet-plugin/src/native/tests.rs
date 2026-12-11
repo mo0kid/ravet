@@ -22,6 +22,18 @@ const PARAMETERS: &[Parameter] = &[
     Parameter::bypass("bypass", "Bypass").with_id(BYPASS),
 ];
 
+/// A version 1 envelope (gain stored doubled): gain 1.5, so 0.75 after migration.
+const OLD_PRESET: [u8; 40] = [
+    b'R', b'A', b'V', b'E', b'T', b'S', b'T', b'A', 1, 0, 0, 0, b'R', b'V', b'T', b'N', b'A', b'T',
+    b'0', b'1', 1, 0, 0, 0, 1, 0, 0, 0, 11, 0, 0, 0, 0x00, 0x00, 0xc0, 0x3f, 0, 0, 0, 0,
+];
+const PRESETS: &[crate::Preset] = &[
+    crate::Preset::values("Half", &[("gain", 0.5), ("mode", 2.0)])
+        .with_category("Utility")
+        .with_tags(&["quiet", "test"]),
+    crate::Preset::state("Old", &OLD_PRESET),
+];
+
 /// Applies gain sample-accurately, panics while `crash` is on, reports
 /// latency `mode × 10` and records the values it receives.
 #[derive(Default)]
@@ -121,6 +133,7 @@ impl PluginExport for TestPlugin {
     .with_layouts(&[AudioLayout::STEREO, AudioLayout::MONO])
     .with_parameters(PARAMETERS)
     .with_bypass(BypassPolicy::Hard)
+    .with_presets(PRESETS)
     .with_editor(Editor {
         html: "<p>test</p>",
         width: 300,
@@ -515,6 +528,55 @@ fn loading_state_resets_and_delivers_every_value() {
 }
 
 #[test]
+fn factory_presets_are_listed_and_load_through_load_state() {
+    let table = table();
+    let product = TestPlugin::PRODUCT.resolve().unwrap();
+    // SAFETY: the table and its records live as long as the library.
+    let presets = unsafe { table.presets.as_ref() }.expect("presets");
+    assert_eq!(presets.count, 2);
+    // SAFETY: `count` records.
+    let records = unsafe { slice::from_raw_parts(presets.presets, presets.count as usize) };
+    assert_eq!(text(records[0].name), "Half");
+    assert_eq!(text(records[0].category), "Utility");
+    // SAFETY: `tag_count` tags.
+    let tags = unsafe { slice::from_raw_parts(records[0].tags, records[0].tag_count as usize) };
+    assert_eq!(
+        tags.iter().map(|tag| text(*tag)).collect::<Vec<_>>(),
+        ["quiet", "test"]
+    );
+    assert_eq!(text(records[1].category), "");
+    assert_eq!((records[1].tag_count, records[1].tags), (0, ptr::null()));
+    for (index, record) in records.iter().enumerate() {
+        // SAFETY: `state_length` bytes.
+        let bytes = unsafe { slice::from_raw_parts(record.state, record.state_length as usize) };
+        assert_eq!(Some(bytes.to_vec()), product.preset_state(index));
+    }
+    let instance = instance();
+    // SAFETY: valid instance and records.
+    unsafe {
+        (table.set_value)(instance, 2, 1.0);
+        assert_eq!(
+            (table.load_state)(instance, records[0].state, records[0].state_length),
+            0
+        );
+        // Listed values apply; the others return to their defaults.
+        assert_eq!((table.get_value)(instance, 0), 0.5);
+        assert_eq!((table.get_value)(instance, 1), 2.0);
+        assert_eq!((table.get_value)(instance, 2), 0.0);
+        // An earlier-version envelope migrates like saved state.
+        assert_eq!(
+            (table.load_state)(instance, records[1].state, records[1].state_length),
+            0
+        );
+        assert_eq!((table.get_value)(instance, 0), 0.75);
+        assert_eq!((table.get_value)(instance, 1), 0.0);
+    }
+    let block = process(instance, &[1.0; 8], &[]);
+    assert_eq!(block.output[0], [0.75; 8]);
+    destroy(instance);
+}
+
+#[test]
 fn hard_bypass_policy_applies_through_the_table() {
     let instance = instance();
     let input: Vec<f32> = (0..8).map(|i| i as f32).collect();
@@ -811,7 +873,10 @@ fn rust_records_match_the_c_header() {
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
         latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
-        prepare_precision, process64, notes, set_note_output);
+        prepare_precision, process64, notes, set_note_output, presets);
+    check!("RavetPluginPresetV1", RavetPluginPresetV1; name, category, tag_count, state_length,
+        tags, state);
+    check!("RavetPluginPresetsV1", RavetPluginPresetsV1; count, reserved, presets);
     check!("RavetPluginNotesV1", RavetPluginNotesV1; model, raw_midi, lower_members,
         upper_members, member_bend_range, master_bend_range);
     check!("RavetNativeProcessorConfigV1", NativeProcessorConfigV1; version, maximum_frames,

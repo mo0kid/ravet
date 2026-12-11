@@ -454,6 +454,82 @@ impl PluginExport for MyPlugin {
   (see [VST3](vst3.md)). LV2 editors run on a mirror in the UI binary, so their
   sessions see a separate instance.
 
+### Factory presets
+
+A product lists the presets it ships with in `Product::with_presets`
+([decision 0307](decisions/0307-factory-presets.md)). A preset is either
+parameter values by key, with optional extra data for the product
+[instance](#instance-state-and-editor-sessions), or a complete state envelope
+(for example one saved from the product and embedded with `include_bytes!`):
+
+```rust
+use ravet_plugin::Preset;
+
+const PRESETS: &[Preset] = &[
+    Preset::values("Slapback", &[("sync", 0.0), ("time", 90.0), ("mix", 25.0)])
+        .with_category("Short")
+        .with_tags(&["vocal"]),
+    Preset::state("Old favourite", include_bytes!("presets/old-favourite.ravetstate")),
+];
+const PRODUCT: Product<'static> = Product::new(/* … */).with_presets(PRESETS);
+```
+
+Each preset becomes one state envelope (`ResolvedProduct::preset_state`), and
+every format loads it exactly as it loads saved state: through the product's
+`migrate_state` and `import_state` hooks and `InstanceState::load_extra`. A
+preset therefore replaces the whole state: parameters it does not name return
+to their defaults, and the instance's extra state becomes the preset's (empty
+unless given with `with_extra`). An envelope from an earlier product state
+version is migrated when loaded.
+
+`Product::resolve` rejects (`ProductError::InvalidPreset(index)`) more than
+1,024 presets; names that are blank, longer than 128 bytes, contain control
+characters or repeat; categories over 128 bytes or with control characters;
+more than 16 tags, or tags that are blank, longer than 64 bytes or contain
+commas or control characters; unknown, repeated or read-only parameter keys;
+values outside their parameter's range; and envelopes that are not this
+product's state (another tag, a newer version, malformed bytes).
+
+How each format offers them:
+
+| Format | Listing | Loading |
+|---|---|---|
+| CLAP | The entry exports `clap.preset-discovery-factory/2` with one provider (`<CLAP ID>.factory-presets`) and one location, the plug-in itself, flagged as factory content. Each preset's load key is its name; its category and then its tags (without repeats) are its features. | `clap.preset-load` from that location and key; the host is told with `loaded`, or `on_error` for an unknown key or a file location. |
+| VST3 | The controller's `IUnitInfo`: one root unit whose program list "Factory Presets" (ID 1) holds the presets in order. | A program-change parameter (`kIsProgramChange`, `kIsList`, after the other parameters; its ID is the highest free ID below the MIDI controller range). Choosing a program loads it into the controller's mirror, sends it to the component as controller state, and asks the host to reread parameter values. |
+| AUv2 | `kAudioUnitProperty_FactoryPresets`, numbered from 0 in product order. | `kAudioUnitProperty_PresentPreset` with a preset number; the preset becomes the present preset, and saved state carries its name. |
+| LV2 | `presets.ttl` in the bundle, listed in `manifest.ttl`: one `pset:Preset` per preset (URI: the plug-in URI, `#preset-` and the percent-encoded name), with its control-port values and the envelope as the state property. | The host's preset support (for example lilv's state API) sets the ports and restores the envelope. |
+| AAX | Not offered; see the limits below. | — |
+
+Limits:
+
+- **CLAP keys and LV2 URIs are names.** Renaming a preset breaks host
+  references to it; reordering does not.
+- **VST3 program 0.** The program-change parameter starts at 0 and choosing
+  the current program again does nothing, so a host that writes values back
+  while restoring a session cannot replace it with a preset. Choosing the
+  first preset before any other one therefore needs another program in
+  between. Program names only: categories and tags are not exposed
+  (`getProgramInfo` returns false), and `setUnitProgramData` is not
+  implemented.
+- **AUv2** lists names only; categories and tags have no AUv2 property.
+- **LV2** port values are read at bundle time by loading each preset into a
+  scratch instance of the product, so the build runs the product's state
+  hooks. LV2 has no standard category or tag predicate; they are not written.
+- **AAX** factory presets are `.tfx` files in a Pro Tools-specific format,
+  which RAVET does not generate. AAX hosts keep their own user presets through
+  the chunk the adapter already saves.
+- **The native table** exposes the presets in `RavetPluginEntryV1::presets`
+  (`ravet_plugin_presets(entry)` in C): names, categories, tags and each
+  envelope, which adapters pass to `load_state`. Tables built before it have
+  none.
+- **Evidence is offline** (macOS arm64): unit tests, an in-process CLAP host,
+  VST3/AUv2/LV2 mock contracts, the VST3 SDK validator, `auval` on two AUv2
+  mocks, lilv and `lv2_validate` on LV2 bundles, and clap-validator on the
+  Delay. clap-validator 0.4.1 deadlocks in its own metadata receiver when a
+  location reports more than one preset (the Delay's crawl and load tests time
+  out; with one preset they pass). No host or DAW has listed or loaded these
+  presets yet. See [work status](WORK_STATUS.md#factory-presets).
+
 ### CLAP export
 
 The `clap` feature (`plugin-clap` on the umbrella crate) builds the CLAP side:
@@ -472,6 +548,11 @@ The `clap` feature (`plugin-clap` on the umbrella crate) builds the CLAP side:
   update the cache immediately, so saving state never misses them.
 - State uses the versioned envelope and the product's hooks. Loading state
   sends every value to the processor and resets it before the next block.
+- [Factory presets](#factory-presets) are offered through the entry's
+  preset-discovery factory and the `clap.preset-load` extension (only for
+  products that declare presets). `ravet_plugin::clap::ClapEntry` is the
+  entry `export_plugin!` exports; in-process hosts load it with
+  `PluginEntry::load_from_clack::<ClapEntry<MyPlugin>>`.
 - Latency is reported at activation; a later change requests a host restart.
   Tail follows `Processor::tail`. Activation applies cached controls before reporting latency; active parameter flushes also detect a latency change.
 - Declared MIDI output prepares at most 1,024 generated events and delivers
@@ -562,6 +643,10 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
   `process` (silencing its outputs), `reset` and `timing` return 2 until the next
   successful `prepare`, which recreates the processor; parameter, state and
   editor calls keep working.
+- **Presets.** `presets` (after `set_note_output`; read it with
+  `ravet_plugin_presets(entry)`, which returns `NULL` for older tables) lists
+  the [factory presets](#factory-presets) with each one's envelope, encoded
+  once with the static data. Adapters load a preset with `load_state`.
 - **Editor.** `editor_open` attaches the product's web editor, using the same
   editor host as the CLAP GUI extension, to the platform's view kind:
   `RAVET_PLUGIN_VIEW_COCOA` (`NSView`) on macOS, `RAVET_PLUGIN_VIEW_WIN32`

@@ -20,6 +20,7 @@
 #include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstphysicalui.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstunits.h"
 #include "public.sdk/source/common/pluginview.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
@@ -167,6 +168,34 @@ ParamID midiStart() {
         return base;
     }();
     return start;
+}
+// Factory presets (0.2.0 tables): the list, or null when there are none or
+// the table is invalid.
+const RavetPluginPresetsV1* factoryPresets(const RavetPluginEntryV1* e) {
+    const auto* list = ravet_plugin_presets(e);
+    if (!list || !list->count || !list->presets || list->count > 1024) return nullptr;
+    for (uint32_t i = 0; i < list->count; ++i)
+        if (!list->presets[i].name || !list->presets[i].state) return nullptr;
+    return list;
+}
+constexpr ProgramListID factoryProgramList = 1;
+// The program-change parameter of products with factory presets: the highest
+// ID below the MIDI controller range not taken by a product parameter, so it
+// is stable for a given product.
+ParamID programParameter() {
+    static const ParamID id = [] {
+        ParamID candidate = midiStart() - 1;
+        bool conflict;
+        do {
+            conflict = false;
+            for (uint32_t i = 0; i < entry()->product->parameter_count; ++i) {
+                RavetPluginParameterV1 meta{}; entry()->parameter(i, &meta);
+                if (meta.id == candidate) { --candidate; conflict = true; }
+            }
+        } while (conflict);
+        return candidate;
+    }();
+    return id;
 }
 FUID cid(const uint32_t* words) { return FUID(words[0], words[1], words[2], words[3]); }
 SpeakerArrangement arrangement(uint32_t channels) {
@@ -989,7 +1018,7 @@ double expressionPlain(NoteExpressionTypeID id, double normalized) {
 }
 
 class Controller final : public EditController, public IMidiMapping, public INoteExpressionController,
-                         public INoteExpressionPhysicalUIMapping {
+                         public INoteExpressionPhysicalUIMapping, public IUnitInfo {
 public:
     ~Controller() override { close(); }
     static FUnknown* create(void*) {
@@ -1028,6 +1057,15 @@ public:
                 parameters.addParameter(info);
             }
         }
+        // Factory presets: a program list on the root unit, selected through
+        // a program-change parameter (after every other parameter).
+        if (const auto* presets = factoryPresets(instance.api)) {
+            ParameterInfo info{}; info.id = programParameter(); info.unitId = kRootUnitId;
+            info.flags = ParameterInfo::kIsProgramChange | ParameterInfo::kIsList | ParameterInfo::kCanAutomate;
+            info.stepCount = int32(presets->count) - 1;
+            utf16("Program", info.title, 128); utf16("Program", info.shortTitle, 128);
+            parameters.addParameter(info);
+        }
         syncParameters();
         timer = owned(new MainTimer([this] { idle(); })); timer->start(context);
         return kResultOk;
@@ -1040,6 +1078,7 @@ public:
         if (!life->alive || !normalized(value)) return kResultFalse;
         auto& instance = life->instance;
         auto index = instance.api->parameter_index(id);
+        if (index < 0 && id == programParameter() && factoryPresets(instance.api)) return selectProgram(value);
         if (index < 0) return EditController::setParamNormalized(id, value);
         double physical = 0.;
         if (instance.api->denormalize(uint32_t(index), value, &physical) ||
@@ -1136,6 +1175,33 @@ public:
         }
         return kResultTrue;
     }
+    // ---- IUnitInfo: one root unit with the factory presets as its program list ----
+    int32 PLUGIN_API getUnitCount() override { return 1; }
+    tresult PLUGIN_API getUnitInfo(int32 index, UnitInfo& info) override {
+        if (index != 0) return kResultFalse;
+        info = UnitInfo{}; info.id = kRootUnitId; info.parentUnitId = kNoParentUnitId;
+        info.programListId = factoryPresets(life->instance.api) ? factoryProgramList : kNoProgramListId;
+        utf16("Root", info.name, 128); return kResultTrue;
+    }
+    int32 PLUGIN_API getProgramListCount() override { return factoryPresets(life->instance.api) ? 1 : 0; }
+    tresult PLUGIN_API getProgramListInfo(int32 index, ProgramListInfo& info) override {
+        const auto* presets = factoryPresets(life->instance.api);
+        if (!presets || index != 0) return kResultFalse;
+        info = ProgramListInfo{}; info.id = factoryProgramList; info.programCount = int32(presets->count);
+        utf16("Factory Presets", info.name, 128); return kResultTrue;
+    }
+    tresult PLUGIN_API getProgramName(ProgramListID list, int32 index, String128 name) override {
+        const auto* presets = factoryPresets(life->instance.api);
+        if (!presets || list != factoryProgramList || index < 0 || uint32_t(index) >= presets->count || !name) return kResultFalse;
+        utf16(presets->presets[index].name, name, 128); return kResultTrue;
+    }
+    tresult PLUGIN_API getProgramInfo(ProgramListID, int32, Steinberg::Vst::CString, String128) override { return kResultFalse; }
+    tresult PLUGIN_API hasProgramPitchNames(ProgramListID, int32) override { return kResultFalse; }
+    tresult PLUGIN_API getProgramPitchName(ProgramListID, int32, int16, String128) override { return kResultFalse; }
+    UnitID PLUGIN_API getSelectedUnit() override { return kRootUnitId; }
+    tresult PLUGIN_API selectUnit(UnitID id) override { return id == kRootUnitId ? kResultTrue : kResultFalse; }
+    tresult PLUGIN_API getUnitByBus(MediaType, BusDirection, int32, int32, UnitID&) override { return kResultFalse; }
+    tresult PLUGIN_API setUnitProgramData(int32, int32, IBStream*) override { return kNotImplemented; }
     IPlugView* PLUGIN_API createView(FIDString name) override {
         return guarded<IPlugView*>(nullptr, [&] { return makeView(name); });
     }
@@ -1150,6 +1216,7 @@ public:
         DEF_INTERFACE(IMidiMapping)
         DEF_INTERFACE(INoteExpressionController)
         DEF_INTERFACE(INoteExpressionPhysicalUIMapping)
+        DEF_INTERFACE(IUnitInfo)
     END_DEFINE_INTERFACES(EditController)
     REFCOUNT_METHODS(EditController)
     // Public to the independent in-process fixture, never an exported SDK API.
@@ -1198,6 +1265,29 @@ private:
             EditController::setParamNormalized(meta.id, value);
         }
     }
+    // The program-change parameter: load the chosen preset into the mirror and
+    // send it to the component like a controller-side state (RAVET.State).
+    // Setting the current program again changes nothing, so hosts that resend
+    // parameter values after restoring a session do not overwrite it.
+    // Precondition: the table has factory presets.
+    tresult selectProgram(ParamValue value) {
+        const auto* presets = factoryPresets(life->instance.api);
+        const auto last = presets->count - 1;
+        const auto program = last ? uint32_t(std::lround(value * last)) : 0u;
+        const ParamValue snapped = last ? double(program) / double(last) : 0.;
+        if (program == currentProgram) return EditController::setParamNormalized(programParameter(), snapped);
+        const auto& preset = presets->presets[program];
+        auto& instance = life->instance;
+        if (instance.api->load_state(instance.handle, preset.state, preset.state_length)) return kResultFalse;
+        currentProgram = program;
+        syncParameters();
+        pending.fill(false);
+        pendingState.assign(preset.state, preset.state + preset.state_length);
+        sendPending();
+        EditController::setParamNormalized(programParameter(), snapped);
+        if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+        return kResultOk;
+    }
     tresult load(IBStream* stream, bool send) {
         if (!life->alive) return kResultFalse;
         std::vector<uint8_t> bytes; auto& instance = life->instance;
@@ -1225,6 +1315,12 @@ private:
     IPtr<MainTimer> timer;
     std::array<bool, capacity> pending{};
     std::vector<uint8_t> pendingState;
+    // The factory preset last selected through the program-change parameter.
+    // It starts at 0, the parameter's default, so a host that writes the
+    // default back while restoring a session cannot replace that session with
+    // the first preset; selecting the first preset first therefore needs
+    // another program in between.
+    uint32_t currentProgram = 0;
 };
 } // namespace ravet::plugin::vst3
 

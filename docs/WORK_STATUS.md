@@ -202,6 +202,68 @@ wrapper over `showFileDialog`; the dialog sources are built into
 Not done: XDG portals, macOS filter menus, Wayland-native parenting, and a
 JavaScript helper for pages.
 
+<a id="factory-presets"></a>
+
+## Factory presets and CLAP preset discovery — 11 December 2026
+
+`Product::with_presets` declares factory presets, loaded like saved state in
+every format ([decision 0307](decisions/0307-factory-presets.md),
+[guide](plugin-export.md#factory-presets)). Evidence, macOS arm64, offline
+only:
+
+- `cargo test -p ravet-plugin --all-features`: validation (blank, repeated,
+  over-long or control-character names; bad categories and tags; unknown,
+  repeated and read-only keys; out-of-range and NaN values; foreign and
+  malformed envelopes), envelope encoding (`preset_state`, `preset_index`),
+  and the native table: `presets` lists names, categories, tags and envelopes
+  equal to `preset_state`; loading them through `load_state` sets the listed
+  values, returns the others to defaults, migrates a version 1 envelope and
+  reaches the processor. The C99 header layout check covers the new records
+  and field.
+- In-process CLAP host (`tests/clap_presets.rs`): the discovery factory has
+  one provider; the indexer gets one plug-in location flagged factory
+  content; metadata lists both presets with name as load key, the CLAP plug-in
+  ID, factory flag and features (category first, a tag repeating it once);
+  file locations report an error. `clap.preset-load` restores values and extra
+  state, a second preset replaces everything, unknown keys and file locations
+  fail without changes, and the host receives `loaded` and `on_error` with
+  the right location and key. Products without presets offer neither the
+  factory nor the extension.
+- clap-validator 0.4.1 on the Delay (now with three presets):
+  `preset-discovery-descriptor-consistency` passes; `preset-discovery-crawl`
+  and `-load` time out. A sample of the hung process shows clap-validator
+  blocked on a mutex in its own `MetadataReceiver::flush_preset`, called from
+  `begin_preset` for the second preset. With the Delay reduced to one preset
+  (temporary build, not committed) all three preset tests pass. Excluding the
+  two: 35 passed, 0 failed, 0 warnings, 7 skipped (previously 34 passed,
+  10 skipped).
+- VST3: mock contracts pass (unit and program-list queries, program changes
+  reaching the mirror and the component through `RAVET.State`, a repeated
+  program ignored, `kParamValuesChanged` requested, no list without presets
+  or with an older table). SDK validator 47/0 on the mock and on the Delay;
+  its "Scan Units" and "Scan Programs" list the root unit with program list 1
+  and the presets by name.
+- AUv2: contracts pass on all nine mocks (`FactoryPresets` names and numbers,
+  `PresentPreset` loads by number and reads back, unknown numbers rejected,
+  saved state names the preset, audio follows). They found that `SaveState`
+  read the present preset through the wrong accessor and always saved the
+  product name; fixed. `auval` succeeds on the effect and instrument mocks and
+  lists both factory presets.
+- LV2: mock CTest 8/8 and Delay CTest 10/10. The lilv host loads every
+  `pset:Preset` from the bundle, restores it (one state property, matching
+  label) and, on the mock, checks port values, the inverted `enabled` port
+  and the audio. `lv2_validate` reports 0 errors for `manifest.ttl`,
+  `plugin.ttl` and `presets.ttl` (after declaring the state key as an
+  `rdf:Property`). The plain mock's `plugin.ttl` still matches the golden copy.
+- AAX: not implemented (no `.tfx` generation). Regression only: the mock
+  CTest passes 3/3 against AAX SDK 2.10.0 with the extended table.
+- `cargo test -p ravet-delay-plugin` passes with the presets;
+  `cargo clippy -p ravet-plugin --all-features --all-targets -- -D warnings`
+  reports only two `needless_range_loop` findings in the unchanged
+  `src/policy/tests.rs` (current toolchain, pre-existing).
+- Not done: any host or DAW listing or loading a preset; Linux and Windows
+  builds of the changed adapters.
+
 <a id="plugin-sysex"></a>
 
 ## SysEx in the generic exports, and LV2 layouts — 11 December 2026

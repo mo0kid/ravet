@@ -154,5 +154,8 @@ def validate_generic(context, artifact):
     if validator is None:
         print("lv2_validate not found: Turtle validation skipped", file=sys.stderr)
         return False
-    context.runner.run([validator, artifact / "manifest.ttl", artifact / "plugin.ttl"])
+    files = [artifact / "manifest.ttl", artifact / "plugin.ttl"]
+    if (artifact / "presets.ttl").is_file():
+        files.append(artifact / "presets.ttl")
+    context.runner.run([validator, *files])
     return True

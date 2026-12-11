@@ -202,6 +202,25 @@ until the next `process` call. For other products SysEx is dropped, as are
 chord and scale events; until 11 December 2026 they failed and silenced the
 whole block. Offline evidence: the mock contracts and the validator (47/0).
 
+### Factory programs (0.2.0 prototype)
+
+Products with [factory presets](plugin-export.md#factory-presets) get a
+program list: the controller implements `IUnitInfo` with one root unit whose
+program list "Factory Presets" (ID 1) names the presets in order, and a
+program-change parameter (`kIsProgramChange | kIsList`, after every other
+parameter, ID the highest free one below the MIDI controller range). Choosing a
+program loads the preset's envelope into the controller's mirror, sends it to
+the component as controller state (`RAVET.State`, in or out of process) and
+calls `restartComponent(kParamValuesChanged)`. Choosing the current program
+again does nothing, and the parameter starts at program 0, so a host that
+writes values back while restoring a session cannot replace it. Program names
+only; `getProgramInfo` and `setUnitProgramData` are not implemented. Offline
+evidence: the mock contracts and the SDK validator (47/0, "Scan Units" and
+"Scan Programs" list the mock's and the Delay's presets); no host has shown the
+list yet. This replaces nothing in the historical
+[gain factory programs](#optional-vst3-factory-programs), which remain a
+separate reference.
+
 ## Legacy 0.0.1 gain reference
 
 The public reference now builds a VST3 processor and separate edit controller

@@ -444,6 +444,38 @@ int main(int argc, char **argv) {
                 UInt32 bypass = 1;
                 okay(AudioUnitSetProperty(unit, kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0, &bypass, sizeof(bypass)), "bypass");
                 render(); require(left[0] == .25, "bypass dry");
+                // Factory presets: listed in product order, loaded by number,
+                // reported as the present preset and named in saved state.
+                CFArrayRef factory = nullptr; size = sizeof(factory);
+                okay(AudioUnitGetProperty(unit, kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Global, 0, &factory, &size), "factory presets");
+                require(CFArrayGetCount(factory) == 2, "two factory presets");
+                const auto *half = static_cast<const AUPreset *>(CFArrayGetValueAtIndex(factory, 0));
+                const auto *loud = static_cast<const AUPreset *>(CFArrayGetValueAtIndex(factory, 1));
+                require(half->presetNumber == 0 && CFEqual(half->presetName, CFSTR("Half")) &&
+                    loud->presetNumber == 1 && CFEqual(loud->presetName, CFSTR("Loud")), "factory preset names and numbers");
+                AUPreset choose = *loud;
+                okay(AudioUnitSetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &choose, sizeof(choose)), "load factory preset 1");
+                AudioUnitParameterValue presetValue = 0;
+                okay(AudioUnitGetParameter(unit, 101, kAudioUnitScope_Global, 0, &presetValue), "preset gain");
+                require(presetValue == 2, "factory preset 1 values");
+                size = sizeof(bypass); okay(AudioUnitGetProperty(unit, kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0, &bypass, &size), "preset bypass");
+                require(!bypass, "factory preset replaces bypass");
+                choose = *half;
+                okay(AudioUnitSetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &choose, sizeof(choose)), "load factory preset 0");
+                okay(AudioUnitGetParameter(unit, 999, kAudioUnitScope_Global, 0, &presetValue), "preset choice");
+                require(presetValue == 2, "factory preset 0 values");
+                AUPreset present{}; size = sizeof(present);
+                okay(AudioUnitGetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &present, &size), "present preset");
+                require(present.presetNumber == 0 && CFEqual(present.presetName, CFSTR("Half")), "present preset is the factory preset");
+                CFRelease(present.presetName);
+                choose.presetNumber = 2;
+                require(AudioUnitSetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &choose, sizeof(choose)) != noErr, "unknown factory preset rejects");
+                CFPropertyListRef presetState = nullptr; size = sizeof(presetState);
+                okay(AudioUnitGetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &presetState, &size), "save after preset");
+                require(CFEqual(CFDictionaryGetValue(static_cast<CFDictionaryRef>(presetState), CFSTR("name")), CFSTR("Half")), "saved state names the preset");
+                CFRelease(presetState);
+                CFRelease(factory);
+                render(); require(left[0] == .125, "factory preset reaches the processor");
                 okay(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)), "load envelope"); CFRelease(saved);
                 size = sizeof(bypass); okay(AudioUnitGetProperty(unit, kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0, &bypass, &size), "bypass restored");
                 require(!bypass, "complete state restores bypass");

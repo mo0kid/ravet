@@ -22,6 +22,7 @@ in [`crates/ravet-plugin/lv2`](../crates/ravet-plugin/lv2). A bundle contains:
 | `ravet_lv2_ui.{so,dylib,dll}` | The generic UI module (`lv2ui_descriptor`), when the bundle has a UI |
 | `ravet_product.{so,dylib,dll}` | The product library, renamed; it exports `ravet_plugin_v1` |
 | `manifest.ttl`, `plugin.ttl` | Generated from the product's table at build time |
+| `presets.ttl` | Products with [factory presets](plugin-export.md#factory-presets) only: one `pset:Preset` per preset with its control-port values and state envelope, listed in `manifest.ttl` |
 | `LV2-SDK-LICENSE.txt`, `RAVET-LICENSE.txt`, `RAVET-LICENSING.md` | Notices (added by the bundle script) |
 
 Both modules find their own directory at run time (`dladdr` or
@@ -169,6 +170,26 @@ Without `urid:map`, save and restore return `LV2_STATE_ERR_NO_FEATURE`.
 Hosts also store control port values. After a restore, the port values present
 at the next block are taken as given, so ports still holding pre-restore values
 do not undo it; any later port change wins.
+
+### Factory presets
+
+For products with [factory presets](plugin-export.md#factory-presets),
+`ravet_lv2_turtle` writes `presets.ttl` and lists each preset in
+`manifest.ttl` (`lv2:appliesTo` the plug-in, `rdfs:label` its name,
+`rdfs:seeAlso <presets.ttl>`). A preset's URI is the plug-in URI followed by
+`#preset-` (or `-preset-` when the URI already has a fragment) and the name,
+percent-encoded except for unreserved characters. Each preset carries the
+values of the parameter control ports (the `enabled` port inverted from the
+bypass value) and the envelope as `urn:ravet:lv2:state` with type
+`xsd:base64Binary`, which lilv restores as an `atom:Chunk`; `presets.ttl` also
+declares that key as an `rdf:Property` for validators. The generator reads the
+port values by loading each preset into a scratch instance of the product, so
+migrated presets get the values the product holds after loading. Categories
+and tags are not written. Evidence: the mock and Delay lilv tests restore every
+preset (the mock checks port values, the inverted `enabled` port and the
+audio), and `lv2_validate` reports no errors for `manifest.ttl`, `plugin.ttl`
+and `presets.ttl`; the bundle script now validates `presets.ttl` too. No host
+preset browser checked yet.
 
 ### UI
 

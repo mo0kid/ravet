@@ -114,6 +114,19 @@ products with UMP output. The mock contracts sent a ten-byte message through
 every mock and got it back whole. MusicDevice StartNote/StopNote,
 factory-program catalogues and MIDI-only zero-audio layouts are not implemented.
 
+### Factory presets (0.2.0 prototype)
+
+Products with [factory presets](plugin-export.md#factory-presets) answer
+`kAudioUnitProperty_FactoryPresets` with their names, numbered from 0 in
+product order. Setting `kAudioUnitProperty_PresentPreset` to one of those
+numbers loads the preset's envelope (on the main thread), makes it the present
+preset and notifies parameter listeners; an unknown number is rejected. Saved
+state (`ClassInfo`) now carries the present preset's name; before, it always
+carried the product name because the adapter read the property through the
+wrong accessor. Offline evidence: contracts on all nine mocks and `auval` on
+the effect and instrument mocks ("HAS FACTORY PRESETS" lists both). No host
+preset menu has been checked yet.
+
 ### MPE and MIDI 2.0 (0.2.0 prototype)
 
 For products whose [note model](plugin-export.md#note-models-mpe-and-midi-20)

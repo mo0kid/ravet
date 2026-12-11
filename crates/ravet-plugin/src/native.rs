@@ -42,6 +42,10 @@
 //!   view polls the cache itself (every 50 ms); `editor_idle` dispatches
 //!   pending GTK work on Linux and does nothing elsewhere.
 //!
+//! - **Presets.** `presets` lists the product's [factory presets](crate::preset)
+//!   with each one's state envelope, encoded once with the static data;
+//!   adapters load a preset by passing its envelope to `load_state`.
+//!
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
 use crate::{
@@ -193,6 +197,32 @@ pub struct RavetPluginNotesV1 {
     pub sysex: u32,
 }
 
+/// `RavetPluginPresetV1`: one factory preset. Strings and the envelope live
+/// as long as the library.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RavetPluginPresetV1 {
+    pub name: *const c_char,
+    /// `""` when the preset has no category.
+    pub category: *const c_char,
+    pub tag_count: u32,
+    pub state_length: u32,
+    /// `tag_count` tags; null when there are none.
+    pub tags: *const *const c_char,
+    /// The preset's state envelope, for `load_state`.
+    pub state: *const u8,
+}
+
+/// `RavetPluginPresetsV1`: the product's factory presets, in host order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RavetPluginPresetsV1 {
+    pub count: u32,
+    pub reserved: u32,
+    /// `count` records; null when there are none.
+    pub presets: *const RavetPluginPresetV1,
+}
+
 /// `RavetPluginNoteOutputV1` codes for `set_note_output`.
 pub mod note_output {
     pub const MIDI1: u32 = 0;
@@ -294,6 +324,8 @@ pub struct RavetPluginEntryV1 {
     pub notes: *const RavetPluginNotesV1,
     /// Where generated note events go ([`note_output`] codes); added in 0.2.0.
     pub set_note_output: unsafe extern "C" fn(*mut c_void, u32) -> i32,
+    /// The factory presets; added in 0.2.0, after `set_note_output`. Never null.
+    pub presets: *const RavetPluginPresetsV1,
 }
 
 /// `RavetPluginPrecisionV1`: the product's internal processing precision.
@@ -602,6 +634,11 @@ pub struct NativeStatics {
     _auxiliaries: Vec<RavetPluginAuxiliaryBusV1>,
     record: Box<RavetPluginProductV1>,
     _notes: Box<RavetPluginNotesV1>,
+    /// Preset envelopes and tag arrays the preset records point into.
+    _preset_states: Vec<Vec<u8>>,
+    _preset_tags: Vec<Vec<*const c_char>>,
+    _preset_records: Vec<RavetPluginPresetV1>,
+    _presets: Box<RavetPluginPresetsV1>,
     entry: Box<RavetPluginEntryV1>,
 }
 
@@ -745,9 +782,47 @@ impl NativeStatics {
             master_bend_range: zones.master_bend_range.into(),
             sysex: u32::from(description.sysex()),
         });
+        let preset_states = (0..description.presets().len())
+            .map(|index| product.preset_state(index))
+            .collect::<Option<Vec<_>>>()?;
+        let preset_tags = description
+            .presets()
+            .iter()
+            .map(|preset| preset.tags.iter().map(|tag| string(tag)).collect())
+            .collect::<Option<Vec<Vec<_>>>>()?;
+        let preset_records = description
+            .presets()
+            .iter()
+            .zip(&preset_states)
+            .zip(&preset_tags)
+            .map(|((preset, bytes), tags)| {
+                Some(RavetPluginPresetV1 {
+                    name: string(preset.name)?,
+                    category: string(preset.category)?,
+                    tag_count: tags.len() as u32,
+                    state_length: u32::try_from(bytes.len()).ok()?,
+                    tags: if tags.is_empty() {
+                        ptr::null()
+                    } else {
+                        tags.as_ptr()
+                    },
+                    state: bytes.as_ptr(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let presets = Box::new(RavetPluginPresetsV1 {
+            count: preset_records.len() as u32,
+            reserved: 0,
+            presets: if preset_records.is_empty() {
+                ptr::null()
+            } else {
+                preset_records.as_ptr()
+            },
+        });
         let mut entry = Box::new(Table::<H>::ENTRY);
         entry.product = &*record;
         entry.notes = &*notes;
+        entry.presets = &*presets;
         let mut ids: Vec<_> = product
             .parameter_ids()
             .iter()
@@ -764,6 +839,10 @@ impl NativeStatics {
             _auxiliaries: auxiliaries,
             record,
             _notes: notes,
+            _preset_states: preset_states,
+            _preset_tags: preset_tags,
+            _preset_records: preset_records,
+            _presets: presets,
             entry,
         })
     }
@@ -975,6 +1054,7 @@ impl<H: NativeExport> Table<H> {
         process64: Self::process64,
         notes: ptr::null(),
         set_note_output: Self::set_note_output,
+        presets: ptr::null(),
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.

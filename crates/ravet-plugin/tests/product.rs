@@ -351,3 +351,82 @@ fn editor_assets_are_validated() {
         Some(ProductError::InvalidEditorAsset(0))
     );
 }
+
+#[test]
+fn factory_presets_encode_to_state_envelopes() {
+    use ravet_plugin::{Preset, state};
+    const READ_ONLY: &[Parameter] = &[
+        Parameter::linear("gain_db", "Gain", -60.0, 12.0, 0.0),
+        Parameter::linear("meter", "Meter", 0.0, 1.0, 0.0).read_only(),
+    ];
+    let presets = [
+        Preset::values("Quiet", &[("gain_db", -24.0)])
+            .with_category("Utility")
+            .with_tags(&["soft"])
+            .with_extra(b"xy"),
+        Preset::values("Unity", &[]),
+    ];
+    let leaked: &'static [Preset<'static>] = Box::leak(Box::new(presets));
+    let product = GAIN.with_presets(leaked).resolve().unwrap();
+    assert_eq!(product.preset_index("Unity"), Some(1));
+    assert_eq!(product.preset_index("Missing"), None);
+    assert_eq!(product.preset_state(2), None);
+    let quiet = product.preset_state(0).unwrap();
+    let restored = state::restore(&product, &quiet, &state::NoHooks).unwrap();
+    assert_eq!(restored.values, [-24.0, 0.0, 1_000.0]);
+    assert_eq!(restored.extra, b"xy");
+    // A state preset is carried byte for byte.
+    let state_presets: &'static [Preset<'static>] = Box::leak(Box::new([Preset::state(
+        "Copy",
+        Box::leak(quiet.clone().into_boxed_slice()),
+    )]));
+    let copied = GAIN.with_presets(state_presets).resolve().unwrap();
+    assert_eq!(copied.preset_state(0), Some(quiet.clone()));
+
+    let invalid = |presets: Vec<Preset<'static>>| {
+        let presets: &'static [Preset<'static>] = Box::leak(presets.into_boxed_slice());
+        GAIN.with_presets(presets).resolve().unwrap_err()
+    };
+    let unity = Preset::values("Unity", &[]);
+    for (presets, index) in [
+        (vec![Preset::values(" ", &[])], 0),
+        (vec![unity, Preset::values("Unity", &[])], 1),
+        (vec![unity, Preset::values("Bad\n", &[])], 1),
+        (vec![unity.with_category("Tab\t")], 0),
+        (vec![unity.with_tags(&["a,b"])], 0),
+        (vec![unity.with_tags(&[""])], 0),
+        (vec![Preset::values("Unknown", &[("missing", 0.0)])], 0),
+        (
+            vec![Preset::values(
+                "Twice",
+                &[("gain_db", 0.0), ("gain_db", 1.0)],
+            )],
+            0,
+        ),
+        (vec![Preset::values("Range", &[("gain_db", 20.0)])], 0),
+        (vec![Preset::values("NaN", &[("gain_db", f32::NAN)])], 0),
+        (vec![Preset::state("Junk", b"junk")], 0),
+    ] {
+        assert_eq!(invalid(presets), ProductError::InvalidPreset(index));
+    }
+    // Another product's envelope is rejected; read-only parameters cannot be set.
+    let other = Product::new(
+        "Other",
+        "Example Audio",
+        "1.0.0",
+        "com.example.other",
+        Category::Effect,
+        StateFormat {
+            tag: *b"OTHER001",
+            version: 1,
+        },
+    )
+    .with_presets(state_presets);
+    assert_eq!(other.resolve().unwrap_err(), ProductError::InvalidPreset(0));
+    let meter: &'static [Preset<'static>] =
+        Box::leak(Box::new([Preset::values("Meter", &[("meter", 0.5)])]));
+    assert_eq!(
+        effect(READ_ONLY).with_presets(meter).resolve().unwrap_err(),
+        ProductError::InvalidPreset(0)
+    );
+}

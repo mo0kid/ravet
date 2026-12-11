@@ -194,9 +194,21 @@ RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 48, 2, 1};
 #endif
 uint32_t noteOutput = RAVET_PLUGIN_NOTE_OUTPUT_MIDI1;
 int32_t setNoteOutput(void*, uint32_t target) { if (target > RAVET_PLUGIN_NOTE_OUTPUT_UMP) return 1; noteOutput = target; return 0; }
+// Three factory presets in the mock's state format ("MOCK0001", five doubles).
+// Contracts clear `count` to check products without presets.
+struct PresetState { char magic[8]; double values[5]; };
+const PresetState presetStates[3] = {{{'M', 'O', 'C', 'K', '0', '0', '0', '1'}, {.5, 0., 2., .5, .25}},
+                                     {{'M', 'O', 'C', 'K', '0', '0', '0', '1'}, {2., 0., 0., .5, .25}},
+                                     {{'M', 'O', 'C', 'K', '0', '0', '0', '1'}, {1., 1., 3., .5, .25}}};
+const char* const halfTags[] = {"quiet"};
+const RavetPluginPresetV1 presetRecords[3] = {
+    {"Half", "Utility", 1, 48, halfTags, reinterpret_cast<const uint8_t*>(&presetStates[0])},
+    {"Double", "", 0, 48, nullptr, reinterpret_cast<const uint8_t*>(&presetStates[1])},
+    {"Bypassed", "", 0, 48, nullptr, reinterpret_cast<const uint8_t*>(&presetStates[2])}};
+RavetPluginPresetsV1 presets = {3, 0, presetRecords};
 const RavetPluginEntryV1 table = {1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, text, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits, open, resize, close, idle,
-    preparePrecision, process64, &notes, setNoteOutput};
+    preparePrecision, process64, &notes, setNoteOutput, &presets};
 } // namespace ravet_mock
 extern "C" const RavetPluginEntryV1* ravet_plugin_v1() { return &ravet_mock::table; }

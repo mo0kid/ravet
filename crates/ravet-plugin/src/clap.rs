@@ -16,7 +16,12 @@
 //! [`Both`](crate::Precision::Both) products offer f32 buffers only and
 //! process in f32.
 //!
+//! Factory presets ([`Product::with_presets`](crate::Product::with_presets))
+//! are offered through the preset-discovery factory of [`ClapEntry`] and the
+//! `clap.preset-load` extension; see [`crate::preset`].
+//!
 //! Current limits: the first declared layout is used.
+pub use crate::clap_presets::ClapEntry;
 use crate::clap_sysex::{SysExOutput, split_input};
 use crate::{
     Category, Kernel, NoteModel, ParameterRole, ResolvedProduct,
@@ -99,7 +104,7 @@ impl<P: Processor<f32>> ClapKernel<P> for Kernel<2> {
 }
 
 /// The internal sample type of export `P` with kernel `K`.
-type SampleOf<P, K> = <K as ClapKernel<<P as PluginExport>::Processor>>::Sample;
+pub(crate) type SampleOf<P, K> = <K as ClapKernel<<P as PluginExport>::Processor>>::Sample;
 
 /// The CLAP plug-in type for export `P`, processing with kernel `K`.
 ///
@@ -124,6 +129,9 @@ where
             .register::<PluginState>()
             .register::<PluginLatency>()
             .register::<PluginTail>();
+        if !P::PRODUCT.presets().is_empty() {
+            builder.register::<clack_extensions::preset_discovery::PluginPresetLoad>();
+        }
         // Hosts choose among several declared main layouts before activation.
         if P::PRODUCT.layouts().len() > 1 {
             builder
@@ -277,6 +285,12 @@ impl ClapShared {
     pub(crate) fn editor_session(&self) -> Option<Box<dyn crate::EditorSession>> {
         self.instance.editor_session()
     }
+    pub(crate) fn instance_state(&self) -> &dyn InstanceState {
+        &*self.instance
+    }
+    pub(crate) fn hooks(&self) -> &FnHooks {
+        &self.hooks
+    }
     /// Whether the last processing call failed.
     pub fn faulted(&self) -> bool {
         self.fault.load(Ordering::Relaxed)
@@ -357,13 +371,6 @@ impl<'a> PluginMainThread<'a, ClapShared> for ClapMain<'a> {
 }
 
 impl<'a> ClapMain<'a> {
-    #[cfg_attr(
-        not(all(
-            feature = "editor",
-            any(target_os = "macos", target_os = "windows", target_os = "linux")
-        )),
-        allow(dead_code)
-    )]
     pub(crate) fn shared(&self) -> &'a ClapShared {
         self.shared
     }
@@ -405,6 +412,15 @@ impl<'a> ClapMain<'a> {
             Some(params) => params.request_flush(host),
             None => host.request_process(),
         }
+    }
+    pub(crate) fn host_handle(&self) -> &HostMainThreadHandle<'a> {
+        &self.host
+    }
+    /// After the whole state was replaced: the processor picks up the cache,
+    /// and the host rereads parameter values.
+    pub(crate) fn state_replaced(&self) {
+        self.host.request_process();
+        self.rescan_values();
     }
     fn rescan_values(&self) {
         if let Some(params) = self.host.get_extension::<HostParams>() {
@@ -743,8 +759,7 @@ impl PluginStateImpl for ClapMain<'_> {
             &bytes,
         )
         .map_err(|_| PluginError::Message("RAVET state was rejected"))?;
-        self.host.request_process();
-        self.rescan_values();
+        self.state_replaced();
         Ok(())
     }
 }

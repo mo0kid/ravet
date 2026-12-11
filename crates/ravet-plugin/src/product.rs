@@ -378,6 +378,7 @@ pub struct Product<'a> {
     automation: AutomationPolicy,
     bypass: BypassPolicy,
     maximum_latency: u32,
+    presets: &'a [crate::Preset<'a>],
 }
 
 /// Most bytes in an [`AuxiliaryBus`] name.
@@ -541,6 +542,7 @@ impl<'a> Product<'a> {
             automation: AutomationPolicy::SampleAccurate,
             bypass: BypassPolicy::Processor,
             maximum_latency: 0,
+            presets: &[],
         }
     }
     /// Supported main-bus layouts, preferred first. Hosts may choose any of them.
@@ -656,6 +658,13 @@ impl<'a> Product<'a> {
         self.maximum_latency = samples;
         self
     }
+    /// Factory presets, in the order hosts list them (at most
+    /// [`MAXIMUM_PRESETS`](crate::preset::MAXIMUM_PRESETS)); see
+    /// [`Preset`](crate::Preset). None by default.
+    pub const fn with_presets(mut self, presets: &'a [crate::Preset<'a>]) -> Self {
+        self.presets = presets;
+        self
+    }
     pub fn name(&self) -> &'a str {
         self.name
     }
@@ -728,6 +737,10 @@ impl<'a> Product<'a> {
     }
     pub fn bypass_policy(&self) -> BypassPolicy {
         self.bypass
+    }
+    /// The factory presets; see [`Product::with_presets`].
+    pub fn presets(&self) -> &'a [crate::Preset<'a>] {
+        self.presets
     }
     /// The declared maximum latency; see [`Product::with_maximum_latency`].
     pub fn maximum_latency(&self) -> u32 {
@@ -889,6 +902,8 @@ impl<'a> Product<'a> {
         if self.sysex && !self.notes.input && !self.notes.output {
             return Err(ProductError::SysExWithoutNotes);
         }
+        crate::preset::validate(self.presets, self.parameters, self.state)
+            .map_err(ProductError::InvalidPreset)?;
         let identities = Identities::resolve(self)?;
         Ok(ResolvedProduct {
             product: *self,
@@ -934,6 +949,19 @@ impl<'a> ResolvedProduct<'a> {
     }
     pub fn identities(&self) -> &Identities {
         &self.identities
+    }
+    /// The state envelope of factory preset `index`, which every format
+    /// loads like saved state; `None` for an unknown index. Allocates.
+    pub fn preset_state(&self, index: usize) -> Option<Vec<u8>> {
+        let preset = self.product.presets.get(index)?;
+        crate::preset::encode(self, preset).ok()
+    }
+    /// The index of the factory preset named `name`.
+    pub fn preset_index(&self, name: &str) -> Option<usize> {
+        self.product
+            .presets
+            .iter()
+            .position(|preset| preset.name == name)
     }
 }
 
@@ -988,6 +1016,12 @@ pub enum ProductError {
     InvalidMpeZones,
     /// [`Product::with_sysex`] without a note input or output.
     SysExWithoutNotes,
+    /// A factory preset has an invalid or repeated name, an invalid category
+    /// or tag, an unknown, repeated or read-only parameter key, a value outside
+    /// its parameter's range, or an envelope that is not this product's state.
+    /// More than [`MAXIMUM_PRESETS`](crate::preset::MAXIMUM_PRESETS) presets
+    /// are reported at that index.
+    InvalidPreset(usize),
 }
 impl core::fmt::Display for ProductError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
