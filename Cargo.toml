@@ -31,6 +31,7 @@ members = [
     "examples/gain-plugin",
     "examples/delay-plugin",
     "examples/synth-plugin",
+    "examples/mpe-synth-plugin",
     "examples/sine-clap",
     "examples/sidechain-clap",
     "examples/vst3-reference-native",

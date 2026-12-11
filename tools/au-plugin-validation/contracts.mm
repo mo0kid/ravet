@@ -2,6 +2,7 @@
 #import <AudioUnit/AUCocoaUIView.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreMIDI/CoreMIDI.h>
+#include "RavetPlugin.h"
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <dlfcn.h>
 #include <exception>
+#include <memory>
 
 static void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 static void okay(OSStatus status, const char *message) {
@@ -28,7 +30,7 @@ static OSStatus beat(void *, Float64 *position, Float64 *tempo) { *position = 5;
 static OSStatus transport(void *, Boolean *playing, Boolean *changed, Float64 *samples, Boolean *cycling, Float64 *start, Float64 *end) {
     *playing = true; *changed = false; *samples = std::nextafter(456., 1e300); *cycling = false; *start = 0; *end = 0; return noErr;
 }
-struct Events { uint32_t begin = 0, value = 0, end = 0, latency = 0, midi = 0; };
+struct Events { uint32_t begin = 0, value = 0, end = 0, latency = 0, midi = 0, sysex = 0; std::vector<uint8_t> sysexBytes; };
 static void event(void *data, void *, const AudioUnitEvent *e, UInt64, AudioUnitParameterValue) {
     auto &events = *static_cast<Events *>(data);
     if (e->mEventType == kAudioUnitEvent_BeginParameterChangeGesture) ++events.begin;
@@ -38,6 +40,10 @@ static void event(void *data, void *, const AudioUnitEvent *e, UInt64, AudioUnit
 static void property(void *data, AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement) { ++static_cast<Events *>(data)->latency; }
 static OSStatus midi(void *data, const AudioTimeStamp *, UInt32, const MIDIPacketList *list) {
     auto &events = *static_cast<Events *>(data);
+    if (list->numPackets == 1 && list->packet[0].length && list->packet[0].data[0] == 0xf0) {
+        events.sysexBytes.assign(list->packet[0].data, list->packet[0].data + list->packet[0].length);
+        ++events.sysex; return noErr;
+    }
     require(list->numPackets == 1 && list->packet[0].timeStamp == 7 && list->packet[0].length == 3 &&
         list->packet[0].data[0] == 0x90 && list->packet[0].data[1] == 60 && list->packet[0].data[2] == 100, "MIDI output bytes/offset");
     ++events.midi; return noErr;
@@ -268,6 +274,72 @@ static void stemsContracts(AudioComponent component, void (*stats)(uint32_t *)) 
     okay(AudioComponentInstanceDispose(unit), "stems dispose");
     std::cout << "PASS AUv2 sixteen stereo output buses: element names/formats, one process per cycle in any pull order\n";
 }
+// MIDI 2.0 mock (see mock.cpp): MPE and the MIDI 2.0 protocol are announced,
+// and event lists reach the table as UMP at the call's offset.
+static void midi2Contracts(AudioComponent component, uint32_t (*umps)(RavetNativeEventV1 *), uint32_t (*noteOutput)()) {
+    AudioUnit unit = nullptr; okay(AudioComponentInstanceNew(component, &unit), "midi2 create");
+    UInt32 mpe = 0, size = sizeof(mpe);
+    okay(AudioUnitGetProperty(unit, kAudioUnitProperty_SupportsMPE, kAudioUnitScope_Global, 0, &mpe, &size), "supports MPE");
+    SInt32 protocol = 0; size = sizeof(protocol);
+    okay(AudioUnitGetProperty(unit, kAudioUnitProperty_AudioUnitMIDIProtocol, kAudioUnitScope_Global, 0, &protocol, &size), "MIDI protocol");
+    require(mpe == 1 && protocol == kMIDIProtocol_2_0, "MPE and MIDI 2.0 announced");
+    UInt32 maximum = 64;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maximum, sizeof(maximum)), "midi2 maximum frames");
+    okay(AudioUnitInitialize(unit), "midi2 prepare");
+    // A MIDI 2.0 note-on (two words) and a MIDI 1 control change in UMP (one word).
+    MIDIEventList list{}; auto packet = MIDIEventListInit(&list, kMIDIProtocol_2_0);
+    const UInt32 noteOn[] = {0x40913c00, 0xffff0000}, control[] = {0x20b10740};
+    packet = MIDIEventListAdd(&list, sizeof(list), packet, 0, 2, noteOn);
+    packet = MIDIEventListAdd(&list, sizeof(list), packet, 0, 1, control);
+    require(packet, "event list");
+    // The lifecycle cycles sent MusicDeviceMIDIEvent(0x90, 60, 100) three times.
+    // AudioToolbox delivered each as a MIDI 2.0 note-on in an event list, with
+    // velocity 100 upscaled by Min-Center-Max to 0xc924.
+    std::array<RavetNativeEventV1, 8> earlier{}; const auto before = umps(earlier.data());
+    require(before == 3 && earlier[0].kind == RAVET_NATIVE_UMP && earlier[0].offset == 7 &&
+        earlier[0].words[0] == 0x40903c00 && earlier[0].words[1] == 0xc9240000, "MIDI 1 input translated to MIDI 2.0");
+    okay(MusicDeviceMIDIEventList(unit, 5, &list), "event list delivery");
+    require(MusicDeviceMIDIEventList(unit, 64, &list) != noErr, "offset beyond the slice refused");
+    std::array<float, 64> left{}, right{}; AudioBufferList *buffers = reinterpret_cast<AudioBufferList *>(new char[sizeof(AudioBufferList) + sizeof(AudioBuffer)]);
+    buffers->mNumberBuffers = 2; buffers->mBuffers[0] = {1, 256, left.data()}; buffers->mBuffers[1] = {1, 256, right.data()};
+    AudioUnitRenderActionFlags flags = 0; AudioTimeStamp time{}; time.mFlags = kAudioTimeStampSampleTimeValid;
+    okay(AudioUnitRender(unit, &flags, &time, 0, 64, buffers), "midi2 render"); delete[] reinterpret_cast<char *>(buffers);
+    std::array<RavetNativeEventV1, 8> received{};
+    const auto count = umps(received.data());
+    require(count == before + 2, "two UMP events");
+    const auto &note = received[before], &cc = received[before + 1];
+    require(note.offset == 5 && note.detail == 2 && note.words[0] == 0x40913c00 && note.words[1] == 0xffff0000, "MIDI 2.0 note-on");
+    require(cc.offset == 5 && cc.detail == 1 && cc.words[0] == 0x20b10740, "MIDI 1 UMP");
+    okay(AudioUnitUninitialize(unit), "midi2 uninitialize");
+    require(noteOutput() == RAVET_PLUGIN_NOTE_OUTPUT_MIDI1, "MIDI 1 output without an event-list callback");
+    // With the host's event-list callback, generated UMP arrives as MIDI 2.0
+    // event lists at the render's sample time plus the event offset.
+    struct Received { std::vector<AUEventSampleTime> times; std::vector<std::vector<UInt32>> words; };
+    auto echoed = std::make_shared<Received>();
+    AUMIDIEventListBlock block = ^OSStatus(AUEventSampleTime when, uint8_t, const MIDIEventList *list) {
+        const MIDIEventPacket *packet = &list->packet[0];
+        for (UInt32 i = 0; i < list->numPackets; ++i, packet = MIDIEventPacketNext(packet)) {
+            echoed->times.push_back(when);
+            echoed->words.emplace_back(packet->words, packet->words + packet->wordCount);
+        }
+        return noErr;
+    };
+    const SInt32 hostProtocol = kMIDIProtocol_2_0;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_HostMIDIProtocol, kAudioUnitScope_Global, 0, &hostProtocol, sizeof(hostProtocol)), "host MIDI protocol");
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_MIDIOutputEventListCallback, kAudioUnitScope_Global, 0, &block, sizeof(block)), "event-list callback");
+    okay(AudioUnitInitialize(unit), "midi2 prepare with event lists");
+    require(noteOutput() == RAVET_PLUGIN_NOTE_OUTPUT_UMP, "UMP output requested");
+    okay(MusicDeviceMIDIEventList(unit, 9, &list), "event list for echo");
+    buffers = reinterpret_cast<AudioBufferList *>(new char[sizeof(AudioBufferList) + sizeof(AudioBuffer)]);
+    buffers->mNumberBuffers = 2; buffers->mBuffers[0] = {1, 256, left.data()}; buffers->mBuffers[1] = {1, 256, right.data()};
+    AudioTimeStamp later{}; later.mFlags = kAudioTimeStampSampleTimeValid; later.mSampleTime = 1000;
+    flags = 0; okay(AudioUnitRender(unit, &flags, &later, 0, 64, buffers), "midi2 echo render"); delete[] reinterpret_cast<char *>(buffers);
+    // Same-time messages share one packet (MIDIEventListAdd appends to it).
+    require(echoed->words.size() == 1 && echoed->times[0] == 1009 &&
+        echoed->words[0] == std::vector<UInt32>({0x40913c00, 0xffff0000, 0x20b10740}), "echoed UMP in an event list");
+    okay(AudioUnitUninitialize(unit), "midi2 uninitialize after event lists");
+    okay(AudioComponentInstanceDispose(unit), "midi2 dispose");
+}
 int main(int argc, char **argv) {
     @autoreleasepool { try {
         require(argc == 2 || argc == 3, "usage: contracts component-path [real]");
@@ -288,6 +360,7 @@ int main(int argc, char **argv) {
         auto component = AudioComponentRegister(&description, CFSTR("RAVET AU TEST in-process"), 256, factory);
         require(component, "register native factory");
         const bool evidenceSynth = real && CFEqual(CFDictionaryGetValue(componentInfo,CFSTR("name")),CFSTR("RAVET: RAVET Evidence Synth"));
+        const bool mpeSynth = real && CFEqual(CFDictionaryGetValue(componentInfo,CFSTR("name")),CFSTR("RAVET: RAVET MPE Synth"));
         Events events;
         // Retain a Cocoa view across each actual AU disposal; its callbacks and
         // timer run again afterwards. This is the release-plan lifetime case.
@@ -399,8 +472,35 @@ int main(int argc, char **argv) {
                 if (description.componentType != kAudioUnitType_Effect) {
                     const auto before = events.midi;
                     okay(MusicDeviceMIDIEvent(unit, 0x90, 60, 100, 7), "MIDI input"); render();
+                    // The MIDI 2.0 mock receives this as a MIDI 2.0 event list and echoes
+                    // UMP through the event-list callback AudioToolbox installs for a
+                    // legacy MIDI output callback; the host still gets 90 3c 64 at 7.
                     require(events.midi == before + 1, "MIDI loopback");
+                    // SysEx (every mock declares it) reaches the table as SysEx7
+                    // records and comes back as one whole message.
+                    const std::vector<uint8_t> identity{0xf0, 0x7e, 0x7f, 0x06, 0x01, 0x02, 0x03, 0x04, 0x05, 0xf7};
+                    const auto sysexBefore = events.sysex;
+                    okay(MusicDeviceSysEx(unit, identity.data(), UInt32(identity.size())), "SysEx input"); render();
+                    require(events.sysex == sysexBefore + 1 && events.sysexBytes == identity, "SysEx loopback");
                 }
+            }
+            if (mpeSynth && instrument) {
+                // The expressive note model announces MPE and keeps MIDI 1.
+                UInt32 mpe = 0; size = sizeof(mpe);
+                okay(AudioUnitGetProperty(unit, kAudioUnitProperty_SupportsMPE, kAudioUnitScope_Global, 0, &mpe, &size), "MPE synth supports MPE");
+                SInt32 protocol = 0; size = sizeof(protocol);
+                require(mpe == 1 && AudioUnitGetProperty(unit, kAudioUnitProperty_AudioUnitMIDIProtocol, kAudioUnitScope_Global, 0, &protocol, &size) != noErr,
+                    "MPE announced, MIDI 1 protocol kept");
+                // A note on member channel 2 sounds; member pressure 0 fades it out.
+                okay(MusicDeviceMIDIEvent(unit, 0x91, 69, 100, 0), "MPE note"); render();
+                float peak = 0; for (int i = 0; i < 64; ++i) peak = std::max(peak, std::fabs(left[i]));
+                require(peak > 0, "MPE note audible");
+                okay(MusicDeviceMIDIEvent(unit, 0xd1, 0, 0, 0), "MPE member pressure");
+                for (int block = 0; block < 4; ++block) render();
+                for (int i = 0; i < 64; ++i) require(left[i] == 0 && right[i] == 0, "member pressure 0 silences the voice");
+                okay(AudioUnitUninitialize(unit), "MPE synth uninitialize"); okay(AudioComponentInstanceDispose(unit), "MPE synth dispose");
+                std::cout << "PASS MPE synth AU: MPE property, member-channel note and pressure, cycle " << cycle << "\n";
+                continue;
             }
             if (evidenceSynth && instrument) {
                 require(ids == std::vector<AudioUnitParameterID>({1, 2}), "evidence synth controls");
@@ -495,6 +595,13 @@ int main(int argc, char **argv) {
                 inputlessContracts(component, stats, true);
             if (description.componentSubType == 0x52764731) inputlessContracts(component, stats, false);
             if (description.componentSubType == 0x52764f31) stemsContracts(component, stats);
+            if (description.componentSubType == 0x52763231) {
+                const auto umps = reinterpret_cast<uint32_t (*)(RavetNativeEventV1 *)>(dlsym(library, "ravet_au_mock_umps"));
+                require(umps, "mock UMP evidence");
+                const auto noteOutput = reinterpret_cast<uint32_t (*)()>(dlsym(library, "ravet_au_mock_note_output"));
+                require(noteOutput, "mock note output evidence");
+                midi2Contracts(component, umps, noteOutput);
+            }
         }
         std::cout << "PASS generic AUv2 " << (real ? "product metadata/render (instrument MIDI/timing or effect editor lifetime)" :
             "mock metadata/stereo+mono/state/schedules/timing/transport/MIDI/editor lifetime/MAIN dispatch") << " (3 lifecycle cycles)\n";

@@ -466,7 +466,7 @@ drop(editor); // the parent window borrow prevents early window destruction
 The default popup and semantic theme are injected before exactly one `</body>` in trusted local
 HTML. The page must permit inline scripts/styles, stay within the 1 MiB document
 bound and reserve the popup's DOM IDs (including `io-settings`, `audio-output`,
-`audio-input`, `sample-rate`, `buffer-size`, `midi-inputs`, `use-actual-rate`,
+`audio-input`, `sample-rate`, `buffer-size`, `midi-inputs`, `midi-outputs`, `use-actual-rate`,
 `start` and `stop`).
 It wraps an existing inline `window.ravetUpdate` function after the page scripts.
 Consumers must define that function before their closing body tag. An optional
@@ -486,12 +486,14 @@ state (`running` boolean and `status` string):
       "rates":[44100,48000], "default_rate":48000, "nominal_rate":48000, "buffers":[64,128,256,512]}],
     "inputs": [{"id":"input-id", "name":"Input", "channels":2}],
     "midis": [{"id":"midi-id", "name":"Keyboard"}],
+    "midi_outputs": [{"id":"midi-out-id", "name":"Synth"}],
     "note": "Stop audio to change settings."
   }
 }
 ```
 
-Input/MIDI rows hide when unavailable or explicitly disabled by the consumer.
+Input/MIDI rows hide when unavailable or explicitly disabled by the consumer;
+the MIDI output row appears only when the consumer lists `midi_outputs`.
 Channel checklists group adjacent channels into pairs, with a mono final channel
 when needed. MIDI inputs are independently selectable and initially unchecked.
 Output rate options and buffer labels come from the consumer's supported-device
@@ -506,7 +508,7 @@ it in the supported `rates` list when applicable. Buffer zero means device defau
 The popup sends JSON actions through the ordinary `Callbacks::message` bridge:
 `{"type":"action","action":"refresh"}` and `stop`, or `start` with `output`,
 `input` (empty string means no input device), `sample_rate`,
-`buffer_size`, `output_pairs`, `input_pairs` and `midis`. Pair arrays contain
+`buffer_size`, `output_pairs`, `input_pairs`, `midis` and `midi_outputs`. Pair arrays contain
 zero-based first-channel indices such as `[0,2]`; MIDI IDs remain strings.
 Device controls disable while running; a successful start closes the popup.
 Failed starts retain it and show the consumer's status.
@@ -545,7 +547,9 @@ Explicit `io_settings: false` omits persistence along with the popup/button.
 `window.ravetStartAudio()` starts with the current selections, or opens settings
 when an output has not been selected, allowing an application Start/Stop button.
 
-The [interactive examples](examples.md) implement this contract using CPAL and
+The [standalone runner](plugin-export.md#standalone-runner) implements this
+contract for any plug-in product. The [interactive examples](examples.md)
+implement it themselves using CPAL and
 bounded MIDI/control queues. Their hidden fixture checks native title-bar
 activation, default injection, full opt-out, popup/channel/rate/buffer/MIDI
 controls and all four example tabs without opening devices. The implementation

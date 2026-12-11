@@ -45,17 +45,26 @@ pub mod clap;
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod clap_gui;
+#[cfg(feature = "clap")]
+mod clap_sysex;
 pub mod editor;
 #[cfg(all(
-    any(feature = "clap", feature = "native"),
+    any(feature = "clap", feature = "native", feature = "standalone"),
     feature = "editor",
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod editor_host;
 pub mod export;
 pub mod identity;
+#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+pub mod notes;
 pub mod policy;
 pub mod product;
+#[cfg(all(
+    feature = "standalone",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+pub mod standalone;
 pub mod state;
 pub mod text;
 
@@ -79,9 +88,9 @@ pub use policy::{AutomationPolicy, BypassPolicy, PolicyProcessor};
 pub use product::{
     AuxiliaryBus, Category, Editor, EditorAsset, MAXIMUM_BUS_NAME_BYTES,
     MAXIMUM_EDITOR_ASSET_BYTES, MAXIMUM_EDITOR_ASSETS, MAXIMUM_EDITOR_ASSETS_TOTAL_BYTES,
-    MAXIMUM_EDITOR_HTML_BYTES, MAXIMUM_KEY_BYTES, MAXIMUM_PARAMETERS, NotePorts, Parameter,
-    ParameterRole, Precision, Product, ProductError, ResolvedProduct, StateFormat,
-    derive_parameter_id,
+    MAXIMUM_EDITOR_HTML_BYTES, MAXIMUM_KEY_BYTES, MAXIMUM_PARAMETERS, MpeZones, NoteModel,
+    NotePorts, Parameter, ParameterRole, Precision, Product, ProductError, ResolvedProduct,
+    StateFormat, derive_parameter_id,
 };
 
 #[cfg(feature = "native")]

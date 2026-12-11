@@ -18,7 +18,7 @@ class Node {
  showModal(){this.open=true;}
  close(){this.open=false;}
 }
-function fixture(saved){
+function fixture(saved,extraIo={}){
  const ids=new Map([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Node(html.includes(`<select id="${m[1]}"`)?'select':'div')]));
  const actions=[],preferences=[];
  const window={ravetSavedSettings:saved,webkit:{messageHandlers:{ravet:{postMessage:m=>actions.push(m)},ravetSettings:{postMessage:m=>preferences.push(m)}}}};
@@ -30,7 +30,7 @@ function fixture(saved){
   {id:'a',name:'A',channels:4,rates:[44100,48000,96000],default_rate:48000,nominal_rate:96000,buffers:[128,256]},
   {id:'b',name:'B',channels:2,rates:[44100,48000,96000],default_rate:48000,nominal_rate:44100,buffers:[128]},
   {id:'legacy',name:'Legacy',channels:2,rates:[44100,48000],default_rate:48000,buffers:[]}
- ],inputs:[{id:'input',name:'Input',channels:2}],midis:[]};
+ ],inputs:[{id:'input',name:'Input',channels:2}],midis:[],...extraIo};
  const get=id=>ids.get(id);
  const choose=(id,value)=>{get(id).value=value;get(id).change();};
  const update=extra=>window.ravetUpdateSettings({io,running:false,status:'Ready',...extra});
@@ -62,4 +62,16 @@ f.update();f.window.ravetStartAudio();assert.equal(f.actions.at(-1).sample_rate,
 const restored=fixture({version:1,output:'a',input:'',sample_rate:48000,buffer_size:256,output_pairs:[2],input_pairs:[],midis:[]});
 assert.equal(restored.get('sample-rate').value,'48000');assert.equal(restored.get('buffer-size').value,'256');
 assert.equal(restored.actions.length,0); // Restore never starts audio.
-console.log('PASS popup nominal defaults, saved selection, mismatch recovery and explicit Start (DOM fake)');
+// MIDI outputs: hidden without a list, unchecked by default, sent with Start and restored.
+assert.equal(f.get('midi-outputs-row').hidden,true);
+f.update({io:{outputs:[{id:'a',name:'A',channels:2,rates:[48000],default_rate:48000,nominal_rate:48000,buffers:[128]}],inputs:[],midis:[{id:'in',name:'Keys'}],midi_outputs:[{id:'out',name:'Synth'}]}});
+assert.equal(f.get('midi-outputs-row').hidden,false);
+const outputCheck=f.get('midi-outputs').children[0].children[0];
+assert.equal(outputCheck.value,'out');assert.equal(outputCheck.checked,false);
+f.choose('audio-output','a');outputCheck.checked=true;f.get('midi-outputs').change();
+f.window.ravetStartAudio();assert.equal(JSON.stringify(f.actions.at(-1).midi_outputs),'["out"]');
+assert.equal(JSON.stringify(f.preferences.at(-1).midi_outputs),'["out"]');
+const withOutputs=fixture({version:1,output:'a',input:'',sample_rate:48000,buffer_size:256,output_pairs:[0],input_pairs:[],midis:[],midi_outputs:['out']},
+ {midi_outputs:[{id:'out',name:'Synth'}]});
+assert.equal(withOutputs.get('midi-outputs').children[0].children[0].checked,true);
+console.log('PASS popup nominal defaults, saved selection, mismatch recovery, MIDI outputs and explicit Start (DOM fake)');

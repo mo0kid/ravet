@@ -182,6 +182,17 @@ impl StandaloneWindow {
         html: &str,
         callbacks: impl Callbacks + 'static,
     ) -> Result<StandaloneEditor<'_>, Box<dyn std::error::Error>> {
+        self.embed_with_assets(html, &[], callbacks)
+    }
+    /// [`Self::embed`] with assets served from the editor's local asset origin,
+    /// as [`WebView::from_html_with_assets`] serves them. An empty list embeds
+    /// the inline page without an asset origin, exactly as [`Self::embed`].
+    pub fn embed_with_assets<'a>(
+        &'a self,
+        html: &str,
+        assets: &[crate::Asset<'a>],
+        callbacks: impl Callbacks + 'static,
+    ) -> Result<StandaloneEditor<'a>, Box<dyn std::error::Error>> {
         if self.state().is_none_or(|state| state.closed) {
             return Err("Cannot embed in a closed standalone window".into());
         }
@@ -196,7 +207,17 @@ impl StandaloneWindow {
             let html = settings_document(html, self.options.io_settings, Some(store.saved()))?;
             (html, store)
         };
-        let web = WebView::from_html(&html, self.options.width, self.options.height, callbacks)?;
+        let web = if assets.is_empty() {
+            WebView::from_html(&html, self.options.width, self.options.height, callbacks)?
+        } else {
+            WebView::from_html_with_assets(
+                &html,
+                assets,
+                self.options.width,
+                self.options.height,
+                callbacks,
+            )?
+        };
         if self.state().is_none_or(|state| state.closed) {
             return Err("Standalone window closed while creating its editor".into());
         }

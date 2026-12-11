@@ -206,7 +206,13 @@ fn recorder(instance: *mut c_void) -> &'static Recorder {
     let owner = unsafe { &*instance.cast::<Instance<TestPlugin>>() };
     // SAFETY: no processing runs while the test inspects the instance.
     let audio = unsafe { &*owner.audio.get() };
-    audio.processor.as_ref().unwrap().processor().processor()
+    audio
+        .processor
+        .as_ref()
+        .unwrap()
+        .processor()
+        .processor()
+        .processor()
 }
 
 fn parameter_value(id: u32, offset: u32, value: f64) -> NativeEventV1 {
@@ -805,7 +811,9 @@ fn rust_records_match_the_c_header() {
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
         latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
-        prepare_precision, process64);
+        prepare_precision, process64, notes, set_note_output);
+    check!("RavetPluginNotesV1", RavetPluginNotesV1; model, raw_midi, lower_members,
+        upper_members, member_bend_range, master_bend_range);
     check!("RavetNativeProcessorConfigV1", NativeProcessorConfigV1; version, maximum_frames,
         maximum_events, maximum_output_events, bus_count, reserved, sample_rate, buses);
     check!("RavetNativeProcessorBusV1", NativeProcessorBusV1; input_channels, output_channels,
@@ -1642,6 +1650,7 @@ mod stateful {
             .unwrap()
             .processor()
             .processor()
+            .processor()
             .machine
             .clone()
     }
@@ -1851,10 +1860,8 @@ mod stateful {
             .fault
             .store(true, Ordering::Release);
         // SAFETY: valid instance and configuration.
-        assert_eq!(
-            unsafe { (table().prepare)(instance, &config(64, (2, 2))) },
-            0
-        );
+        let prepared = unsafe { (table().prepare)(instance, &config(64, (2, 2))) };
+        assert_eq!(prepared, 0);
         run(instance);
         assert_eq!(machine(instance).blocks.load(Ordering::Acquire), 2);
         destroy_single(instance);
@@ -1867,5 +1874,291 @@ mod stateful {
     fn destroy_both(a: *mut c_void, b: *mut c_void) {
         destroy_single(a);
         destroy_single(b);
+    }
+}
+
+/// Note models through the table (decision 0302).
+mod note_models {
+    use super::*;
+    use crate::{MpeZones, NoteModel, NotePorts};
+    use ravet_foundation::{EventData, MidiMessage, NoteExpression, NoteId, NotePhase, NoteTarget};
+    use ravet_native::{decode_native_events, encode_native_events, native_event_kind};
+    use std::mem::offset_of;
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+    /// Records its events and sends every note and expression back out.
+    #[derive(Default)]
+    struct Echo;
+    impl Processor<f32> for Echo {
+        fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+            // Test only: a lock on the audio thread is acceptable here.
+            SEEN.lock().unwrap().extend_from_slice(block.events);
+            for event in block.events {
+                if matches!(
+                    event.data,
+                    EventData::NoteWithId { .. }
+                        | EventData::NoteExpression { .. }
+                        | EventData::Ump(_)
+                ) && let Some(output) = block.output_events.as_mut()
+                {
+                    let _ = output.push(*event);
+                }
+            }
+            block.audio.clear_outputs();
+            ProcessStatus::Continue
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {}
+    }
+    struct EchoPlugin;
+    impl PluginExport for EchoPlugin {
+        type Processor = Echo;
+        const PRODUCT: Product<'static> = Product::new(
+            "Echo Test",
+            "RAVET",
+            "1.0.0",
+            "org.ravet.native-echo-test",
+            Category::Instrument,
+            StateFormat {
+                tag: *b"RVTNEC01",
+                version: 1,
+            },
+        )
+        .with_notes(NotePorts {
+            input: true,
+            output: true,
+        })
+        .with_note_model(NoteModel::Expressive)
+        .with_sysex(true)
+        .with_mpe(MpeZones {
+            lower_members: 3,
+            ..MpeZones::NONE
+        });
+        fn create() -> Echo {
+            Echo
+        }
+    }
+    struct EchoHost;
+    impl NativeExport for EchoHost {
+        type Plugin = EchoPlugin;
+        type Kernel = crate::Kernel<0>;
+        fn statics() -> Option<&'static NativeStatics> {
+            static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+            STATICS.get_or_init(NativeStatics::new::<EchoHost>).as_ref()
+        }
+    }
+
+    fn midi(bytes: &[u8]) -> EventData {
+        EventData::Midi(MidiMessage::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn the_table_converts_host_notes_and_generated_output() {
+        // SAFETY: a nonnull table lives as long as the library.
+        let table = unsafe { entry::<EchoHost>().as_ref() }.expect("table");
+        assert!(
+            table.byte_size as usize >= offset_of!(RavetPluginEntryV1, notes) + size_of::<usize>()
+        );
+        // SAFETY: present in this table and valid for its lifetime.
+        let notes = unsafe { *table.notes };
+        assert_eq!(
+            notes,
+            RavetPluginNotesV1 {
+                model: note_model::EXPRESSIVE,
+                raw_midi: 0,
+                lower_members: 3,
+                upper_members: 0,
+                member_bend_range: 48,
+                master_bend_range: 2,
+                sysex: 1,
+            }
+        );
+        let instance = (table.create)();
+        let mut prepared = config(16, (0, 2));
+        prepared.maximum_output_events = 64;
+        // SAFETY: valid instance and configuration.
+        assert_eq!(unsafe { (table.prepare)(instance, &prepared) }, 0);
+        let target = NoteTarget {
+            channel: Some(0),
+            key: Some(60),
+            id: Some(NoteId(500)),
+        };
+        let sysex = EventData::Ump(
+            ravet_foundation::UmpSysExChunk::new(
+                0,
+                None,
+                ravet_foundation::SysExForm::Complete,
+                &[0x7d, 1, 2],
+            )
+            .unwrap()
+            .packet(),
+        );
+        let host = [
+            // A VST3-style note with a host ID and a tuning expression.
+            Event {
+                frame_offset: 0,
+                data: EventData::NoteWithId {
+                    id: NoteId(500),
+                    phase: NotePhase::On,
+                    channel: 0,
+                    key: 60,
+                    velocity: 1.0,
+                },
+            },
+            Event {
+                frame_offset: 1,
+                data: EventData::NoteExpression {
+                    target,
+                    expression: NoteExpression::Tuning,
+                    value: 12.0,
+                },
+            },
+            // An MPE note on member channel 2.
+            Event {
+                frame_offset: 2,
+                data: midi(&[0x92, 64, 127]),
+            },
+            // SysEx as a SysEx7 packet: delivered and echoed unchanged.
+            Event {
+                frame_offset: 3,
+                data: sysex,
+            },
+        ];
+        let mut records = [NativeEventV1::default(); 8];
+        let records = encode_native_events(&host, 16, &mut records).unwrap();
+        let mut output = [vec![0.0f32; 16], vec![0.0f32; 16]];
+        let outputs = [output[0].as_mut_ptr(), output[1].as_mut_ptr()];
+        let bus = NativeProcessorBusV1 {
+            input_channels: 0,
+            output_channels: 2,
+            inputs: ptr::null(),
+            outputs: outputs.as_ptr().cast(),
+        };
+        let mut generated = [NativeEventV1::default(); 64];
+        let mut result = NativeProcessorResultV1 {
+            status: 9,
+            event_count: 9,
+        };
+        SEEN.lock().unwrap().clear();
+        // SAFETY: every pointer is valid for the declared shape.
+        let code = unsafe {
+            (table.process)(
+                instance,
+                &bus,
+                1,
+                16,
+                records.as_ptr(),
+                records.len() as u32,
+                ptr::null(),
+                generated.as_mut_ptr(),
+                generated.len() as u32,
+                &mut result,
+            )
+        };
+        assert_eq!((code, result.status), (0, 0));
+        let seen: Vec<_> = SEEN.lock().unwrap().iter().map(|e| e.data).collect();
+        assert_eq!(
+            seen,
+            [
+                host[0].data,
+                host[1].data,
+                EventData::NoteWithId {
+                    id: NoteId(0),
+                    phase: NotePhase::On,
+                    channel: 2,
+                    key: 64,
+                    velocity: 1.0,
+                },
+                sysex,
+            ]
+        );
+        let mut decoded = [Event {
+            frame_offset: 0,
+            data: midi(&[0xf8]),
+        }; 64];
+        let decoded =
+            decode_native_events(&generated[..result.event_count as usize], 16, &mut decoded)
+                .unwrap();
+        let decoded: Vec<_> = decoded.iter().map(|e| (e.frame_offset, e.data)).collect();
+        assert_eq!(
+            decoded,
+            [
+                // The MPE configuration for the three-member lower zone.
+                (0, midi(&[0xb0, 101, 0])),
+                (0, midi(&[0xb0, 100, 6])),
+                (0, midi(&[0xb0, 6, 3])),
+                // The host's note moves to member channel 1, its tuning to a bend.
+                (0, midi(&[0x91, 60, 127])),
+                (1, midi(&[0xe1, 0x00, 0x50])),
+                // The MPE note gets the next least recently used member, 2.
+                (2, midi(&[0x92, 64, 127])),
+                (3, sysex),
+            ]
+        );
+        // VST3 asks for note events: the same input now comes back as notes
+        // and expressions instead of MIDI.
+        // SAFETY: valid instance, processing stopped.
+        assert_eq!(unsafe { (table.set_note_output)(instance, 7) }, 1);
+        // SAFETY: as above.
+        let selected = unsafe { (table.set_note_output)(instance, note_output::NOTE_EVENTS) };
+        assert_eq!(selected, 0);
+        // SAFETY: valid instance and configuration.
+        assert_eq!(unsafe { (table.prepare)(instance, &prepared) }, 0);
+        // SAFETY: every pointer is valid for the declared shape.
+        let code = unsafe {
+            (table.process)(
+                instance,
+                &bus,
+                1,
+                16,
+                records.as_ptr(),
+                records.len() as u32,
+                ptr::null(),
+                generated.as_mut_ptr(),
+                generated.len() as u32,
+                &mut result,
+            )
+        };
+        assert_eq!((code, result.status), (0, 0));
+        let mut decoded = [Event {
+            frame_offset: 0,
+            data: midi(&[0xf8]),
+        }; 64];
+        let decoded =
+            decode_native_events(&generated[..result.event_count as usize], 16, &mut decoded)
+                .unwrap();
+        let kinds: Vec<_> = generated[..decoded.len()].iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                native_event_kind::NOTE_ON_WITH_ID,
+                native_event_kind::NOTE_EXPRESSION,
+                native_event_kind::NOTE_ON_WITH_ID,
+                native_event_kind::UMP,
+            ]
+        );
+        assert_eq!(decoded[3].data, sysex);
+        assert_eq!(
+            decoded[1].data,
+            EventData::NoteExpression {
+                target: NoteTarget {
+                    id: Some(NoteId(500)),
+                    ..NoteTarget::default()
+                },
+                expression: NoteExpression::Tuning,
+                value: 12.0,
+            }
+        );
+        destroy_with(table, instance);
+    }
+
+    fn destroy_with(table: &RavetPluginEntryV1, instance: *mut c_void) {
+        // SAFETY: created by this table.
+        unsafe { (table.destroy)(instance) };
     }
 }

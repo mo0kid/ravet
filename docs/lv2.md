@@ -80,8 +80,10 @@ version `a.b.c` becomes `lv2:minorVersion` `a × 1000 + b` and `lv2:microVersion
 features; `state:interface` is provided.
 
 LV2 has one fixed port set per URI, so the adapter uses the product's
-**preferred (first) layout** only. Other layouts are not exported. Ports, in
-index order:
+**preferred (first) layout** only. Other layouts are not exported, by owner
+decision ([decision 0305](decisions/0305-lv2-first-layout.md)): one URI per
+layout would list a product several times and make every extra URI permanent.
+Ports, in index order:
 
 | Ports | Symbols | Notes |
 |---|---|---|
@@ -129,11 +131,14 @@ run time, so Turtle and the module always agree.
   and splits longer `run` calls. Zero-frame runs still deliver control changes.
   Disconnected audio inputs read silence; disconnected outputs are discarded.
 - **MIDI.** With note input, MIDI events of one to three bytes become
-  `RAVET_NATIVE_MIDI` events at their frame, relative to the sub-block. SysEx,
-  running status, wrong lengths and bad data bytes are skipped. Events beyond
-  1,024 per sub-block are dropped. With note output, the product's MIDI and
-  note events are written to `midi_out` at their absolute frame, as far as the
-  host buffer allows.
+  `RAVET_NATIVE_MIDI` events at their frame, relative to the sub-block. For
+  products that [declare SysEx](plugin-export.md#sysex), events starting with
+  `F0` become SysEx7 records (dropped whole when the block's 1,024 events are
+  full); otherwise SysEx is skipped, as are running status, wrong lengths and
+  bad data bytes. Events beyond 1,024 per sub-block are dropped. With note
+  output, the product's MIDI and note events, and its SysEx as whole messages,
+  are written to `midi_out` at their absolute frame, as far as the host buffer
+  allows.
 - **Transport.** Each `time:Position` updates the fields it contains (frame,
   speed, beat, bar, bar beat, beats per bar, beat unit, tempo; any numeric
   Atom type). A position inside a block splits the block there. Between
@@ -286,8 +291,8 @@ out — with a test probe. Any adapter can test against it.
   scratch channel). Port and group symbols take precedence over parameter keys
   and follow bus order, so reordering a product's buses breaks saved host
   connections.
-- MIDI 1 short messages only; no SysEx, MIDI 2 or note expressions. At most
-  1,024 events per sub-block reach the processor.
+- MIDI 1 short messages, and SysEx for products that declare it; no MIDI 2 or
+  note expressions. At most 1,024 events per sub-block reach the processor.
 - Transport is extrapolated between host positions; tempo ramps, loops and
   recording state are not reported.
 - No `lv2:hardRTCapable`, presets or `rsz:minimumSize` declaration; port groups

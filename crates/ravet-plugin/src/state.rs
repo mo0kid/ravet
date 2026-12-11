@@ -13,7 +13,7 @@
 //! | 4 | Product state version ([`StateFormat::version`]) |
 //! | 4 | Parameter count *n*, at most 1,024 |
 //! | 8 × *n* | Parameter ID (`u32`) and physical value (`f32`) |
-//! | 4 | Extra data length *m*, at most 16 MiB |
+//! | 4 | Extra data length *m*, at most 256 MiB |
 //! | *m* | Extra data owned by the product |
 //!
 //! Read-only parameters are not saved. Every function here allocates and must run
@@ -28,7 +28,7 @@ pub const ENVELOPE_VERSION: u16 = 1;
 /// Maximum saved parameters.
 pub const MAXIMUM_SAVED_PARAMETERS: usize = 1024;
 /// Maximum product extra data.
-pub const MAXIMUM_EXTRA_BYTES: usize = 16 * 1024 * 1024;
+pub const MAXIMUM_EXTRA_BYTES: usize = 256 * 1024 * 1024;
 const HEADER_BYTES: usize = 28;
 
 /// Reasons state cannot be written or restored. Nothing is partially applied.

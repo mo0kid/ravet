@@ -45,7 +45,7 @@
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
 use crate::{
-    Category, Kernel, ParameterRole, PluginExport, Precision, ResolvedProduct,
+    Category, Kernel, NoteModel, ParameterRole, PluginExport, Precision, ResolvedProduct,
     export::{
         Edit, EditQueue, FnHooks, Instance as ProductInstance, MAXIMUM_STATE_BYTES, ParameterCache,
         load_instance, save_instance,
@@ -178,6 +178,35 @@ pub struct RavetPluginProductV1 {
     pub precision: u32,
 }
 
+/// `RavetPluginNotesV1`: the product's note model and MPE zones.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RavetPluginNotesV1 {
+    /// [`note_model`] code.
+    pub model: u32,
+    pub raw_midi: u32,
+    pub lower_members: u32,
+    pub upper_members: u32,
+    pub member_bend_range: u32,
+    pub master_bend_range: u32,
+    /// 1 when the note ports carry SysEx as `RAVET_NATIVE_UMP` SysEx7 packets.
+    pub sysex: u32,
+}
+
+/// `RavetPluginNoteOutputV1` codes for `set_note_output`.
+pub mod note_output {
+    pub const MIDI1: u32 = 0;
+    pub const NOTE_EVENTS: u32 = 1;
+    pub const UMP: u32 = 2;
+}
+
+/// `RavetPluginNoteModelV1` codes.
+pub mod note_model {
+    pub const MIDI1: u32 = 0;
+    pub const EXPRESSIVE: u32 = 1;
+    pub const MIDI2: u32 = 2;
+}
+
 /// `RavetPluginParameterV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -261,6 +290,10 @@ pub struct RavetPluginEntryV1 {
         u32,
         *mut NativeProcessorResultV1,
     ) -> i32,
+    /// The note model; added in 0.2.0, after `process64`.
+    pub notes: *const RavetPluginNotesV1,
+    /// Where generated note events go ([`note_output`] codes); added in 0.2.0.
+    pub set_note_output: unsafe extern "C" fn(*mut c_void, u32) -> i32,
 }
 
 /// `RavetPluginPrecisionV1`: the product's internal processing precision.
@@ -568,6 +601,7 @@ pub struct NativeStatics {
     _layouts: Vec<RavetPluginLayoutV1>,
     _auxiliaries: Vec<RavetPluginAuxiliaryBusV1>,
     record: Box<RavetPluginProductV1>,
+    _notes: Box<RavetPluginNotesV1>,
     entry: Box<RavetPluginEntryV1>,
 }
 
@@ -697,8 +731,23 @@ impl NativeStatics {
                 Precision::Both => precision::BOTH,
             },
         });
+        let zones = description.mpe();
+        let notes = Box::new(RavetPluginNotesV1 {
+            model: match description.note_model() {
+                NoteModel::Midi1 => note_model::MIDI1,
+                NoteModel::Expressive => note_model::EXPRESSIVE,
+                NoteModel::Midi2 => note_model::MIDI2,
+            },
+            raw_midi: u32::from(description.raw_midi()),
+            lower_members: zones.lower_members.into(),
+            upper_members: zones.upper_members.into(),
+            member_bend_range: zones.member_bend_range.into(),
+            master_bend_range: zones.master_bend_range.into(),
+            sysex: u32::from(description.sysex()),
+        });
         let mut entry = Box::new(Table::<H>::ENTRY);
         entry.product = &*record;
+        entry.notes = &*notes;
         let mut ids: Vec<_> = product
             .parameter_ids()
             .iter()
@@ -714,6 +763,7 @@ impl NativeStatics {
             _layouts: layouts,
             _auxiliaries: auxiliaries,
             record,
+            _notes: notes,
             entry,
         })
     }
@@ -797,6 +847,8 @@ struct AudioSide<P> {
     prepared: Option<Prepared>,
     /// Internal precision of the latest preparation (`true` for f64).
     f64: bool,
+    /// Where generated note events go (`set_note_output`).
+    note_output: crate::notes::NoteOutput,
 }
 
 struct Instance<P: PluginExport> {
@@ -921,6 +973,8 @@ impl<H: NativeExport> Table<H> {
         editor_idle: Self::editor_idle,
         prepare_precision: Self::prepare_precision,
         process64: Self::process64,
+        notes: ptr::null(),
+        set_note_output: Self::set_note_output,
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.
@@ -1088,7 +1142,11 @@ impl<H: NativeExport> Table<H> {
             };
             let product = &statics.product;
             let product_instance = Plugin::<H>::create_instance();
-            let Some(processor) = wrap(product_instance.processor(), product) else {
+            let Some(processor) = wrap(
+                product_instance.processor(),
+                product,
+                crate::notes::NoteOutput::Midi1,
+            ) else {
                 return ptr::null_mut();
             };
             let shared = Arc::new(Shared {
@@ -1110,6 +1168,7 @@ impl<H: NativeExport> Table<H> {
                     processor: Some(processor),
                     prepared: None,
                     f64: false,
+                    note_output: crate::notes::NoteOutput::Midi1,
                 }),
                 #[cfg(all(
                     feature = "editor",
@@ -1359,7 +1418,11 @@ impl<H: NativeExport> Table<H> {
             let config = config.with_output_events(host.maximum_output_events());
             if shared.fault.load(Ordering::Acquire) || audio.processor.is_none() {
                 audio.processor = None;
-                audio.processor = wrap(owner.product.processor(), shared.product());
+                audio.processor = wrap(
+                    owner.product.processor(),
+                    shared.product(),
+                    audio.note_output,
+                );
             }
             let Some(processor) = &mut audio.processor else {
                 return 1;
@@ -1734,6 +1797,32 @@ impl<H: NativeExport> Table<H> {
                 shared.fault.store(true, Ordering::Release);
             }
             code
+        })
+    }
+
+    unsafe extern "C" fn set_note_output(instance: *mut c_void, target: u32) -> i32 {
+        use crate::notes::NoteOutput;
+        let target = match target {
+            note_output::MIDI1 => NoteOutput::Midi1,
+            note_output::NOTE_EVENTS => NoteOutput::NoteEvents,
+            note_output::UMP => NoteOutput::Ump,
+            _ => return 1,
+        };
+        Self::guard(instance, 1, 2, |owner| {
+            // SAFETY: the header requires processing to have stopped.
+            let audio = unsafe { &mut *owner.audio.get() };
+            audio.note_output = target;
+            audio.prepared = None;
+            if let Some(processor) = &mut audio.processor {
+                KernelOf::<H>::deactivate(processor, audio.f64);
+                match processor.processor_mut() {
+                    Some(policy) => policy.processor_mut().set_output(target),
+                    // Uncertain ownership after a panic: the next prepare
+                    // creates a processor with the new target.
+                    None => audio.processor = None,
+                }
+            }
+            0
         })
     }
 

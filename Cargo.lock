@@ -1666,6 +1666,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ravet-mpe-synth-plugin"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "clack-extensions",
+ "clack-host",
+ "ravet-clap-smoke",
+ "ravet-foundation",
+ "ravet-plugin",
+]
+
+[[package]]
 name = "ravet-native"
 version = "0.1.0"
 dependencies = [
@@ -1707,7 +1719,9 @@ dependencies = [
  "clack-plugin",
  "ravet-clap",
  "ravet-clap-smoke",
+ "ravet-device",
  "ravet-foundation",
+ "ravet-midi-device",
  "ravet-native",
  "ravet-native-dsp",
  "ravet-webview",

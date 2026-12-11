@@ -6,6 +6,7 @@
 #include "AAX_CString.h"
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 
 extern "C" {
@@ -287,6 +288,46 @@ struct TableCopy {
     RavetPluginEntryV1 table;
     explicit TableCopy(const RavetPluginEntryV1 &source) : product(*source.product), table(source) { table.product = &product; }
 };
+
+// A product that declares SysEx: AAX packets of up to four bytes, continuing
+// across blocks, reach the table as SysEx7 records, and the echoed records go
+// back out as one message in four-byte packets at its offset.
+void sysex(fake::Descriptor &descriptor, const std::string &id) {
+    TableCopy copy(*entry());
+    static const RavetPluginNotesV1 notes{RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
+    copy.table.notes = &notes;
+    setEntryForTesting(&copy.table);
+    {
+        Instance mono(descriptor, id, AAX_eStemFormat_Mono);
+        auto packet = [](uint32_t time, std::initializer_list<uint8_t> bytes) {
+            AAX_CMidiPacket p{};
+            p.mTimestamp = time;
+            p.mLength = uint32_t(bytes.size());
+            uint32_t i = 0;
+            for (uint8_t b : bytes) p.mData[i++] = b;
+            return p;
+        };
+        auto &in = mono.context->midiIn.in;
+        auto &out = mono.context->midiOut.posted;
+        // Identity reply F0 7E 7F 06 01 02 03 04 F7, its F7 alone in the next
+        // block (a lone F7 also passes the strict short-message preflight).
+        in = {packet(2, {0xf0, 0x7e, 0x7f, 0x06}), packet(2, {0x01, 0x02, 0x03, 0x04})};
+        out.clear();
+        mono.context->run(128);
+        require(out.empty(), "a message in progress is not sent");
+        in = {packet(0, {0xf7}), packet(5, {0x90, 60, 100})};
+        mono.context->run(128);
+        const uint8_t expected[] = {0xf0, 0x7e, 0x7f, 0x06, 0x01, 0x02, 0x03, 0x04, 0xf7};
+        require(out.size() == 4 && out[0].mLength == 4 && out[1].mLength == 4 && out[2].mLength == 1 &&
+                    out[3].mData[0] == 0x90 && out[3].mTimestamp == 5,
+                "SysEx returns as three packets before the note");
+        for (uint32_t i = 0; i < sizeof expected; ++i)
+            require(out[i / 4].mData[i % 4] == expected[i] && out[i / 4].mTimestamp == 0, "SysEx bytes and offset");
+        in.clear();
+    }
+    setEntryForTesting(nullptr);
+    std::cout << "sysex: ok\n";
+}
 
 // A 0x2 instrument with sixteen stereo output-only buses: sixteen named
 // stereo aux output stems after the main outputs, a version-2 configuration
@@ -576,6 +617,7 @@ int main() {
             readOnly(mono);
             editor(mono, *collection.effects[0].second);
         }
+        sysex(*collection.effects[0].second, collection.effects[0].first);
         stereo(*collection.effects[1].second);
         stemNames();
         auxiliary();

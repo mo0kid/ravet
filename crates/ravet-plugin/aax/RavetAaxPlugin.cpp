@@ -167,13 +167,23 @@ void silence(float *const *outputs, uint32_t count, int32_t frames) {
 }
 
 // Tolerant fallback when the strict short-MIDI preflight rejects a stream (for
-// example a SysEx packet): keeps the complete short messages, in order.
-uint32_t tolerantMidi(const AAX_CMidiStream &stream, uint32_t frames, RavetNativeEventV1 *out) {
+// example a SysEx packet): keeps the complete short messages, in order. With
+// `sysex` (products that declare SysEx), SysEx packets, which may continue a
+// message from an earlier block, become SysEx7 records.
+uint32_t tolerantMidi(const AAX_CMidiStream &stream, uint32_t frames, RavetNativeEventV1 *out,
+                      native::SysExInput *sysex) {
     uint32_t count = 0, previous = 0;
-    for (uint32_t i = 0; i < stream.mBufferSize && i < kMaximumEvents && stream.mBuffer; ++i) {
+    for (uint32_t i = 0; i < stream.mBufferSize && count < kMaximumEvents && stream.mBuffer; ++i) {
         const AAX_CMidiPacket &packet = stream.mBuffer[i];
         const uint32_t offset = frames ? std::min<uint32_t>(packet.mTimestamp, frames - 1) : 0;
         const uint8_t status = packet.mData[0];
+        if (sysex && packet.mLength && (status == 0xf0 || (sysex->active() && (status < 0x80 || status == 0xf7)))) {
+            if (offset < previous) continue;
+            const auto *bytes = reinterpret_cast<const uint8_t *>(packet.mData);
+            count += sysex->feed(bytes, std::min<uint32_t>(packet.mLength, 4), offset, out + count, kMaximumEvents - count);
+            previous = offset;
+            continue;
+        }
         uint32_t length = 0;
         if (status >= 0x80 && status < 0xf0) length = (status & 0xe0) == 0xc0 ? 2 : 3;
         if (!length || packet.mLength != length || offset < previous) continue;
@@ -676,9 +686,15 @@ void AAX_CALLBACK Parameters::process(void *const instances[], const void *end) 
         if (layout.midiInput >= 0) {
             auto *node = static_cast<AAX_IMIDINode *>(fields[layout.midiInput]);
             if (const AAX_CMidiStream *stream = node ? node->GetNodeBuffer() : nullptr) {
-                if (!AaxShortMidiInput::convert(stream, uint32_t(frames), owner->input.data(), kMaximumEvents, count)) {
-                    owner->midiRejected.fetch_add(1, std::memory_order_relaxed);
-                    count = tolerantMidi(*stream, uint32_t(frames), owner->input.data());
+                // A SysEx message continuing from an earlier block may end in
+                // a lone F7 packet, which the strict preflight would take as
+                // a short message; the tolerant path finishes the message.
+                const bool sysex = ravet_plugin_sysex(table) != 0;
+                const bool continuing = sysex && owner->sysexIn.active();
+                if (continuing ||
+                    !AaxShortMidiInput::convert(stream, uint32_t(frames), owner->input.data(), kMaximumEvents, count)) {
+                    if (!continuing) owner->midiRejected.fetch_add(1, std::memory_order_relaxed);
+                    count = tolerantMidi(*stream, uint32_t(frames), owner->input.data(), sysex ? &owner->sysexIn : nullptr);
                 }
             }
         }
@@ -727,7 +743,27 @@ void AAX_CALLBACK Parameters::process(void *const instances[], const void *end) 
         }
         if (layout.midiOutput >= 0 && result.event_count) {
             auto *node = static_cast<AAX_IMIDINode *>(fields[layout.midiOutput]);
+            const bool sysex = ravet_plugin_sysex(table) != 0;
+            owner->sysexOut.begin();
             for (uint32_t i = 0; node && i < result.event_count && i < capacity; ++i) {
+                // A whole SysEx message goes out as consecutive packets of up
+                // to four bytes at its offset; undeclared SysEx is dropped.
+                if (native::SysExOutput<>::isSysEx(owner->output[i])) {
+                    if (!sysex || owner->sysexOut.push(owner->output[i]) != native::SysExOutput<>::kReady) continue;
+                    const auto message = owner->sysexOut.last();
+                    for (uint32_t at = 0; at < message.size; at += 4) {
+                        AAX_CMidiPacket packet{};
+                        packet.mTimestamp = message.offset;
+                        packet.mLength = std::min<uint32_t>(4, message.size - at);
+                        for (uint32_t b = 0; b < packet.mLength; ++b) packet.mData[b] = message.data[at + b];
+                        packet.mIsImmediate = false;
+                        if (node->PostMIDIPacket(&packet) != AAX_SUCCESS) {
+                            owner->midiDropped.fetch_add(1, std::memory_order_relaxed);
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 native::NativeMidiMessage message{};
                 if (!native::nativeMidiOutput(owner->output[i], uint32_t(frames), message)) {
                     owner->midiDropped.fetch_add(1, std::memory_order_relaxed);

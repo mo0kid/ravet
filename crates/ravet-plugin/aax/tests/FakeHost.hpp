@@ -82,6 +82,10 @@ struct Component final : AAX_IComponentDescriptor {
         return AAX_SUCCESS;
     }
     AAX_Result AddDataInPort(AAX_CFieldIndex, uint32_t, AAX_EDataInPortType) override { return AAX_ERROR_UNIMPLEMENTED; }
+#if defined(AAX_SDK_2p10p0_REVISION) && AAX_SDK_CURRENT_REVISION >= AAX_SDK_2p10p0_REVISION
+    // AAX SDK 2.10 (no field types defined yet; 2.9 not checked).
+    AAX_Result AddFieldOfType(AAX_CFieldIndex, AAX_CTypeID, void const *) override { return AAX_ERROR_UNIMPLEMENTED; }
+#endif
     AAX_Result AddAuxOutputStem(AAX_CFieldIndex, int32_t stem, const char name[]) override {
         if (aux.size() >= auxLimit) return AAX_ERROR_UNIMPLEMENTED;
         aux.push_back({stem, name});
@@ -138,6 +142,9 @@ struct Descriptor final : AAX_IEffectDescriptor {
     AAX_IComponentDescriptor *NewComponentDescriptor() override { return &component; }
     AAX_Result AddComponent(AAX_IComponentDescriptor *p) override { componentAdded = p == &component; return componentAdded ? AAX_SUCCESS : AAX_ERROR_INVALID_ARGUMENT; }
     AAX_Result AddName(const char *n) override { name = n; return AAX_SUCCESS; }
+#if defined(AAX_SDK_2p10p0_REVISION) && AAX_SDK_CURRENT_REVISION >= AAX_SDK_2p10p0_REVISION
+    AAX_Result SetRole(uint32_t) override { return AAX_SUCCESS; } // AAX SDK 2.10; unused by the adapter
+#endif
     AAX_Result AddCategory(uint32_t c) override { category |= c; return AAX_SUCCESS; }
     AAX_Result AddCategoryBypassParameter(uint32_t, AAX_CParamID) override { return AAX_SUCCESS; }
     AAX_Result AddProcPtr(void *p, AAX_CProcPtrID kind) override {

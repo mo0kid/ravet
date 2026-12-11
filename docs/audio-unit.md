@@ -105,8 +105,36 @@ and return an error without calling the product
 to native MIDI events; declared note output uses the bounded
 `kAudioUnitProperty_MIDIOutputCallback` path. Missing/rejecting output callbacks
 do not undo audio or replay events; callback changes require an uninitialized
-unit. SysEx, MIDI 2, MusicDevice StartNote/StopNote,
+unit. Products that [declare SysEx](plugin-export.md#sysex) receive
+`MusicDeviceSysEx` calls and SysEx in MIDI packet lists (AUBase passes each
+packet from `F0` to its end) as SysEx7 records at offset 0, and SysEx7 in MIDI
+event lists unchanged; their SysEx goes out as one MIDI packet list per message
+after the block's short messages, or in MIDI 2.0 event lists for `Midi2`
+products with UMP output. The mock contracts sent a ten-byte message through
+every mock and got it back whole. MusicDevice StartNote/StopNote,
 factory-program catalogues and MIDI-only zero-audio layouts are not implemented.
+
+### MPE and MIDI 2.0 (0.2.0 prototype)
+
+For products whose [note model](plugin-export.md#note-models-mpe-and-midi-20)
+is not MIDI 1, `kAudioUnitProperty_SupportsMPE` reads 1. `Midi2` products also
+report `kAudioUnitProperty_AudioUnitMIDIProtocol` as MIDI 2.0; AudioToolbox then
+delivers MIDI input, including `MusicDeviceMIDIEvent` calls, through
+`MusicDeviceMIDIEventList` as MIDI 2.0 UMP (a MIDI 1 note-on with velocity 100
+arrived as a MIDI 2.0 note-on with velocity 0xC924, the Min-Center-Max value).
+Every complete UMP of an event list reaches the table at the call's offset;
+a malformed or over-full list adds nothing. `kAudioUnitProperty_HostMIDIProtocol`
+is accepted and recorded (hosts set it before the event-list callback). A
+`Midi2` product whose host sets `kAudioUnitProperty_MIDIOutputEventListCallback`
+before initializing asks the table for UMP output and sends one MIDI 2.0 event
+list per sample offset, with the render's sample time plus the offset and the
+offset as packet time stamp. When a host sets only the legacy
+`kAudioUnitProperty_MIDIOutputCallback`, AudioToolbox installs its own
+event-list callback and translates to MIDI 1 for the host: the contracts saw
+the exact bytes and sample offset arrive there. Other products' output stays
+MIDI 1 through the legacy callback. Offline evidence only: the
+`--mock midi2` contracts and `auval`, and the MPE synth example's contracts. No
+host run yet; whether Logic sends MIDI 2.0 event lists to an AUv2 is unknown.
 
 ### Cocoa lifetime and validation
 

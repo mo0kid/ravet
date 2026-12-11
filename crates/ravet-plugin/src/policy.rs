@@ -784,21 +784,30 @@ impl<S: Sample> DryDelay<S> {
     }
 }
 
-/// The processor every export runs: the product's processor inside its
+/// The processor every export runs: the product's processor inside its note
+/// model conversion ([`NoteProcessor`](crate::notes::NoteProcessor)), its
 /// policies, inside denormal flushing ([`DenormalMode::FlushBoth`]: denormal
 /// inputs and results are flushed to zero for the duration of each block, and
 /// the previous floating-point mode is restored afterwards).
 ///
 /// [`DenormalMode::FlushBoth`]: ravet_native_dsp::DenormalMode::FlushBoth
-#[cfg(any(feature = "clap", feature = "native"))]
-pub(crate) type Wrapped<P> = ravet_native_dsp::DenormalProcessor<PolicyProcessor<P>>;
+#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+pub(crate) type Wrapped<P> =
+    ravet_native_dsp::DenormalProcessor<PolicyProcessor<crate::notes::NoteProcessor<P>>>;
 
 /// Wrap a product processor for export; `None` when the platform cannot
 /// control denormal handling.
-#[cfg(any(feature = "clap", feature = "native"))]
-pub(crate) fn wrap<P>(processor: P, product: &ResolvedProduct<'_>) -> Option<Wrapped<P>> {
+#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+pub(crate) fn wrap<P>(
+    processor: P,
+    product: &ResolvedProduct<'_>,
+    output: crate::notes::NoteOutput,
+) -> Option<Wrapped<P>> {
     ravet_native_dsp::DenormalProcessor::new(
-        PolicyProcessor::new(processor, product),
+        PolicyProcessor::new(
+            crate::notes::NoteProcessor::new(processor, product, output),
+            product,
+        ),
         ravet_native_dsp::DenormalMode::FlushBoth,
     )
     .ok()

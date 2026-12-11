@@ -290,6 +290,20 @@ The [local font fallback consumer](font-fallback.md) runs as
 Its `--export` mode is headless; `--fixture` owns a hidden macOS window and checks
 actual Rust-selected fonts, native resize, the default settings popup and cleanup.
 
+## MPE sine instrument
+
+`examples/mpe-synth-plugin` (package `ravet-mpe-synth-plugin`) is a sixteen-voice
+sine instrument that declares the `Expressive` note model with a fifteen-member
+lower MPE zone (see [note models](plugin-export.md#note-models-mpe-and-midi-20)).
+Per-note tuning bends each voice, pressure replaces the note-on velocity as its
+level, and brightness mixes in the second harmonic. Every generic format hands
+it the same events, whether the host sends MPE over MIDI 1, CLAP note
+expressions, VST3 note expressions or MIDI 2.0. Build it with
+`--plugin mpe-synth` (VST3, AUv2) or `--crate ravet-mpe-synth-plugin` (LV2). It
+is a reference for host checks, not a musical instrument. The
+[REAPER MPE harness](host-validation.md#mpe-member-channels) is ready; no host
+run is recorded yet.
+
 ## Generic MIDI instrument evidence
 
 The [deterministic instrument](synth-plugin.md) in `examples/synth-plugin`

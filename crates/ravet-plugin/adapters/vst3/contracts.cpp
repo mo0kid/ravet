@@ -24,6 +24,8 @@ extern uint32_t receivedCount, processCalls, closed, idled, preparedBuses;
 extern std::vector<void*> created;
 extern void* opened;
 extern RavetPluginProductV1 product;
+extern RavetPluginNotesV1 notes;
+extern uint32_t noteOutput;
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
 }
 using namespace ravet::plugin::vst3;
@@ -236,6 +238,55 @@ static void precisionContracts(FUnknown* host) {
     ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
     ravet_mock::product.precision = RAVET_PLUGIN_PRECISION_F32;
 }
+static void noteExpressionContracts(FUnknown* host) {
+    auto controller = owned(new Controller);
+    CHECK(controller->initialize(host) == kResultOk);
+    // MIDI 1 products offer no note expressions.
+    CHECK(controller->getNoteExpressionCount(0, 0) == 0);
+    ravet_mock::notes.model = RAVET_PLUGIN_NOTE_MODEL_EXPRESSIVE;
+    CHECK(controller->getNoteExpressionCount(0, 0) == 6 && controller->getNoteExpressionCount(0, 15) == 6);
+    CHECK(controller->getNoteExpressionCount(1, 0) == 0 && controller->getNoteExpressionCount(0, 16) == 0);
+    NoteExpressionTypeInfo info{};
+    CHECK(controller->getNoteExpressionInfo(0, 0, 2, info) == kResultTrue && info.typeId == kTuningTypeID);
+    CHECK(info.valueDesc.defaultValue == .5 && (info.flags & NoteExpressionTypeInfo::kIsBipolar));
+    CHECK(controller->getNoteExpressionInfo(0, 0, 0, info) == kResultTrue && info.typeId == kVolumeTypeID && info.valueDesc.defaultValue == .25);
+    CHECK(controller->getNoteExpressionInfo(0, 0, 6, info) == kResultFalse);
+    // Tuning in semitones: 0.75 is +60; "-12" is 0.45.
+    String128 text{}; CHECK(controller->getNoteExpressionStringByValue(0, 0, kTuningTypeID, .75, text) == kResultTrue);
+    std::string narrow; for (auto c = text; *c; ++c) narrow.push_back(char(*c));
+    CHECK(narrow == "60.000");
+    String128 typed{}; const char* minus12 = "-12"; for (int i = 0; minus12[i]; ++i) typed[i] = TChar(minus12[i]);
+    NoteExpressionValue value = 0.;
+    CHECK(controller->getNoteExpressionValueByString(0, 0, kTuningTypeID, typed, value) == kResultTrue && std::abs(value - .45) < 1e-12);
+    CHECK(controller->getNoteExpressionStringByValue(0, 0, kCustomStart, .5, text) == kResultFalse);
+    PhysicalUIMap map[3] = {{kPUIXMovement, 0}, {kPUIYMovement, 0}, {kPUIPressure, 0}};
+    PhysicalUIMapList list{3, map};
+    CHECK(controller->getPhysicalUIMapping(0, 0, list) == kResultTrue);
+    CHECK(map[0].noteExpressionTypeID == kTuningTypeID && map[1].noteExpressionTypeID == kBrightnessTypeID && map[2].noteExpressionTypeID == kInvalidTypeID);
+    // A table from before 0.2.0 (ending at process64) has no note model.
+    RavetPluginEntryV1 old = *entry(); old.byte_size = uint32_t(offsetof(RavetPluginEntryV1, notes));
+    CHECK(validTable(&old) && noteModel(&old) == RAVET_PLUGIN_NOTE_MODEL_MIDI1 && noteModel(entry()) == RAVET_PLUGIN_NOTE_MODEL_EXPRESSIVE);
+    CHECK(controller->terminate() == kResultOk);
+    // The component asks expressive products for note events before preparing.
+    {
+        auto component = owned(new ravet::plugin::vst3::Component);
+        CHECK(component->initialize(host) == kResultOk);
+        ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample32;
+        ravet_mock::noteOutput = RAVET_PLUGIN_NOTE_OUTPUT_MIDI1;
+        CHECK(component->setupProcessing(setup) == kResultOk && ravet_mock::noteOutput == RAVET_PLUGIN_NOTE_OUTPUT_NOTE_EVENTS);
+        CHECK(component->terminate() == kResultOk);
+    }
+    ravet_mock::notes.model = RAVET_PLUGIN_NOTE_MODEL_MIDI1;
+    {
+        // MIDI 1 products keep MIDI output.
+        auto component = owned(new ravet::plugin::vst3::Component);
+        CHECK(component->initialize(host) == kResultOk);
+        ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample32;
+        ravet_mock::noteOutput = RAVET_PLUGIN_NOTE_OUTPUT_MIDI1;
+        CHECK(component->setupProcessing(setup) == kResultOk && ravet_mock::noteOutput == RAVET_PLUGIN_NOTE_OUTPUT_MIDI1);
+        CHECK(component->terminate() == kResultOk);
+    }
+}
 int main() {
     CHECK(validTable(entry()));
     auto host = owned(new HostApplication);
@@ -291,16 +342,35 @@ int main() {
     Event note{}; note.busIndex = 0; note.sampleOffset = 4; note.type = Event::kNoteOnEvent;
     note.noteOn = {2, 60, 0.f, .5f, 0, 7}; events.addEvent(note);
     note.sampleOffset = 12; note.type = Event::kNoteOffEvent; note.noteOff = {2, 60, .25f, 7, 0.f}; events.addEvent(note);
+    // SysEx (the mock declares it) arrives as a SysEx7 record and is echoed
+    // back as a whole data event.
+    static const uint8 sysex[] = {0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7};
+    Event sysexEvent{}; sysexEvent.busIndex = 0; sysexEvent.sampleOffset = 12; sysexEvent.type = Event::kDataEvent;
+    sysexEvent.data = {uint32(sizeof sysex), DataEvent::kMidiSysEx, sysex}; events.addEvent(sysexEvent);
     ProcessData data{}; data.numSamples = 16; data.symbolicSampleSize = kSample32; data.numInputs = data.numOutputs = 1;
     data.inputs = &in; data.outputs = &out; data.inputParameterChanges = &changes; data.inputEvents = &events; data.outputEvents = &generated;
     CHECK(component->process(data) == kResultOk);
     CHECK(output[0] == 1.f && output[3] == 3.f && output[7] == 3.f && output[8] == 2.f && output[16] == 99.f);
-    CHECK(ravet_mock::receivedCount == 7);
+    CHECK(ravet_mock::receivedCount == 8);
+    CHECK(ravet_mock::received[7].kind == RAVET_NATIVE_UMP && ravet_mock::received[7].offset == 12 && ravet_mock::received[7].detail == 2);
+    CHECK(ravet_mock::received[7].words[0] == 0x30047e7fu && ravet_mock::received[7].words[1] == 0x06010000u);
     CHECK(ravet_mock::received[1].kind == RAVET_NATIVE_MIDI && ravet_mock::received[1].offset == 4 && ravet_mock::received[1].words[0] == 0x7f4ab2);
     CHECK(ravet_mock::received[2].kind == RAVET_NATIVE_NOTE_ON_WITH_ID && ravet_mock::received[2].note_id == 7);
-    CHECK(generated.getEventCount() == 5);
+    CHECK(generated.getEventCount() == 6);
     Event result{}; generated.getEvent(0, result); CHECK(result.type == Event::kLegacyMIDICCOutEvent && result.sampleOffset == 4 && result.midiCCOut.controlNumber == 74);
     generated.getEvent(1, result); CHECK(result.type == Event::kNoteOnEvent && result.noteOn.noteId == 7);
+    generated.getEvent(5, result);
+    CHECK(result.type == Event::kDataEvent && result.sampleOffset == 12 && result.data.type == DataEvent::kMidiSysEx);
+    CHECK(result.data.size == sizeof sysex && result.data.bytes && !std::memcmp(result.data.bytes, sysex, sizeof sysex));
+    {
+        // A product without SysEx has host SysEx dropped; the block still processes.
+        ravet_mock::notes.sysex = 0;
+        EventList only; only.addEvent(sysexEvent);
+        ProcessData plain = data; plain.inputParameterChanges = nullptr; plain.inputEvents = &only;
+        EventList none; plain.outputEvents = &none;
+        CHECK(component->process(plain) == kResultOk && ravet_mock::receivedCount == 0 && none.getEventCount() == 0);
+        ravet_mock::notes.sysex = 1;
+    }
     ParameterChanges latencyChanges;
     latencyChanges.addParameterData(103, qi)->addPoint(0, 1., pi);
     data.inputParameterChanges = &latencyChanges; data.inputEvents = nullptr;
@@ -375,5 +445,6 @@ int main() {
     auxiliaryContracts(host);
     sixteenOutputContracts(host);
     precisionContracts(host);
-    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
+    noteExpressionContracts(host);
+    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
 }

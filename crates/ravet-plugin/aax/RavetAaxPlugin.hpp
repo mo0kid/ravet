@@ -6,6 +6,7 @@
 // The AAX SDK is external and never redistributed; builds are unsigned (PACE
 // wrapping is the plug-in vendor's own step). See docs/aax.md.
 #include "RavetPlugin.h"
+#include "RavetNativeSysEx.hpp"
 #include "AAX.h"
 #include "AAX_CEffectGUI.h"
 #include "AAX_CEffectParameters.h"
@@ -135,6 +136,10 @@ struct Owner {
     std::atomic<bool> timingRequested{false}, timingPublished{false};
     std::atomic<uint32_t> latency{0};
     std::array<RavetNativeEventV1, kMaximumEvents> input{}, output{};
+    // SysEx for products that declare it: AAX carries it in packets of up to
+    // four bytes, so input is split as a stream that may span blocks.
+    ravet::native::SysExInput sysexIn;
+    ravet::native::SysExOutput<> sysexOut;
 };
 
 // The data model: one per plug-in instance.

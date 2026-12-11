@@ -12,10 +12,13 @@
 #include "RavetVst3Transport.hpp"
 #include "RavetVst3PerformanceInput.hpp"
 #include "RavetVst3PerformanceOutput.hpp"
+#include "RavetNativeSysEx.hpp"
 #include "base/source/fstring.h"
 #include "base/source/timer.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
+#include "pluginterfaces/vst/ivstnoteexpression.h"
+#include "pluginterfaces/vst/ivstphysicalui.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "public.sdk/source/common/pluginview.h"
 #include "public.sdk/source/main/pluginfactory.h"
@@ -26,6 +29,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -46,7 +51,7 @@
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 namespace ravet::plugin::vst3 {
-constexpr uint32_t capacity = 1024, stateLimit = 16 * 1024 * 1024;
+constexpr uint32_t capacity = 1024, stateLimit = 257 * 1024 * 1024; // the largest state envelope fits
 // Auxiliary buses after the main bus (RavetPluginProductV1::auxiliary_count).
 constexpr uint32_t maxAuxiliaries = RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1;
 // Channels per direction over the main and auxiliary buses together.
@@ -343,6 +348,11 @@ bool sendValue(ComponentBase& sender, uint32_t index, double value) {
     return sender.sendMessage(message) == kResultOk;
 }
 
+// The note model, from tables that carry it (0.2.0); MIDI 1 otherwise.
+uint32_t noteModel(const RavetPluginEntryV1* api) {
+    return RAVET_PLUGIN_ENTRY_HAS(api, notes) && api->notes ? api->notes->model : RAVET_PLUGIN_NOTE_MODEL_MIDI1;
+}
+
 class Component final : public AudioEffect {
 public:
     Component() { setControllerClass(cid(instance.api->product->vst3_controller_cid));
@@ -559,8 +569,20 @@ public:
             if (rawCount < 0 || uint32_t(rawCount) > capacity - inspected) return fail();
             for (int32 i = 0; i < rawCount; ++i) {
                 Event e{}; std::array<RavetNativeEventV1, 2> mapped{}; size_t used = 0;
-                if (data.inputEvents->getEvent(i, e) != kResultOk ||
-                    ravet::vst3::nativePerformanceInput(e, 0, data.numSamples, ravet::vst3::UnknownExpressionPolicy::Ignore, mapped, used)
+                if (data.inputEvents->getEvent(i, e) != kResultOk) return fail();
+                // SysEx becomes SysEx7 records for products that declare it; a
+                // message that does not fit is dropped whole. Other data events,
+                // chords and scales have no table form: dropped, not fatal.
+                if (e.type == Event::kDataEvent && e.data.type == DataEvent::kMidiSysEx && ravet_plugin_sysex(instance.api) &&
+                    e.data.bytes) {
+                    if (!offsetValid(e.sampleOffset, data.numSamples)) return fail();
+                    const uint32_t made = sysexIn.message(e.data.bytes, e.data.size, uint32_t(e.sampleOffset),
+                                                          sysexScratch.data(), capacity - count);
+                    for (uint32_t j = 0; j < made; ++j) if (!append(sysexScratch[j])) return fail();
+                    continue;
+                }
+                if (e.type == Event::kDataEvent || e.type == Event::kChordEvent || e.type == Event::kScaleEvent) continue;
+                if (ravet::vst3::nativePerformanceInput(e, 0, data.numSamples, ravet::vst3::UnknownExpressionPolicy::Ignore, mapped, used)
                         == ravet::vst3::PerformanceInputResult::Rejected) return fail();
                 for (size_t j = 0; j < used; ++j) if (!append(mapped[j])) return fail();
             }
@@ -708,7 +730,12 @@ private:
         auto main = config; main.bus_count = 1; main.version = 1;
         for (uint32_t i = 1; i < RAVET_NATIVE_PROCESSOR_MAX_BUSES; ++i) main.buses[i] = {};
         ravet::vst3::NativeAudioBusMap candidate; AuxiliaryBuffers buffers;
+        // Products with a note model beyond MIDI 1 send notes and note
+        // expressions (deliverOutput maps them to VST3 events).
+        const bool noteEvents = p.note_output && noteModel(instance.api) != RAVET_PLUGIN_NOTE_MODEL_MIDI1 &&
+            RAVET_PLUGIN_ENTRY_HAS(instance.api, set_note_output) && instance.api->set_note_output;
         if (!candidate.configure(main, bits) || !buffers.allocate(p, config.maximum_frames, bits) ||
+            (noteEvents && instance.api->set_note_output(instance.handle, RAVET_PLUGIN_NOTE_OUTPUT_NOTE_EVENTS)) ||
             (bits == 64 ? instance.api->prepare_precision(instance.handle, &config, 64)
                         : instance.api->prepare(instance.handle, &config))) return false;
         audio = candidate; auxiliary = std::move(buffers); refreshTiming(); return true;
@@ -723,11 +750,26 @@ private:
     }
     bool deliverOutput(ProcessData& data, uint32_t count) {
         if (count && (!instance.api->product->note_output || !data.outputEvents)) return false;
-        uint32_t previous = 0;
+        uint32_t previous = 0, hostCount = 0;
+        const bool sysex = ravet_plugin_sysex(instance.api) != 0;
+        sysexOut.begin();
         for (uint32_t i = 0; i < count; ++i) {
-            auto& e = output[i]; auto& mapped = hostOutput[i]; mapped = {};
+            auto& e = output[i];
             if (e.offset < previous || !offsetValid(int32_t(e.offset), data.numSamples)) return false;
             previous = e.offset;
+            // SysEx7 records become one data event per whole message, whose
+            // bytes stay in sysexOut until the next process call. Products
+            // that do not declare SysEx have theirs dropped.
+            if (ravet::native::SysExOutput<>::isSysEx(e)) {
+                if (sysex && sysexOut.push(e) == ravet::native::SysExOutput<>::kReady) {
+                    const auto message = sysexOut.last();
+                    auto& mapped = hostOutput[hostCount++]; mapped = {};
+                    mapped.type = Event::kDataEvent; mapped.busIndex = 0; mapped.sampleOffset = int32_t(message.offset);
+                    mapped.data.type = DataEvent::kMidiSysEx; mapped.data.size = message.size; mapped.data.bytes = message.data;
+                }
+                continue;
+            }
+            auto& mapped = hostOutput[hostCount++]; mapped = {};
             if (e.kind != RAVET_NATIVE_MIDI) {
                 if (!ravet::vst3::nativePerformanceOutput(e, 0, data.numSamples, mapped)) return false;
                 continue;
@@ -751,7 +793,7 @@ private:
                 else return false;
             }
         }
-        for (uint32_t i = 0; i < count; ++i) if (data.outputEvents->addEvent(hostOutput[i]) != kResultOk) return false;
+        for (uint32_t i = 0; i < hostCount; ++i) if (data.outputEvents->addEvent(hostOutput[i]) != kResultOk) return false;
         return true;
     }
     void idle() {
@@ -782,6 +824,10 @@ private:
     std::array<double, capacity> reflected{};
     std::array<RavetNativeEventV1, capacity> input{}, output{};
     std::array<Event, capacity> hostOutput{};
+    // SysEx: host messages split into records, product records reassembled.
+    ravet::native::SysExInput sysexIn;
+    std::array<RavetNativeEventV1, capacity> sysexScratch{};
+    ravet::native::SysExOutput<> sysexOut;
 };
 
 class TableParameter final : public Parameter {
@@ -918,7 +964,32 @@ private:
     bool attachedHere = false;
 };
 
-class Controller final : public EditController, public IMidiMapping {
+// Note expressions offered to hosts for products whose note model is not
+// MIDI 1. The performance input helper converts their values: volume is a
+// linear gain of 4 x normalized, tuning 240 x (normalized - 0.5) semitones,
+// the others 0..1. Pressure arrives as poly pressure events.
+struct ExpressionInfo { NoteExpressionTypeID id; const char* title; const char* shortTitle; const char* units; double defaultValue; int32 flags; };
+constexpr std::array<ExpressionInfo, 6> expressionInfo{{
+    {kVolumeTypeID, "Volume", "Vol", "x", .25, NoteExpressionTypeInfo::kIsAbsolute},
+    {kPanTypeID, "Pan", "Pan", "", .5, NoteExpressionTypeInfo::kIsBipolar | NoteExpressionTypeInfo::kIsAbsolute},
+    {kTuningTypeID, "Tuning", "Tune", "st", .5, NoteExpressionTypeInfo::kIsBipolar},
+    {kVibratoTypeID, "Vibrato", "Vib", "", 0., 0},
+    {kExpressionTypeID, "Expression", "Expr", "", 0., 0},
+    {kBrightnessTypeID, "Brightness", "Bright", "", 0., 0},
+}};
+const ExpressionInfo* findExpression(NoteExpressionTypeID id) {
+    for (const auto& info : expressionInfo) if (info.id == id) return &info;
+    return nullptr;
+}
+// The expression's value in its display unit.
+double expressionPlain(NoteExpressionTypeID id, double normalized) {
+    if (id == kVolumeTypeID) return 4. * normalized;
+    if (id == kTuningTypeID) return 240. * (normalized - .5);
+    return normalized;
+}
+
+class Controller final : public EditController, public IMidiMapping, public INoteExpressionController,
+                         public INoteExpressionPhysicalUIMapping {
 public:
     ~Controller() override { close(); }
     static FUnknown* create(void*) {
@@ -1022,6 +1093,49 @@ public:
         if (!life->instance.api->product->note_input || bus != 0 || channel < 0 || channel > 15 || controller < 0 || controller > kPitchBend) return kResultFalse;
         id = midiStart() + uint32_t(channel) * midiControllers + uint32_t(controller); return kResultTrue;
     }
+    // ---- Note expressions (products whose note model is not MIDI 1) ----
+    bool expressive() const {
+        return life->instance.api->product->note_input && noteModel(life->instance.api) != RAVET_PLUGIN_NOTE_MODEL_MIDI1;
+    }
+    int32 PLUGIN_API getNoteExpressionCount(int32 bus, int16 channel) override {
+        return expressive() && bus == 0 && channel >= 0 && channel < 16 ? int32(expressionInfo.size()) : 0;
+    }
+    tresult PLUGIN_API getNoteExpressionInfo(int32 bus, int16 channel, int32 index, NoteExpressionTypeInfo& info) override {
+        if (index < 0 || index >= getNoteExpressionCount(bus, channel)) return kResultFalse;
+        const auto& e = expressionInfo[size_t(index)];
+        info = NoteExpressionTypeInfo{}; info.typeId = e.id; info.unitId = -1;
+        utf16(e.title, info.title, 128); utf16(e.shortTitle, info.shortTitle, 128); utf16(e.units, info.units, 128);
+        info.valueDesc.minimum = 0.; info.valueDesc.maximum = 1.; info.valueDesc.defaultValue = e.defaultValue;
+        info.flags = e.flags;
+        return kResultTrue;
+    }
+    tresult PLUGIN_API getNoteExpressionStringByValue(int32 bus, int16 channel, NoteExpressionTypeID id,
+                                                      NoteExpressionValue value, String128 string) override {
+        if (!getNoteExpressionCount(bus, channel) || !findExpression(id) || !string || !(value >= 0. && value <= 1.)) return kResultFalse;
+        char text[64]; std::snprintf(text, sizeof text, "%.3f", expressionPlain(id, value));
+        utf16(text, string, 128); return kResultTrue;
+    }
+    tresult PLUGIN_API getNoteExpressionValueByString(int32 bus, int16 channel, NoteExpressionTypeID id,
+                                                      const TChar* string, NoteExpressionValue& value) override {
+        if (!getNoteExpressionCount(bus, channel) || !findExpression(id) || !string) return kResultFalse;
+        std::string text; for (auto c = string; *c && text.size() < 63; ++c) text.push_back(*c < 128 ? char(*c) : '?');
+        char* end = nullptr; const double plain = std::strtod(text.c_str(), &end);
+        if (end == text.c_str() || !std::isfinite(plain)) return kResultFalse;
+        double normalized = id == kVolumeTypeID ? plain / 4. : id == kTuningTypeID ? plain / 240. + .5 : plain;
+        value = std::clamp(normalized, 0., 1.); return kResultTrue;
+    }
+    // MPE controllers: sideways movement bends the note, vertical movement
+    // changes brightness (as MPE's CC 74). Pressure reaches the product as poly
+    // pressure, so it has no note expression here.
+    tresult PLUGIN_API getPhysicalUIMapping(int32 bus, int16 channel, PhysicalUIMapList& list) override {
+        if (!getNoteExpressionCount(bus, channel) || (list.count && !list.map)) return kResultFalse;
+        for (uint32 i = 0; i < list.count; ++i) {
+            auto& entry = list.map[i];
+            entry.noteExpressionTypeID = entry.physicalUITypeID == kPUIXMovement ? kTuningTypeID
+                : entry.physicalUITypeID == kPUIYMovement ? kBrightnessTypeID : kInvalidTypeID;
+        }
+        return kResultTrue;
+    }
     IPlugView* PLUGIN_API createView(FIDString name) override {
         return guarded<IPlugView*>(nullptr, [&] { return makeView(name); });
     }
@@ -1034,6 +1148,8 @@ public:
     OBJ_METHODS(Controller, EditController)
     DEFINE_INTERFACES
         DEF_INTERFACE(IMidiMapping)
+        DEF_INTERFACE(INoteExpressionController)
+        DEF_INTERFACE(INoteExpressionPhysicalUIMapping)
     END_DEFINE_INTERFACES(EditController)
     REFCOUNT_METHODS(EditController)
     // Public to the independent in-process fixture, never an exported SDK API.

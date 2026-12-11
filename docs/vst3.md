@@ -179,6 +179,29 @@ scoped in the [support matrix](support-matrix.md). The Delay's editor opened,
 followed host edits and closed/reopened in REAPER 7.82 on both platforms (see
 [work status](WORK_STATUS.md)); other hosts are not established.
 
+### Note expressions (0.2.0 prototype)
+
+Products whose [note model](plugin-export.md#note-models-mpe-and-midi-20) is
+not MIDI 1 offer VST3 note expressions: the controller implements
+`INoteExpressionController` with volume, pan, tuning, vibrato, expression and
+brightness on event bus 0, every channel, and `INoteExpressionPhysicalUIMapping`
+maps an MPE controller's X movement to tuning and Y movement to brightness.
+Pressure arrives as poly pressure events. The adapter passes note IDs, note
+tuning, note expressions and poly pressure to the table, which converts them to
+the product's model. Before preparing, it asks the table for note-event output
+(`set_note_output`), so generated notes keep their IDs and per-note data
+reaches the host as note expressions and poly pressure; MIDI 1 products keep
+MIDI output. Offline evidence only: the mock contracts and the SDK validator
+(47/0 on a mock built with `RAVET_VST3_MOCK_EXPRESSIVE`, and on the MPE synth
+example); no host run yet.
+
+SysEx (`kDataEvent` with `kMidiSysEx`) reaches products that
+[declare SysEx](plugin-export.md#sysex) as SysEx7 records, and their SysEx goes
+back to the host as one data event per whole message; the bytes stay valid
+until the next `process` call. For other products SysEx is dropped, as are
+chord and scale events; until 11 December 2026 they failed and silenced the
+whole block. Offline evidence: the mock contracts and the validator (47/0).
+
 ## Legacy 0.0.1 gain reference
 
 The public reference now builds a VST3 processor and separate edit controller

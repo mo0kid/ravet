@@ -531,3 +531,7 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0299](0299-configurable-export-precision.md) | Configurable processing precision in the plug-in export layer | Prototype in ravet-plugin, ravet-native, ravet-clap and the VST3 adapter; offline macOS evidence only |
 | [0300](0300-plugin-instance-state.md) | Per-instance product state and editor sessions in the plug-in export layer | Prototype in ravet-plugin and the VST3 adapter; offline macOS evidence only |
 | [0301](0301-commercial-licensing-launch.md) | Open commercial licensing | Accepted; ordering implemented and enabled on djwaudio.co, live on deploy |
+| [0302](0302-expressive-note-models.md) | Note models for MPE and MIDI 2.0 in the plug-in export layer | Prototype of input conversion in ravet-plugin and the CLAP export; offline macOS evidence only |
+| [0303](0303-standalone-runner.md) | A generic standalone runner for plug-in products | Prototype in ravet-plugin (standalone feature), ravet-midi-device and ravet-webview; macOS evidence only |
+| [0304](0304-sysex-in-plugin-exports.md) | SysEx in the generic plug-in exports | Prototype in ravet-plugin, ravet-native and the VST3, AUv2 and LV2 adapters; AAX adapter tests on macOS and a Windows cross-build; offline evidence only |
+| [0305](0305-lv2-first-layout.md) | LV2 exports only the first declared layout | Accepted; documents existing behaviour |

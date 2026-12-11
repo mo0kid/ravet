@@ -17,8 +17,9 @@
 //! process in f32.
 //!
 //! Current limits: the first declared layout is used.
+use crate::clap_sysex::{SysExOutput, split_input};
 use crate::{
-    Category, Kernel, ParameterRole, ResolvedProduct,
+    Category, Kernel, NoteModel, ParameterRole, ResolvedProduct,
     export::{
         Edit, EditQueue, FnHooks, Instance, InstanceState, MAXIMUM_STATE_BYTES, ParameterCache,
         PluginExport, load_instance, save_instance,
@@ -29,6 +30,10 @@ use clack_extensions::{
     audio_ports::{
         AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
         PluginAudioPortsImpl,
+    },
+    audio_ports_config::{
+        AudioPortConfigWriter, AudioPortsConfiguration, MainPortInfo, PluginAudioPortsConfig,
+        PluginAudioPortsConfigImpl, PluginAudioPortsConfigInfo, PluginAudioPortsConfigInfoImpl,
     },
     latency::{HostLatency, PluginLatency, PluginLatencyImpl},
     note_ports::{
@@ -46,7 +51,8 @@ use clack_plugin::{
     events::{
         UnknownEvent,
         event_types::{
-            ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent, TransportEvent,
+            MidiSysExEvent, ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent,
+            TransportEvent,
         },
         io::EventBuffer,
     },
@@ -62,7 +68,7 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
@@ -118,6 +124,12 @@ where
             .register::<PluginState>()
             .register::<PluginLatency>()
             .register::<PluginTail>();
+        // Hosts choose among several declared main layouts before activation.
+        if P::PRODUCT.layouts().len() > 1 {
+            builder
+                .register::<PluginAudioPortsConfig>()
+                .register::<PluginAudioPortsConfigInfo>();
+        }
         #[cfg(all(
             feature = "editor",
             any(target_os = "macos", target_os = "windows", target_os = "linux")
@@ -187,6 +199,8 @@ where
             latency: AtomicU32::new(0),
             restart: AtomicBool::new(false),
             fault: AtomicBool::new(false),
+            layout: AtomicUsize::new(0),
+            active: AtomicBool::new(false),
         })
     }
     fn new_main_thread<'a>(
@@ -229,6 +243,10 @@ pub struct ClapShared {
     restart: AtomicBool,
     /// The last processing call failed.
     fault: AtomicBool,
+    /// Index of the main layout in use (audio-ports-config), 0 by default.
+    layout: AtomicUsize,
+    /// Between activate and deactivate; layouts cannot change meanwhile.
+    active: AtomicBool,
 }
 impl PluginShared<'_> for ClapShared {}
 
@@ -406,10 +424,14 @@ fn port_type(channels: usize) -> Option<AudioPortType<'static>> {
 /// One CLAP audio port: (ID, name, channels, main).
 type Port<'a> = (u32, &'a [u8], usize, bool);
 
-/// The audio ports in one direction, in the order `MultiBusBridge` maps them:
-/// the main bus, then auxiliary buses, skipping those without channels.
-fn audio_ports<'a>(product: &crate::Product<'a>, input: bool) -> impl Iterator<Item = Port<'a>> {
-    let layout = product.layouts()[0];
+/// The audio ports in one direction for a main layout, in the order
+/// `MultiBusBridge` maps them: the main bus, then auxiliary buses, skipping
+/// those without channels.
+fn audio_ports<'a>(
+    product: &crate::Product<'a>,
+    layout: ravet_foundation::AudioLayout,
+    input: bool,
+) -> impl Iterator<Item = Port<'a>> {
     let main = if input {
         (layout.input_channels(), &b"Input"[..])
     } else {
@@ -429,13 +451,34 @@ fn audio_ports<'a>(product: &crate::Product<'a>, input: bool) -> impl Iterator<I
         .filter(|port| port.2 > 0)
 }
 
-impl PluginAudioPortsImpl for ClapMain<'_> {
-    fn count(&self, input: bool) -> u32 {
-        audio_ports(self.shared.product.product(), input).count() as u32
+impl ClapShared {
+    /// The main layout in use.
+    fn current_layout(&self) -> ravet_foundation::AudioLayout {
+        let layouts = self.product.product().layouts();
+        layouts[self.layout.load(Ordering::Acquire).min(layouts.len() - 1)]
     }
-    fn get(&self, index: u32, input: bool, writer: &mut AudioPortInfoWriter) {
+}
+
+/// A short name for a main layout: "Mono", "Stereo", or "<in> in, <out> out".
+fn layout_name(layout: ravet_foundation::AudioLayout) -> String {
+    let (inputs, outputs) = (layout.input_channels(), layout.output_channels());
+    match (inputs, outputs) {
+        (0 | 1, 1) if inputs <= outputs => "Mono".into(),
+        (0 | 2, 2) => "Stereo".into(),
+        _ => format!("{inputs} in, {outputs} out"),
+    }
+}
+
+impl ClapMain<'_> {
+    fn write_port(
+        &self,
+        layout: ravet_foundation::AudioLayout,
+        index: u32,
+        input: bool,
+        writer: &mut AudioPortInfoWriter,
+    ) {
         let Some((id, name, channels, main)) =
-            audio_ports(self.shared.product.product(), input).nth(index as usize)
+            audio_ports(self.shared.product.product(), layout, input).nth(index as usize)
         else {
             return;
         };
@@ -455,6 +498,81 @@ impl PluginAudioPortsImpl for ClapMain<'_> {
     }
 }
 
+impl PluginAudioPortsImpl for ClapMain<'_> {
+    fn count(&self, input: bool) -> u32 {
+        audio_ports(
+            self.shared.product.product(),
+            self.shared.current_layout(),
+            input,
+        )
+        .count() as u32
+    }
+    fn get(&self, index: u32, input: bool, writer: &mut AudioPortInfoWriter) {
+        self.write_port(self.shared.current_layout(), index, input, writer);
+    }
+}
+
+impl PluginAudioPortsConfigImpl for ClapMain<'_> {
+    fn count(&self) -> u32 {
+        self.shared.product.product().layouts().len() as u32
+    }
+    fn get(&self, index: u32, writer: &mut AudioPortConfigWriter) {
+        let product = self.shared.product.product();
+        let Some(&layout) = product.layouts().get(index as usize) else {
+            return;
+        };
+        let name = layout_name(layout);
+        let main = |channels: usize| {
+            (channels > 0).then(|| MainPortInfo {
+                channel_count: channels as u32,
+                port_type: port_type(channels),
+            })
+        };
+        writer.write(&AudioPortsConfiguration {
+            id: ClapId::new(index),
+            name: name.as_bytes(),
+            input_port_count: audio_ports(product, layout, true).count() as u32,
+            output_port_count: audio_ports(product, layout, false).count() as u32,
+            main_input: main(layout.input_channels()),
+            main_output: main(layout.output_channels()),
+        });
+    }
+    fn select(&self, config_id: ClapId) -> Result<(), PluginError> {
+        let index = config_id.get() as usize;
+        if index >= self.shared.product.product().layouts().len() {
+            return Err(PluginError::Message(
+                "unknown RAVET audio port configuration",
+            ));
+        }
+        if self.shared.active.load(Ordering::Acquire) {
+            return Err(PluginError::Message(
+                "deactivate before changing the layout",
+            ));
+        }
+        self.shared.layout.store(index, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl PluginAudioPortsConfigInfoImpl for ClapMain<'_> {
+    fn current_config(&self) -> Option<ClapId> {
+        Some(ClapId::new(
+            self.shared.layout.load(Ordering::Acquire) as u32
+        ))
+    }
+    fn get(&self, config_id: ClapId, index: u32, input: bool, writer: &mut AudioPortInfoWriter) {
+        if let Some(&layout) = self
+            .shared
+            .product
+            .product()
+            .layouts()
+            .get(config_id.get() as usize)
+        {
+            self.write_port(layout, index, input, writer);
+        }
+    }
+}
+
 impl PluginNotePortsImpl for ClapMain<'_> {
     fn count(&self, input: bool) -> u32 {
         u32::from(if input {
@@ -465,11 +583,32 @@ impl PluginNotePortsImpl for ClapMain<'_> {
     }
     fn get(&self, index: u32, input: bool, writer: &mut NotePortInfoWriter) {
         if index == 0 && PluginNotePortsImpl::count(self, input) != 0 {
+            // Input converts every offered dialect to the product's note
+            // model. Output carries the model's own events natively, plus any
+            // MIDI 1 the product generates.
+            let (supported_dialects, preferred_dialect) =
+                match (input, self.shared.product.product().note_model()) {
+                    (true, NoteModel::Expressive) => (
+                        NoteDialects::CLAP | NoteDialects::MIDI | NoteDialects::MIDI_MPE,
+                        NoteDialect::Clap,
+                    ),
+                    (true, NoteModel::Midi2) => (
+                        NoteDialects::MIDI2 | NoteDialects::MIDI | NoteDialects::MIDI_MPE,
+                        NoteDialect::Midi2,
+                    ),
+                    (false, NoteModel::Expressive) => {
+                        (NoteDialects::CLAP | NoteDialects::MIDI, NoteDialect::Clap)
+                    }
+                    (false, NoteModel::Midi2) => {
+                        (NoteDialects::MIDI2 | NoteDialects::MIDI, NoteDialect::Midi2)
+                    }
+                    _ => (NoteDialects::MIDI, NoteDialect::Midi),
+                };
             writer.set(&NotePortInfo {
                 id: ClapId::new(0),
                 name: if input { b"MIDI input" } else { b"MIDI output" },
-                supported_dialects: NoteDialects::MIDI,
-                preferred_dialect: Some(NoteDialect::Midi),
+                supported_dialects,
+                preferred_dialect: Some(preferred_dialect),
             });
         }
     }
@@ -624,6 +763,12 @@ pub struct ClapAudio<'a, P: PluginExport, K: ClapKernel<P::Processor>> {
     /// Canonicalized copy of the host's input events.
     events: EventBuffer,
     generation: u64,
+    /// Whether host SysEx on the note input becomes SysEx7 packets.
+    sysex_input: bool,
+    /// For products with SysEx and a note output: the processor's events
+    /// before SysEx7 packets become whole SysEx events.
+    generated: EventBuffer,
+    sysex_output: Option<SysExOutput>,
 }
 
 impl<P: PluginExport, K: ClapKernel<P::Processor>> ClapAudio<'_, P, K>
@@ -656,7 +801,17 @@ where
     /// recording them in the cache. Unknown parameters and nonfinite values are
     /// dropped, as are events [`copied`] excludes.
     fn canonicalize(&mut self, input: &InputEvents) {
-        for event in input {
+        for (index, event) in input.iter().enumerate() {
+            if self.sysex_input
+                && let Some(sysex) = event.as_event::<MidiSysExEvent>()
+            {
+                // Room left after reserving a slot for every later host event.
+                let later = input.len() as usize - index - 1;
+                let room = MAXIMUM_EVENTS.saturating_sub(self.events.len() as usize + later);
+                // A message that does not fit, or is not valid, is dropped.
+                split_input(sysex, 0, &mut self.events, room);
+                continue;
+            }
             if !copied(event) {
                 continue;
             }
@@ -707,7 +862,7 @@ where
             config.sample_rate,
             config.max_frames_count as usize,
             MAXIMUM_EVENTS,
-            product.layouts()[0],
+            shared.current_layout(),
         )?
         .with_auxiliary_buses(&product.auxiliary_layouts())?
         .with_output_events(if product.notes().output {
@@ -721,23 +876,39 @@ where
             .ok_or(PluginError::Message(
                 "RAVET instance does not match the plug-in",
             ))?;
-        let processor = wrap(processors.processor(), &shared.product)
-            .ok_or(PluginError::Message("denormal flushing is unavailable"))?;
+        let processor = wrap(
+            processors.processor(),
+            &shared.product,
+            crate::notes::NoteOutput::Native,
+        )
+        .ok_or(PluginError::Message("denormal flushing is unavailable"))?;
         let note_port = product.notes().input.then_some(0);
+        let clap_notes = note_port.filter(|_| product.note_model() != NoteModel::Midi1);
+        let clap_note_output = product
+            .notes()
+            .output
+            .then_some(0)
+            .filter(|_| product.note_model() == NoteModel::Expressive);
         let bridge = MultiBusBridge::prepare(
             processor,
             config,
             note_port,
             product.notes().output.then_some(0),
         )
+        .and_then(|bridge| bridge.with_clap_note_input_port(clap_notes))
+        .and_then(|bridge| bridge.with_clap_note_output_port(clap_note_output))
         .map_err(|_| PluginError::Message("RAVET processor rejected activation"))?
         .with_host_precision_conversion(K::F64);
+        let sysex_output = product.sysex() && product.notes().output;
         let mut audio = Self {
             host,
             shared,
             bridge,
             events: EventBuffer::with_capacity(MAXIMUM_EVENTS),
             generation: shared.parameters.generation().wrapping_sub(1),
+            sysex_input: product.sysex() && product.notes().input,
+            generated: EventBuffer::with_capacity(if sysex_output { MAXIMUM_EVENTS } else { 0 }),
+            sysex_output: sysex_output.then(SysExOutput::new),
         };
         audio.synchronize();
         shared.restart.store(false, Ordering::Release);
@@ -748,6 +919,7 @@ where
         {
             host_latency.changed(&main.host);
         }
+        shared.active.store(true, Ordering::Release);
         Ok(audio)
     }
     fn process(
@@ -768,12 +940,26 @@ where
         self.shared
             .deliver_edits(events.output, &mut self.events, room);
         self.canonicalize(events.input);
-        let result = self.bridge.process(
-            &mut audio,
-            &self.events.as_input(),
-            process.transport,
-            events.output,
-        );
+        let result = match self.sysex_output.as_mut() {
+            Some(sysex) => {
+                // Generated events go through the SysEx reassembly first.
+                self.generated.clear();
+                let result = self.bridge.process(
+                    &mut audio,
+                    &self.events.as_input(),
+                    process.transport,
+                    &mut self.generated.as_output(),
+                );
+                sysex.forward(&self.generated, 0, events.output);
+                result
+            }
+            None => self.bridge.process(
+                &mut audio,
+                &self.events.as_input(),
+                process.transport,
+                events.output,
+            ),
+        };
         self.after_processing(result.as_ref().is_ok_and(|r| r.delivery.reason.is_none()));
         Ok(ProcessStatus::Continue)
     }
@@ -783,6 +969,7 @@ where
     }
     fn deactivate(mut self, _: &ClapMain<'a>) {
         self.bridge.deactivate();
+        self.shared.active.store(false, Ordering::Release);
     }
 }
 

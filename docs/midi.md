@@ -28,6 +28,16 @@ returns an owned fixed-storage packet preserving FIFO order and raw connection
 timestamps. Timestamp units are microseconds with a connection-local arbitrary
 origin; consumers must map them to audio blocks explicitly.
 
+Each packet also records when it was captured on the process's monotonic
+clock (`MidiPacket::received`, an `Instant`; `capture_received` takes an
+explicit time). `MidiBlockClock::new(callback, frames, sample_rate)`, created at
+the start of an audio callback, maps arrival times to sample offsets one block
+late: the block covers arrivals during the previous block period, spread over
+its frames, with earlier arrivals at offset 0 and later ones at the last frame.
+Messages keep their relative timing within a block for one block of added
+latency. The arrival time includes the backend callback's scheduling delay. The
+[standalone runner](plugin-export.md#standalone-runner) uses it.
+
 Framework capture/pop use atomic prepared storage without allocation, locks or
 I/O. Native backend callback allocation, scheduling and output-send behavior are
 outside this guarantee. Creation/drop allocate and close can synchronize threads.
@@ -328,6 +338,10 @@ Consumers route concurrent streams to separate assemblers and enforce SysEx7
 interspersing/termination rules on the whole UMP stream. No packet timestamps,
 manufacturer conversion, negotiated stream limits or native UMP delivery are
 implied. Existing native MIDI packets remain complete MIDI 1.0 byte messages.
+
+Plug-in products that declare SysEx receive and send it in exactly this form:
+SysEx7 chunks on group 0, which they reassemble with `SysExAssembler`. See
+[plug-in export: SysEx](plugin-export.md#sysex).
 
 ## Two-zone MPE voice receiver
 

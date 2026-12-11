@@ -4,8 +4,8 @@
 //
 // Parameters: Gain (dB, continuous), Mode (stepped 0..2; sets latency to
 // mode*64 samples), Bypass (host bypass role), Output Peak (read-only) and a
-// hidden Calibration parameter. Layouts: mono 1x1 and stereo 2x2. MIDI input is
-// echoed to MIDI output. A 480x320 editor is reported; editor_open only records
+// hidden Calibration parameter. Layouts: mono 1x1 and stereo 2x2. MIDI input
+// (and SysEx7 records, for tests that declare SysEx) is echoed to MIDI output. A 480x320 editor is reported; editor_open only records
 // the parent view. Test hooks are exported as ravet_mock_* for the adapter tests.
 //
 // ravet_mock_auxiliary_v1() returns a second table, "RAVET Mock Aux" (layouts
@@ -306,7 +306,7 @@ int32_t process(void *i, const RavetNativeProcessorBusV1 *buses, uint32_t busCou
             const int32_t index = parameterIndex(input[e].parameter_id);
             if (index >= 0) self->processorValues[index] = snap(uint32_t(index), input[e].value);
             self->parameterEvents++;
-        } else if (input[e].kind == RAVET_NATIVE_MIDI && events < capacity) {
+        } else if ((input[e].kind == RAVET_NATIVE_MIDI || input[e].kind == RAVET_NATIVE_UMP) && events < capacity) {
             output[events++] = input[e];
         }
     }

@@ -505,7 +505,8 @@ int main(int argc, char **argv) {
     events.clear(host);
     events.midi(host, 10, {0x90, 60, 100});
     events.midi(host, 300, {0x80, 60, 0});
-    events.midi(host, 301, {0xF0, 1, 2});      // SysEx: skipped
+    // SysEx (the mock declares it): one SysEx7 record, echoed as a whole message.
+    events.midi(host, 301, {0xF0, 1, 2, 3, 4, 5, 6, 7, 0xF7});
     events.midi(host, 302, {0x90, 200, 1});    // invalid data byte: skipped
     midiOut.prepareOutput();
     descriptor->run(plugin, 512);
@@ -519,13 +520,27 @@ int main(int argc, char **argv) {
         if (midiEvents == 2) CHECK(e.call == 1 && e.event.offset == 300 - 256 && e.event.words[0] == (0x80u | 60u << 8));
     }
     CHECK(midiEvents == 2);
+    std::vector<RavetNativeEventV1> sysex;
+    for (uint32_t i = 0; i < probe->log_count; ++i)
+        if (probe->log[i].event.kind == RAVET_NATIVE_UMP) sysex.push_back(probe->log[i].event);
+    // Seven payload bytes: Start (1-6) and End (7), at the chunk-relative offset.
+    CHECK(sysex.size() == 2 && sysex[0].offset == 301 - 256 && sysex[0].detail == 2);
+    CHECK(sysex.size() == 2 && sysex[0].words[0] == 0x30160102u && sysex[0].words[1] == 0x03040506u);
+    CHECK(sysex.size() == 2 && sysex[1].words[0] == 0x30310700u && sysex[1].words[1] == 0);
     {
         std::vector<std::pair<int64_t, uint32_t>> seen;
+        std::vector<uint8_t> echoed;
         LV2_ATOM_SEQUENCE_FOREACH(midiOut.seq(), event) {
             CHECK(event->body.type == host.id(LV2_MIDI__MidiEvent));
             seen.push_back({event->time.frames, event->body.size});
+            if (event->body.size > 3) {
+                const auto *bytes = static_cast<const uint8_t *>(LV2_ATOM_BODY_CONST(&event->body));
+                echoed.assign(bytes, bytes + event->body.size);
+            }
         }
-        CHECK(seen.size() == 2 && seen[0].first == 10 && seen[1].first == 300 && seen[0].second == 3);
+        CHECK(seen.size() == 3 && seen[0].first == 10 && seen[1].first == 300 && seen[0].second == 3);
+        CHECK(seen.size() == 3 && seen[2].first == 301 && seen[2].second == 9);
+        CHECK((echoed == std::vector<uint8_t>{0xF0, 1, 2, 3, 4, 5, 6, 7, 0xF7}));
     }
 
     // 5. time:Position → transport; extrapolated between reports; mid-block split.

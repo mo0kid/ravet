@@ -1,0 +1,1241 @@
+//! A generic standalone runner: any [`PluginExport`] product as a desktop
+//! application ([decision 0303]).
+//!
+//! [`run`] opens a [`StandaloneWindow`] named after the product, shows the
+//! product's web editor (or a generated parameter page when it has none) with
+//! the standard Audio/MIDI settings popup, and answers the popup itself:
+//!
+//! - **Device inventory.** [`IoInventory::scan`] lists audio outputs, inputs and
+//!   MIDI inputs in the popup's schema; applications that build their own
+//!   window can use it too.
+//! - **Audio.** Start opens the selected output (and input, as a clocked
+//!   duplex stream) with `ravet-device`, and runs the product's processor in
+//!   the device callback, wrapped exactly as the plug-in exports wrap it
+//!   (automation and bypass policies, note model, denormal guard). The
+//!   product's main channels map, in order, onto the selected device channels.
+//! - **Parameters.** Editor edits write the shared [`ParameterCache`]; the
+//!   engine delivers changed values at the start of the next block, without
+//!   locks or allocation in the callback.
+//! - **MIDI.** Selected inputs are read in the callback and each message is
+//!   placed at the sample offset its arrival time maps to ([`MidiBlockClock`]),
+//!   one block late, instead of at block start.
+//! - **Engine ownership.** The product instance (parameters and extra state)
+//!   belongs to the runner and outlives streams: every Start creates and
+//!   prepares a fresh processor from the instance for the new device rate, and
+//!   Stop or a device change drops it, so stream rebuilds never share a
+//!   processor between threads or need a lock.
+//! - **State.** The instance's state is loaded at launch and saved when the
+//!   window closes, in the per-user application-data directory
+//!   ([`RunnerOptions::state_path`]).
+//!
+//! Limits of this first version: f32 processing only (products declaring
+//! `Precision::F64` alone are refused at compile time through the `Processor<f32>`
+//! bound); auxiliary buses and generated MIDI output are not routed to devices;
+//! a fixed-size window is applied on macOS only.
+//!
+//! [decision 0303]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0303-standalone-runner.md
+use crate::{
+    PluginExport, ResolvedProduct,
+    editor_host::EditorTarget,
+    export::{Edit, EditQueue, EditorSession, FnHooks, Instance, ParameterCache},
+    notes::NoteOutput,
+    policy::{Wrapped, wrap},
+};
+use ravet_device::{
+    ClockedDuplexOpenError, ClockedDuplexOptions, ClockedDuplexStream, OpenError, OutputStream,
+    cpal::{self, traits::DeviceTrait},
+};
+use ravet_foundation::{
+    AudioBuffer, Event, EventData, MidiMessage, OutputEvents, ParameterId, PrepareError,
+    ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Transport,
+};
+use ravet_midi_device::{MidiBlockClock, MidiInputStream, MidiReceiver, PreparedMidiInput};
+use ravet_webview::{Callbacks, StandaloneOptions, StandaloneWindow};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+type Error = Box<dyn std::error::Error>;
+
+/// Events per block delivered to the product, as in the plug-in exports.
+pub const MAXIMUM_EVENTS: usize = 1024;
+/// Largest device block the runner prepares for.
+pub const MAXIMUM_FRAMES: usize = 4096;
+/// MIDI inputs selectable at once.
+pub const MAXIMUM_MIDI_INPUTS: usize = 16;
+/// Packets each MIDI input holds between callbacks.
+const MIDI_CAPACITY: usize = 256;
+
+// ---- Device inventory ----------------------------------------------------
+
+/// One audio device in the popup's schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub name: String,
+    /// Channels of the device's default configuration, at most 64.
+    pub channels: u16,
+    /// Supported f32 sample rates among the common ones and the nominal rate.
+    pub rates: Vec<u32>,
+    pub default_rate: u32,
+    /// The device's current rate (`ravet_device::device_nominal_sample_rate`).
+    pub nominal_rate: u32,
+    /// Supported fixed buffer sizes among 32..=4096 (powers of two).
+    pub buffers: Vec<u32>,
+}
+
+impl DeviceSummary {
+    /// Summarize a device from its supported ranges and default configuration.
+    pub fn from_ranges(
+        id: String,
+        name: String,
+        ranges: &[cpal::SupportedStreamConfigRange],
+        default_channels: u16,
+        default_rate: u32,
+        nominal_rate: u32,
+    ) -> Self {
+        let ranges: Vec<_> = ranges
+            .iter()
+            .filter(|range| {
+                range.sample_format() == cpal::SampleFormat::F32
+                    && range.channels() == default_channels
+            })
+            .collect();
+        let mut rates = vec![
+            8000,
+            11025,
+            16000,
+            22050,
+            32000,
+            44100,
+            48000,
+            88200,
+            96000,
+            176400,
+            192000,
+            nominal_rate,
+        ];
+        rates.sort_unstable();
+        rates.dedup();
+        rates.retain(|rate| {
+            (8000..=192000).contains(rate)
+                && ranges
+                    .iter()
+                    .any(|r| r.min_sample_rate() <= *rate && *rate <= r.max_sample_rate())
+        });
+        let buffers = [32u32, 64, 128, 256, 512, 1024, 2048, 4096]
+            .into_iter()
+            .filter(|frames| {
+                ranges.iter().any(|r| match r.buffer_size() {
+                    cpal::SupportedBufferSize::Range { min, max } => min <= frames && frames <= max,
+                    cpal::SupportedBufferSize::Unknown => true,
+                })
+            })
+            .collect();
+        Self {
+            id,
+            name,
+            channels: default_channels.min(64),
+            rates,
+            default_rate,
+            nominal_rate,
+            buffers,
+        }
+    }
+    fn to_json(&self) -> Value {
+        json!({"id": self.id, "name": self.name, "channels": self.channels,
+            "rates": self.rates, "default_rate": self.default_rate,
+            "nominal_rate": self.nominal_rate, "buffers": self.buffers})
+    }
+}
+
+/// Audio and MIDI devices for the standard settings popup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IoInventory {
+    pub outputs: Vec<DeviceSummary>,
+    pub inputs: Vec<DeviceSummary>,
+    /// MIDI input ports as (ID, name).
+    pub midis: Vec<(String, String)>,
+    /// MIDI output ports as (ID, name).
+    pub midi_outputs: Vec<(String, String)>,
+}
+
+impl IoInventory {
+    /// Enumerate the current devices. Devices that cannot be queried are left
+    /// out, as `ravet_device` leaves them out of its lists.
+    pub fn scan() -> Result<Self, Error> {
+        fn summarize(
+            id: String,
+            name: String,
+            ranges: &[cpal::SupportedStreamConfigRange],
+            device: Option<cpal::Device>,
+            output: bool,
+        ) -> Option<DeviceSummary> {
+            let device = device?;
+            let default = if output {
+                device.default_output_config().ok()?
+            } else {
+                device.default_input_config().ok()?
+            };
+            let nominal =
+                ravet_device::device_nominal_sample_rate(&device).unwrap_or(default.sample_rate());
+            Some(DeviceSummary::from_ranges(
+                id,
+                name,
+                ranges,
+                default.channels(),
+                default.sample_rate(),
+                nominal,
+            ))
+        }
+        let outputs = ravet_device::output_devices()?
+            .into_iter()
+            .filter_map(|d| {
+                let device = ravet_device::output_device(Some(&d.id)).ok().flatten();
+                summarize(d.id, d.name, &d.configurations, device, true)
+            })
+            .collect();
+        let inputs = ravet_device::input_devices()?
+            .into_iter()
+            .filter_map(|d| {
+                let device = ravet_device::input_device(Some(&d.id)).ok().flatten();
+                summarize(d.id, d.name, &d.configurations, device, false)
+            })
+            .collect();
+        let midis = ravet_midi_device::input_ports()
+            .map(|ports| ports.into_iter().map(|p| (p.id, p.name)).collect())
+            .unwrap_or_default();
+        let midi_outputs = ravet_midi_device::output_ports()
+            .map(|ports| ports.into_iter().map(|p| (p.id, p.name)).collect())
+            .unwrap_or_default();
+        Ok(Self {
+            outputs,
+            inputs,
+            midis,
+            midi_outputs,
+        })
+    }
+    /// The popup's `io` object. `input` hides the input rows; `midi_in` and
+    /// `midi_out` leave out the MIDI input and output lists.
+    pub fn to_json(&self, input: bool, midi_in: bool, midi_out: bool, note: &str) -> Value {
+        let ports = |ports: &[(String, String)], shown: bool| {
+            if shown {
+                ports
+                    .iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        json!({
+            "audio": true,
+            "input": input,
+            "midi": midi_in || midi_out,
+            "outputs": self.outputs.iter().map(DeviceSummary::to_json).collect::<Vec<_>>(),
+            "inputs": self.inputs.iter().map(DeviceSummary::to_json).collect::<Vec<_>>(),
+            "midis": ports(&self.midis, midi_in),
+            "midi_outputs": ports(&self.midi_outputs, midi_out),
+            "note": note,
+        })
+    }
+}
+
+// ---- Start requests ------------------------------------------------------
+
+/// A validated `start` action from the settings popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartRequest {
+    pub output: String,
+    /// Empty: no input device.
+    pub input: String,
+    pub sample_rate: u32,
+    /// 0: the device default.
+    pub buffer_size: u32,
+    /// Zero-based first channels of the selected output pairs.
+    pub output_pairs: Vec<usize>,
+    pub input_pairs: Vec<usize>,
+    pub midis: Vec<String>,
+    pub midi_outputs: Vec<String>,
+}
+
+impl StartRequest {
+    /// Parse the popup's `start` action.
+    pub fn parse(message: &Value) -> Result<Self, Error> {
+        let output = message["output"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("Choose an audio output")?
+            .to_owned();
+        let input = message["input"].as_str().unwrap_or("").to_owned();
+        let sample_rate = u32::try_from(
+            message["sample_rate"]
+                .as_u64()
+                .ok_or("Choose a sample rate")?,
+        )?;
+        let buffer_size = u32::try_from(
+            message["buffer_size"]
+                .as_u64()
+                .ok_or("Choose a buffer size")?,
+        )?;
+        if !(8000..=192000).contains(&sample_rate) || buffer_size as usize > MAXIMUM_FRAMES {
+            return Err("Unsupported sample rate or buffer size".into());
+        }
+        let pairs = |key: &str| -> Result<Vec<usize>, Error> {
+            match message[key].as_array() {
+                None => Ok(Vec::new()),
+                Some(list) if list.len() <= 32 => list
+                    .iter()
+                    .map(|pair| {
+                        pair.as_u64()
+                            .filter(|first| *first < 64 && first % 2 == 0)
+                            .map(|first| first as usize)
+                            .ok_or_else(|| Error::from("Invalid channel pair"))
+                    })
+                    .collect(),
+                Some(_) => Err("Too many channel pairs".into()),
+            }
+        };
+        let ports = |key: &str| -> Result<Vec<String>, Error> {
+            let mut ids = Vec::new();
+            for id in message[key].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                let id = id.as_str().ok_or("Invalid MIDI port ID")?;
+                if !ids.iter().any(|known: &String| known == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+            if ids.len() > MAXIMUM_MIDI_INPUTS {
+                return Err("Select at most 16 MIDI ports in each direction".into());
+            }
+            Ok(ids)
+        };
+        let midis = ports("midis")?;
+        let midi_outputs = ports("midi_outputs")?;
+        Ok(Self {
+            output,
+            input,
+            sample_rate,
+            buffer_size,
+            output_pairs: pairs("output_pairs")?,
+            input_pairs: pairs("input_pairs")?,
+            midis,
+            midi_outputs,
+        })
+    }
+}
+
+/// Device channels selected by pairs, in order: each pair contributes its
+/// first channel and, when the device has it, the second. Duplicates and
+/// channels beyond the device are left out.
+pub fn selected_channels(pairs: &[usize], device_channels: usize) -> Vec<usize> {
+    let mut channels = Vec::new();
+    for &first in pairs {
+        for channel in [first, first + 1] {
+            if channel < device_channels && !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+    }
+    channels
+}
+
+// ---- The audio engine ----------------------------------------------------
+
+/// Shared by the window (editor, popup) and the audio engine.
+pub struct RunnerShared<P: PluginExport> {
+    product: ResolvedProduct<'static>,
+    parameters: ParameterCache,
+    edits: EditQueue,
+    instance: Arc<dyn Instance<P::Processor>>,
+}
+
+impl<P: PluginExport> RunnerShared<P> {
+    /// The product's shared state with a new instance; fails for an invalid
+    /// product description.
+    pub fn new() -> Result<Arc<Self>, Error> {
+        let product = P::PRODUCT.resolve()?;
+        let parameters = ParameterCache::new(&product);
+        Ok(Arc::new(Self {
+            product,
+            parameters,
+            edits: EditQueue::new(),
+            instance: P::create_instance(),
+        }))
+    }
+    pub fn product(&self) -> &ResolvedProduct<'static> {
+        &self.product
+    }
+    pub fn parameters(&self) -> &ParameterCache {
+        &self.parameters
+    }
+    /// The instance's state envelope (parameters and product extra state).
+    pub fn save_state(&self) -> Result<Vec<u8>, Error> {
+        let instance: &dyn crate::export::InstanceState = &*self.instance;
+        Ok(crate::export::save_instance(
+            &self.product,
+            &self.parameters,
+            instance,
+        )?)
+    }
+    /// Restore a saved envelope (or the product's import format).
+    pub fn load_state(&self, bytes: &[u8]) -> Result<(), Error> {
+        let instance: &dyn crate::export::InstanceState = &*self.instance;
+        crate::export::load_instance(
+            &self.product,
+            &self.parameters,
+            instance,
+            &FnHooks::of::<P>(),
+            bytes,
+        )?;
+        Ok(())
+    }
+    /// Drop edits the editor queued for a host; a standalone runner has none.
+    fn discard_edits(&self) {
+        while self.edits.peek().is_some() {
+            self.edits.pop();
+        }
+    }
+}
+
+impl<P: PluginExport> EditorTarget for Arc<RunnerShared<P>> {
+    fn product(&self) -> &ResolvedProduct<'static> {
+        &self.product
+    }
+    fn parameters(&self) -> &ParameterCache {
+        &self.parameters
+    }
+    fn edit_queue(&self) -> &EditQueue {
+        &self.edits
+    }
+    fn editor_session(&self) -> Option<Box<dyn EditorSession>> {
+        self.instance.editor_session()
+    }
+    fn queued(&self, _: &[Edit]) {}
+}
+
+/// The device processor: the product's wrapped processor with parameter and
+/// MIDI delivery and channel routing. Processing allocates nothing.
+pub struct Engine<P: PluginExport>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    shared: Arc<RunnerShared<P>>,
+    processor: Wrapped<P::Processor>,
+    midi: Vec<MidiReceiver>,
+    /// Generated MIDI on its way to the sender thread.
+    midi_out: Option<PreparedMidiInput>,
+    generated: Vec<Event>,
+    /// Device output channel for each product output channel.
+    outputs: Vec<usize>,
+    /// Device input channel for each product input channel (repeated when the
+    /// selection has fewer channels).
+    inputs: Vec<usize>,
+    config: Option<ProcessConfig>,
+    events: Vec<Event>,
+    values: Vec<f32>,
+    generation: u64,
+    scratch_in: Vec<Vec<f32>>,
+    scratch_out: Vec<Vec<f32>>,
+    dropped_midi: u64,
+}
+
+impl<P: PluginExport> Engine<P>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    /// A new processor from the runner's instance. `outputs`/`inputs` are the
+    /// selected device channels ([`selected_channels`]); `midi` the receivers
+    /// of the selected MIDI inputs; `midi_out`, when the product has a note
+    /// output, the queue its generated MIDI messages are copied to (complete
+    /// short messages only, without their offsets). Fails for products with
+    /// auxiliary buses.
+    pub fn new(
+        shared: Arc<RunnerShared<P>>,
+        outputs: Vec<usize>,
+        inputs: Vec<usize>,
+        midi: Vec<MidiReceiver>,
+        midi_out: Option<PreparedMidiInput>,
+    ) -> Result<Self, Error> {
+        if !shared.product.product().auxiliary_buses().is_empty() {
+            return Err("The standalone runner does not route auxiliary buses yet".into());
+        }
+        let processor = wrap(
+            shared.instance.processor(),
+            &shared.product,
+            NoteOutput::Midi1,
+        )
+        .ok_or("Denormal flushing is unavailable on this platform")?;
+        let parameters = shared.parameters.len();
+        Ok(Self {
+            shared,
+            processor,
+            midi,
+            midi_out,
+            generated: Vec::new(),
+            outputs,
+            inputs,
+            config: None,
+            events: Vec::new(),
+            values: vec![f32::NAN; parameters],
+            generation: u64::MAX,
+            scratch_in: Vec::new(),
+            scratch_out: Vec::new(),
+            dropped_midi: 0,
+        })
+    }
+    /// MIDI packets that were not short messages or did not fit a block.
+    pub fn dropped_midi(&self) -> u64 {
+        self.dropped_midi
+    }
+    /// Changed parameter values since the last block, at offset 0: every
+    /// cached value is compared (at most 1,024 atomic loads), and a restore
+    /// (a new cache generation) resends them all.
+    fn parameter_events(&mut self) -> usize {
+        let cache = &self.shared.parameters;
+        let generation = cache.generation();
+        if generation != self.generation {
+            self.generation = generation;
+            self.values.fill(f32::NAN);
+        }
+        let ids = self.shared.product.parameter_ids();
+        let mut count = 0;
+        for (index, value) in self.values.iter_mut().enumerate() {
+            let current = cache.get(index);
+            if current.to_bits() != value.to_bits() && count < self.events.len() {
+                *value = current;
+                self.events[count] = Event {
+                    frame_offset: 0,
+                    data: EventData::ParameterValue {
+                        id: ids[index],
+                        value: current,
+                    },
+                };
+                count += 1;
+            }
+        }
+        count
+    }
+    /// MIDI short messages placed at their arrival offsets, after `start`
+    /// events, in offset order.
+    fn midi_events(&mut self, start: usize, frames: usize, clock: MidiBlockClock) -> usize {
+        let mut count = start;
+        for receiver in &mut self.midi {
+            while let Some(packet) = receiver.pop() {
+                let Ok(message) = MidiMessage::from_bytes(packet.as_bytes()) else {
+                    self.dropped_midi += 1;
+                    continue;
+                };
+                if count == self.events.len() {
+                    self.dropped_midi += 1;
+                    continue;
+                }
+                let offset = if frames == 0 {
+                    0
+                } else {
+                    clock.offset(packet.received())
+                };
+                // Insertion keeps arrival order among equal offsets.
+                let mut at = count;
+                while at > start && self.events[at - 1].frame_offset > offset {
+                    self.events[at] = self.events[at - 1];
+                    at -= 1;
+                }
+                self.events[at] = Event {
+                    frame_offset: offset,
+                    data: EventData::Midi(message),
+                };
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+impl<P: PluginExport> Processor<f32> for Engine<P>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    fn prepare(&mut self, device: ProcessConfig) -> Result<(), PrepareError> {
+        self.config = None;
+        let product = self.shared.product.product();
+        let layout = product.layouts()[0];
+        let config = ProcessConfig::new(
+            device.sample_rate(),
+            device.maximum_frames(),
+            MAXIMUM_EVENTS,
+            layout,
+        )?
+        .with_output_events(if product.notes().output {
+            MAXIMUM_EVENTS
+        } else {
+            0
+        });
+        self.processor.prepare(config)?;
+        let frames = device.maximum_frames();
+        self.scratch_in = vec![vec![0.0; frames]; layout.input_channels()];
+        self.scratch_out = vec![vec![0.0; frames]; layout.output_channels()];
+        self.events = vec![
+            Event {
+                frame_offset: 0,
+                data: EventData::ParameterValue {
+                    id: ParameterId(0),
+                    value: 0.0,
+                },
+            };
+            MAXIMUM_EVENTS
+        ];
+        self.generated = vec![self.events[0]; config.maximum_output_events()];
+        // Deliver every value on the first block.
+        self.values.fill(f32::NAN);
+        self.generation = u64::MAX;
+        self.config = Some(config);
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        let callback = Instant::now();
+        let Some(config) = self.config else {
+            block.clear_outputs();
+            return ProcessStatus::Fault(ProcessError::NotPrepared);
+        };
+        let frames = block.audio.frames();
+        if frames > config.maximum_frames() {
+            block.clear_outputs();
+            return ProcessStatus::Fault(ProcessError::TooManyFrames {
+                frames,
+                maximum: config.maximum_frames(),
+            });
+        }
+        let parameters = self.parameter_events();
+        let clock = MidiBlockClock::new(callback, frames, config.sample_rate());
+        let count = self.midi_events(parameters, frames, clock);
+        // Inputs from the selected device channels.
+        let device_inputs = block.audio.input_channels();
+        for (channel, scratch) in self.scratch_in.iter_mut().enumerate() {
+            let source = self
+                .inputs
+                .get(channel)
+                .copied()
+                .filter(|c| *c < device_inputs);
+            match source.and_then(|c| block.audio.input(c)) {
+                Some(input) => scratch[..frames].copy_from_slice(&input[..frames]),
+                None => scratch[..frames].fill(0.0),
+            }
+        }
+        let status = {
+            let (ins, outs) = (self.scratch_in.len(), self.scratch_out.len());
+            let mut input_refs: [&[f32]; 64] = [&[]; 64];
+            for (slot, scratch) in input_refs.iter_mut().zip(&self.scratch_in) {
+                *slot = &scratch[..frames];
+            }
+            let mut output_refs: [&mut [f32]; 64] = std::array::from_fn(|_| &mut [][..]);
+            for (slot, scratch) in output_refs.iter_mut().zip(self.scratch_out.iter_mut()) {
+                *slot = &mut scratch[..frames];
+            }
+            match AudioBuffer::separate(&input_refs[..ins], &mut output_refs[..outs], frames) {
+                Ok(audio) => {
+                    let mut product =
+                        ProcessBlock::new(audio, &self.events[..count], Transport::default());
+                    if !self.generated.is_empty() {
+                        product.output_events =
+                            Some(OutputEvents::new(&mut self.generated, frames));
+                    }
+                    let status = self.processor.process(&mut product);
+                    if let (Some(queue), Some(generated)) =
+                        (&mut self.midi_out, &product.output_events)
+                    {
+                        for event in generated.as_slice() {
+                            if let EventData::Midi(message) = event.data {
+                                let _ = queue.capture_received(0, message.as_bytes(), callback);
+                            }
+                        }
+                    }
+                    status
+                }
+                Err(_) => ProcessStatus::Fault(ProcessError::LayoutMismatch),
+            }
+        };
+        block.clear_outputs();
+        if matches!(status, ProcessStatus::Fault(_)) {
+            return status;
+        }
+        // Outputs onto the selected device channels; a mono product feeds all.
+        let device_outputs = block.audio.output_channels();
+        let mono = self.scratch_out.len() == 1;
+        for (position, &device) in self.outputs.iter().enumerate() {
+            let source = if mono { 0 } else { position };
+            if device >= device_outputs || source >= self.scratch_out.len() {
+                continue;
+            }
+            if let Some(output) = block.audio.output_mut(device) {
+                output[..frames].copy_from_slice(&self.scratch_out[source][..frames]);
+            }
+        }
+        status
+    }
+    fn reset(&mut self) {
+        self.processor.reset();
+    }
+    fn deactivate(&mut self) {
+        self.config = None;
+        self.processor.deactivate();
+    }
+    fn latency_samples(&self) -> u32 {
+        self.processor.latency_samples()
+    }
+}
+
+// ---- Running streams -----------------------------------------------------
+
+enum Stream {
+    Output(OutputStream),
+    Duplex(ClockedDuplexStream),
+}
+
+impl Stream {
+    fn pause(&self) {
+        let _ = match self {
+            Self::Output(stream) => stream.pause(),
+            Self::Duplex(stream) => stream.pause(),
+        };
+    }
+}
+
+/// Popup state and the running stream, owned by the main thread.
+struct Session<P: PluginExport> {
+    shared: Arc<RunnerShared<P>>,
+    inventory: IoInventory,
+    status: String,
+    mismatch: Option<Value>,
+    stream: Option<Stream>,
+    midi: Vec<MidiInputStream>,
+    sender: Option<MidiSender>,
+    /// The popup needs a fresh `io` snapshot.
+    dirty: bool,
+}
+
+impl<P: PluginExport> Session<P>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    fn new(shared: Arc<RunnerShared<P>>) -> Self {
+        let mut session = Self {
+            shared,
+            inventory: IoInventory::default(),
+            status: String::new(),
+            mismatch: None,
+            stream: None,
+            midi: Vec::new(),
+            sender: None,
+            dirty: true,
+        };
+        session.refresh();
+        session
+    }
+    fn refresh(&mut self) {
+        match IoInventory::scan() {
+            Ok(inventory) => {
+                self.status = if inventory.outputs.is_empty() {
+                    "No audio output available · the editor still works".into()
+                } else {
+                    "Ready · choose an output and press Start".into()
+                };
+                self.inventory = inventory;
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.dirty = true;
+    }
+    fn stop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            stream.pause();
+        }
+        for midi in self.midi.drain(..) {
+            drop(midi.close());
+        }
+        if let Some(sender) = self.sender.take() {
+            sender.stop();
+        }
+        self.mismatch = None;
+        self.status = "Stopped".into();
+        self.dirty = true;
+    }
+    fn start(&mut self, message: &Value) {
+        self.stop();
+        let request = match StartRequest::parse(message) {
+            Ok(request) => request,
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
+        match self.open(&request) {
+            Ok(stream) => {
+                self.stream = Some(stream);
+                self.status = format!("Running · {} Hz", request.sample_rate);
+            }
+            Err(error) => {
+                for midi in self.midi.drain(..) {
+                    drop(midi.close());
+                }
+                if let Some(sender) = self.sender.take() {
+                    sender.stop();
+                }
+                self.mismatch = rate_mismatch(error.as_ref(), &request);
+                self.status = error.to_string();
+            }
+        }
+        self.dirty = true;
+    }
+    fn open(&mut self, request: &StartRequest) -> Result<Stream, Error> {
+        let output = ravet_device::output_device(Some(&request.output))?
+            .ok_or("The selected output is unavailable")?;
+        let default = output.default_output_config()?;
+        let config = cpal::StreamConfig {
+            channels: default.channels(),
+            sample_rate: request.sample_rate,
+            buffer_size: if request.buffer_size == 0 {
+                cpal::BufferSize::Default
+            } else {
+                cpal::BufferSize::Fixed(request.buffer_size)
+            },
+        };
+        let mut receivers = Vec::new();
+        for id in &request.midis {
+            let (stream, receiver) = ravet_midi_device::open_input(id, MIDI_CAPACITY)?;
+            self.midi.push(stream);
+            receivers.push(receiver);
+        }
+        let outputs = selected_channels(&request.output_pairs, usize::from(config.channels));
+        if outputs.is_empty() {
+            return Err("Select at least one output channel pair".into());
+        }
+        let input = if request.input.is_empty() {
+            None
+        } else {
+            Some(
+                ravet_device::input_device(Some(&request.input))?
+                    .ok_or("The selected input is unavailable")?,
+            )
+        };
+        let input_config = input
+            .as_ref()
+            .map(|d| d.default_input_config())
+            .transpose()?;
+        let inputs = input_config
+            .as_ref()
+            .map(|c| selected_channels(&request.input_pairs, usize::from(c.channels())))
+            .unwrap_or_default();
+        let midi_out =
+            if self.shared.product.product().notes().output && !request.midi_outputs.is_empty() {
+                let mut ports = Vec::new();
+                for id in &request.midi_outputs {
+                    ports.push(ravet_midi_device::open_output(id)?);
+                }
+                let (producer, receiver) = PreparedMidiInput::new(1024)?;
+                self.sender = Some(MidiSender::start(ports, receiver));
+                Some(producer)
+            } else {
+                None
+            };
+        let engine = Engine::new(self.shared.clone(), outputs, inputs, receivers, midi_out)?;
+        let stream = match (input, input_config) {
+            (Some(device), Some(input_config)) => {
+                if input_config.sample_format() != cpal::SampleFormat::F32 {
+                    return Err("The selected input's default format must be f32".into());
+                }
+                let options = ClockedDuplexOptions {
+                    maximum_frames: MAXIMUM_FRAMES,
+                    ..ClockedDuplexOptions::default()
+                };
+                let stream = ravet_device::open_clocked_duplex(
+                    &device,
+                    &output,
+                    cpal::StreamConfig {
+                        sample_rate: ravet_device::device_nominal_sample_rate(&device)?,
+                        ..input_config.config()
+                    },
+                    config,
+                    options.clock.capacity_frames,
+                    engine,
+                    options,
+                )?;
+                stream.play()?;
+                Stream::Duplex(stream)
+            }
+            _ => {
+                let stream = ravet_device::open_output(&output, config, MAXIMUM_FRAMES, engine)?;
+                stream.play()?;
+                Stream::Output(stream)
+            }
+        };
+        Ok(stream)
+    }
+    fn snapshot(&mut self) -> Option<String> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        let product = self.shared.product.product();
+        let input = product.layouts()[0].input_channels() > 0;
+        let notes = product.notes();
+        Some(
+            json!({
+                "running": self.stream.is_some(),
+                "status": self.status,
+                "sample_rate_mismatch": self.mismatch,
+                "io": self.inventory.to_json(input, notes.input, notes.output, "Stop audio to change settings."),
+            })
+            .to_string(),
+        )
+    }
+}
+
+/// Sends generated MIDI from the engine's queue to the selected outputs, off
+/// the audio thread (MIDI output calls may block). Messages leave as soon as
+/// the sender sees them, within about a millisecond of the block that made
+/// them; their offsets within the block are not kept.
+struct MidiSender {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl MidiSender {
+    fn start(mut ports: Vec<ravet_midi_device::MidiOutputStream>, mut queue: MidiReceiver) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            loop {
+                let stopping = flag.load(std::sync::atomic::Ordering::Acquire);
+                while let Some(packet) = queue.pop() {
+                    for port in &mut ports {
+                        let _ = port.send(packet.as_bytes());
+                    }
+                }
+                if stopping {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            for port in ports {
+                port.close();
+            }
+        });
+        Self { stop, thread }
+    }
+    fn stop(self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.thread.join();
+    }
+}
+
+/// The popup's `sample_rate_mismatch` signal for a failed start.
+fn rate_mismatch(
+    error: &(dyn std::error::Error + 'static),
+    request: &StartRequest,
+) -> Option<Value> {
+    let (direction, device, requested, actual) = match (
+        error.downcast_ref::<OpenError>(),
+        error.downcast_ref::<ClockedDuplexOpenError>(),
+    ) {
+        (Some(OpenError::SampleRateMismatch { requested, actual }), _)
+        | (_, Some(ClockedDuplexOpenError::SampleRateMismatch { requested, actual })) => {
+            ("output", &request.output, *requested, *actual)
+        }
+        (
+            _,
+            Some(ClockedDuplexOpenError::Input(OpenError::SampleRateMismatch {
+                requested,
+                actual,
+            })),
+        ) => ("input", &request.input, *requested, *actual),
+        _ => return None,
+    };
+    Some(
+        json!({"direction": direction, "device": device, "requested": requested, "actual": actual}),
+    )
+}
+
+/// The window's callbacks: popup actions to the session, everything else to
+/// the editor protocol. Snapshots alternate: a pending `io` state first, then
+/// the editor's message (the popup ignores states without `io`, and the
+/// editor client ignores messages without a known `type`).
+struct RunnerCallbacks<P: PluginExport, E> {
+    session: std::rc::Rc<std::cell::RefCell<Session<P>>>,
+    editor: E,
+    polls: u32,
+}
+
+impl<P: PluginExport, E: Callbacks> Callbacks for RunnerCallbacks<P, E>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    fn message(&mut self, json: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(json)
+            && value["type"] == "action"
+        {
+            let mut session = self.session.borrow_mut();
+            match value["action"].as_str() {
+                Some("start") => session.start(&value),
+                Some("stop") => session.stop(),
+                Some("refresh") => session.refresh(),
+                _ => {}
+            }
+            return;
+        }
+        self.editor.message(json);
+    }
+    fn snapshot(&mut self) -> Option<String> {
+        self.polls = self.polls.wrapping_add(1);
+        let mut session = self.session.borrow_mut();
+        // Repeat the io state now and then for a reloaded page.
+        if self.polls.is_multiple_of(40) {
+            session.dirty = true;
+        }
+        if let Some(io) = session.snapshot() {
+            return Some(io);
+        }
+        drop(session);
+        self.editor.snapshot()
+    }
+}
+
+// ---- The application -----------------------------------------------------
+
+/// Options for [`run`].
+#[derive(Clone, Debug, Default)]
+pub struct RunnerOptions {
+    /// Where the instance's state is loaded from at launch and saved on quit.
+    /// `None` uses [`default_state_path`]; `Some` of an empty path disables
+    /// persistence.
+    pub state_path: Option<PathBuf>,
+    /// Keep the window at the editor's size. `None` follows the product: fixed
+    /// unless its editor is resizable. Applied on macOS only.
+    pub fixed_size: Option<bool>,
+    /// Create the window hidden (fixtures); a hidden runner returns after one
+    /// pump instead of waiting for the window to close.
+    pub hidden: bool,
+}
+
+/// Run product `P` hidden, without opening devices or saved state, until every
+/// script in `checks` evaluates truthy in the page (in order), or fail after
+/// `timeout`. A fixture for the window, editor and settings popup.
+pub fn check_hidden<P: PluginExport>(
+    checks: &[&str],
+    timeout: std::time::Duration,
+) -> Result<(), Error>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    let options = RunnerOptions {
+        hidden: true,
+        state_path: Some(PathBuf::new()),
+        fixed_size: None,
+    };
+    let deadline = Instant::now() + timeout;
+    let mut next = 0;
+    let mut failure = None;
+    run_with::<P>(options, |window| {
+        while next < checks.len() {
+            match window.eval(checks[next]) {
+                Ok(true) => next += 1,
+                Ok(false) if Instant::now() < deadline => return true,
+                Ok(false) => {
+                    failure = Some(format!("check {next} stayed false: {}", checks[next]));
+                    return false;
+                }
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    return false;
+                }
+            }
+        }
+        false
+    })?;
+    match failure {
+        Some(message) => Err(message.into()),
+        None => Ok(()),
+    }
+}
+
+/// `<data directory>/RAVET/<plugin ID>/state.ravet`: the per-user application
+/// support directory on macOS, `%APPDATA%` on Windows and
+/// `$XDG_DATA_HOME` (else `~/.local/share`) on Linux. `None` when the
+/// directory cannot be determined.
+pub fn default_state_path(product: &ResolvedProduct<'_>) -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Application Support"))
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".local/share")))
+    }?;
+    Some(
+        base.join("RAVET")
+            .join(product.product().plugin_id())
+            .join("state.ravet"),
+    )
+}
+
+/// A parameter page for products without an editor: one control per visible
+/// parameter, using the editor client's `window.ravetPlugin` API.
+pub fn generic_page(product: &ResolvedProduct<'_>) -> String {
+    let name = html_escape(product.product().name());
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>
+body{{font:13px -apple-system,system-ui,sans-serif;margin:20px;color:#222;background:#f4f4f2}}
+h1{{font-size:17px;margin:0 0 14px}}label{{display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center;margin:8px 0}}
+output{{font-variant-numeric:tabular-nums}}
+@media (prefers-color-scheme:dark){{body{{color:#eee;background:#1d1d1f}}}}
+</style></head><body><h1>{name}</h1><div id="parameters"></div><script>
+window.ravetPlugin.on("info", info => {{
+  const root = document.getElementById("parameters"); root.replaceChildren();
+  for (const p of info.parameters) {{
+    if (p.hidden || p.read_only) continue;
+    const label = document.createElement("label"); label.textContent = p.name;
+    const input = document.createElement("input"); input.type = "range"; input.min = 0; input.max = 1;
+    input.step = p.steps ? 1 / p.steps : 0.001; input.id = "p-" + p.key;
+    const value = document.createElement("output"); value.id = "v-" + p.key;
+    input.oninput = () => window.ravetPlugin.setNormalized ? window.ravetPlugin.setNormalized(p.key, Number(input.value))
+      : window.ravetPlugin.set(p.key, p.minimum + Number(input.value) * (p.maximum - p.minimum));
+    label.append(input, value); root.append(label);
+  }}
+}});
+window.ravetPlugin.on("values", () => {{
+  const info = window.ravetPlugin.info; if (!info) return;
+  for (const p of info.parameters) {{
+    const input = document.getElementById("p-" + p.key), value = document.getElementById("v-" + p.key);
+    if (!input) continue;
+    const n = window.ravetPlugin.normalized(p.key); if (typeof n === "number" && document.activeElement !== input) input.value = n;
+    const v = window.ravetPlugin.value(p.key); if (typeof v === "number") value.textContent = v.toFixed(3) + (p.unit ? " " + p.unit : "");
+  }}
+}});
+</script></body></html>"#
+    )
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn load(shared: &RunnerShared<impl PluginExport>, path: &Path) -> Result<(), Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => shared.load_state(&bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn save(shared: &RunnerShared<impl PluginExport>, path: &Path) -> Result<(), Error> {
+    let bytes = shared.save_state()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Write beside the file, then rename, so a crash never leaves half a state.
+    let temporary = path.with_extension("ravet.tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+/// Run product `P` as a standalone application on the main thread until its
+/// window closes. See the [module documentation](self).
+pub fn run<P: PluginExport>(options: RunnerOptions) -> Result<(), Error>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    let hidden = options.hidden;
+    run_with::<P>(options, |_| !hidden)
+}
+
+/// [`run`], calling `tick` after each pump; returning false ends the run as
+/// closing the window does.
+fn run_with<P: PluginExport>(
+    options: RunnerOptions,
+    mut tick: impl FnMut(&StandaloneWindow) -> bool,
+) -> Result<(), Error>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    let shared = RunnerShared::<P>::new()?;
+    let state_path = match &options.state_path {
+        Some(path) if path.as_os_str().is_empty() => None,
+        Some(path) => Some(path.clone()),
+        None => default_state_path(&shared.product),
+    };
+    if let Some(path) = &state_path
+        && let Err(error) = load(&shared, path)
+    {
+        eprintln!(
+            "{}: could not load {}: {error}",
+            shared.product.product().name(),
+            path.display()
+        );
+    }
+    let description = shared.product.product();
+    let editor = description.editor();
+    let (width, height) = editor.map_or((640.0, 420.0), |e| {
+        (f64::from(e.width), f64::from(e.height))
+    });
+    let window = StandaloneWindow::new(StandaloneOptions {
+        title: description.name().to_owned(),
+        width: width.clamp(320.0, 4096.0),
+        height: height.clamp(240.0, 4096.0),
+        lock_aspect_ratio: false,
+        io_settings: true,
+        hidden: options.hidden,
+    })?;
+    let fixed = options
+        .fixed_size
+        .unwrap_or(editor.is_none_or(|e| !e.resizable));
+    #[cfg(target_os = "macos")]
+    if fixed {
+        let (w, h) = (width.clamp(320.0, 4096.0), height.clamp(240.0, 4096.0));
+        window.set_content_constraints(ravet_webview::ContentConstraints::new(w, h, w, h));
+    }
+    let _ = fixed;
+    let html = crate::editor::page(&match editor {
+        Some(editor) => editor.html.to_owned(),
+        None => generic_page(&shared.product),
+    });
+    let assets: Vec<ravet_webview::Asset<'static>> = description
+        .editor_assets()
+        .iter()
+        .map(|asset| ravet_webview::Asset {
+            path: asset.path,
+            mime: asset.mime,
+            data: asset.data,
+        })
+        .collect();
+    let session = std::rc::Rc::new(std::cell::RefCell::new(Session::new(shared.clone())));
+    let callbacks = RunnerCallbacks {
+        session: session.clone(),
+        editor: crate::editor_host::bridge_for(shared.clone()),
+        polls: 0,
+    };
+    let view = window.embed_with_assets(&html, &assets, callbacks)?;
+    view.set_visible(true);
+    loop {
+        let open = window.pump(0.01);
+        shared.discard_edits();
+        if (!open && window.state().is_none_or(|state| state.closed)) || !tick(&window) {
+            break;
+        }
+    }
+    session.borrow_mut().stop();
+    drop(view);
+    if let Some(path) = &state_path {
+        save(&shared, path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

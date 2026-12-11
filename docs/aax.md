@@ -90,8 +90,12 @@ Behaviour:
 - **Processing.** The algorithm callback reads the host transport through
   `RavetAaxTransport`, converts MIDI input with `RavetAaxShortMidiInput` (raw
   short messages; when the strict preflight rejects a stream, for example one
-  containing SysEx, the complete short messages are kept and the rest skipped),
-  calls `process` and posts generated short MIDI messages to the output node.
+  containing SysEx, the complete short messages are kept and, for products that
+  [declare SysEx](plugin-export.md#sysex), SysEx packets become SysEx7 records,
+  continuing across blocks; while such a message is in progress the strict
+  preflight is skipped; the rest is skipped), calls `process` and posts
+  generated short MIDI messages, and SysEx as packets of up to four bytes, to
+  the output node.
   Frame counts above 1,024 and failed blocks are silenced. Denormal flushing and
   the product's automation and bypass policies stay inside the table.
 - **Latency.** `latency_changed` is read on the main thread; the audio thread
@@ -126,8 +130,8 @@ into `Contents/Resources/notices`, and installs nothing into host folders.
   `AAX_IEffectGUI` in a real off-screen `NSView`.
 - `ravet_aax_adapter_tests` (mock table only), which checks descriptors, field
   layout, parameter registration and text, host changes reaching the cache,
-  bypass, oversized blocks, MIDI in/out and the SysEx fallback, the latency
-  handshake, editor gestures, state bytes and recall, read-only reflection,
+  bypass, oversized blocks, MIDI in/out, the SysEx fallback and declared
+  SysEx across blocks, the latency handshake, editor gestures, state bytes and recall, read-only reflection,
   `editor_open`/`editor_idle`/`editor_close`, stereo and layout refusal.
 
 Neither is Avid's validator (DSH/`aaxval`, distributed to AAX developers under
@@ -181,9 +185,16 @@ record the validator version and results with the build.
   automation are not used.
 - `get_value` and `set_value` may be called from any thread; they touch only
   lock-free shared parameter state.
-- Generated MIDI is posted as short messages only; SysEx is neither delivered
-  nor generated.
-- No tail is reported: the AAX SDK 2.8 native interface has no tail property.
+- SysEx is carried only for products that declare it: incoming packets of up
+  to four bytes (a message may continue across blocks) reach the product as
+  SysEx7 records, and its messages go out as four-byte packets at their
+  offset. While a message is in progress the strict short-message check is
+  skipped, so a lone `F7` packet ends the message. Evidence: the adapter tests
+  pass on macOS arm64 (AAX SDK 2.10.0) and in a Windows x64 cross-build under
+  Wine (SDK 2.8), both with a synthetic host. No Pro Tools run has carried
+  SysEx.
+- No tail is reported: the AAX SDK native interface (2.8 and 2.10) has no tail
+  property.
 - Editors keep the product's size (no host-driven resizing). On Windows the
   editor opens in the host's `HWND` (WebView2; the WebView2 Runtime must be
   installed). `ravet_aax_check <bundle> --editor` opens each effect's editor

@@ -52,6 +52,93 @@ pub struct NotePorts {
     pub output: bool,
 }
 
+/// What the processor receives on its note input and may send on its note
+/// output; see [decision 0302](https://github.com/mo0kid/ravet/blob/main/docs/decisions/0302-expressive-note-models.md).
+///
+/// The export converts the host's notes, MIDI 1, MPE and MIDI 2.0 to the
+/// declared model before the processor runs, on the audio thread and without
+/// allocating. [`Product::with_raw_midi`] also delivers the original messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NoteModel {
+    /// MIDI 1 short messages ([`EventData::Midi`]), exactly as before 0.2.0.
+    /// The default.
+    ///
+    /// [`EventData::Midi`]: ravet_foundation::EventData::Midi
+    #[default]
+    Midi1 = 0,
+    /// Notes with identities ([`EventData::NoteWithId`]) and per-note
+    /// expressions at f64 ([`EventData::NoteExpression`]). MPE member channels
+    /// are already decoded. Channel-wide messages stay [`EventData::Midi`], or
+    /// [`EventData::Ump`] when they came from MIDI 2.0.
+    ///
+    /// [`EventData::NoteWithId`]: ravet_foundation::EventData::NoteWithId
+    /// [`EventData::NoteExpression`]: ravet_foundation::EventData::NoteExpression
+    /// [`EventData::Midi`]: ravet_foundation::EventData::Midi
+    /// [`EventData::Ump`]: ravet_foundation::EventData::Ump
+    Expressive = 1,
+    /// MIDI 2.0 channel voice messages as UMP ([`EventData::Ump`], message
+    /// type 4). MIDI 1 input is translated by the MIDI 2.0 specification's
+    /// default translation, so MPE stays on its member channels.
+    ///
+    /// [`EventData::Ump`]: ravet_foundation::EventData::Ump
+    Midi2 = 2,
+}
+
+/// The MPE zones a product expects, and the pitch bend ranges it assumes until
+/// the host says otherwise.
+///
+/// The lower zone has its master on channel 1 (zero-based 0) and members from
+/// channel 2 upwards; the upper zone has its master on channel 16 and members
+/// from channel 15 downwards. A host's MPE configuration message (RPN 6 on a
+/// master channel) and bend range messages (RPN 0) replace these values for
+/// the instance until it is reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MpeZones {
+    /// Member channels of the lower zone, 0 (no zone) to 15.
+    pub lower_members: u8,
+    /// Member channels of the upper zone, 0 (no zone) to 15.
+    pub upper_members: u8,
+    /// Member channel pitch bend range in semitones, 0 to 96. MPE's default is 48.
+    /// It is also the per-note pitch bend range assumed for MIDI 2.0 until the
+    /// host sends RPN 00/07, which the specification gives no default.
+    pub member_bend_range: u8,
+    /// Master channel pitch bend range in semitones, 0 to 96. MPE's default is 2.
+    pub master_bend_range: u8,
+}
+
+impl MpeZones {
+    /// No zones: notes and pitch bend are read as ordinary MIDI until a host
+    /// configures a zone.
+    pub const NONE: Self = Self {
+        lower_members: 0,
+        upper_members: 0,
+        member_bend_range: 48,
+        master_bend_range: 2,
+    };
+    /// A lower zone with all fifteen member channels, the usual MPE controller setup.
+    pub const LOWER: Self = Self {
+        lower_members: 15,
+        ..Self::NONE
+    };
+    /// Whether the zones fit the sixteen channels: both together use at most
+    /// fourteen member channels, and the ranges are at most 96 semitones.
+    pub const fn is_valid(self) -> bool {
+        let both = self.lower_members > 0 && self.upper_members > 0;
+        self.lower_members <= 15
+            && self.upper_members <= 15
+            && (!both || self.lower_members + self.upper_members <= 14)
+            && self.member_bend_range <= 96
+            && self.master_bend_range <= 96
+    }
+}
+
+impl Default for MpeZones {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// How a parameter behaves for hosts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterRole {
@@ -278,6 +365,10 @@ pub struct Product<'a> {
     layouts: &'a [AudioLayout],
     auxiliary_buses: &'a [AuxiliaryBus<'a>],
     notes: NotePorts,
+    note_model: NoteModel,
+    raw_midi: bool,
+    sysex: bool,
+    mpe: MpeZones,
     precision: Precision,
     parameters: &'a [Parameter<'a>],
     state: StateFormat,
@@ -437,6 +528,10 @@ impl<'a> Product<'a> {
                 input: matches!(category, Category::Instrument | Category::MidiEffect),
                 output: matches!(category, Category::MidiEffect),
             },
+            note_model: NoteModel::Midi1,
+            raw_midi: false,
+            sysex: false,
+            mpe: MpeZones::NONE,
             precision: Precision::F32,
             parameters: &[],
             state,
@@ -466,6 +561,46 @@ impl<'a> Product<'a> {
     }
     pub const fn with_notes(mut self, notes: NotePorts) -> Self {
         self.notes = notes;
+        self
+    }
+    /// The events the processor receives on its note input and sends on its
+    /// note output; see [`NoteModel`]. [`NoteModel::Midi1`] by default.
+    pub const fn with_note_model(mut self, model: NoteModel) -> Self {
+        self.note_model = model;
+        self
+    }
+    /// Also deliver the host's original MIDI 1 and UMP messages, before the
+    /// events converted from them and at the same frame offset. Changes
+    /// nothing with [`NoteModel::Midi1`].
+    pub const fn with_raw_midi(mut self, raw: bool) -> Self {
+        self.raw_midi = raw;
+        self
+    }
+    /// Carry MIDI System Exclusive messages on the note ports, in both
+    /// directions the product declares. Off by default: hosts' SysEx is then
+    /// dropped.
+    ///
+    /// SysEx travels as MIDI 2.0 SysEx7 packets ([`EventData::Ump`], message
+    /// type 3, group 0), whatever the [`NoteModel`]: one packet per six payload
+    /// bytes, without the `F0` and `F7` framing, in order and at the frame
+    /// offset where the message arrived. Reassemble them with
+    /// [`SysExAssembler`]; send them by splitting a message into
+    /// [`UmpSysExChunk`]s. Each format's adapter converts between these
+    /// packets and its own SysEx form. A message counts one event per packet
+    /// against the block's event limit; a message that does not fit is
+    /// dropped whole.
+    ///
+    /// [`EventData::Ump`]: ravet_foundation::EventData::Ump
+    /// [`SysExAssembler`]: ravet_foundation::SysExAssembler
+    /// [`UmpSysExChunk`]: ravet_foundation::UmpSysExChunk
+    pub const fn with_sysex(mut self, sysex: bool) -> Self {
+        self.sysex = sysex;
+        self
+    }
+    /// The MPE zones and bend ranges the product expects; see [`MpeZones`].
+    /// [`MpeZones::NONE`] by default.
+    pub const fn with_mpe(mut self, zones: MpeZones) -> Self {
+        self.mpe = zones;
         self
     }
     pub const fn with_precision(mut self, precision: Precision) -> Self {
@@ -559,6 +694,19 @@ impl<'a> Product<'a> {
     }
     pub const fn precision(&self) -> Precision {
         self.precision
+    }
+    pub const fn note_model(&self) -> NoteModel {
+        self.note_model
+    }
+    pub const fn raw_midi(&self) -> bool {
+        self.raw_midi
+    }
+    /// Whether the note ports carry SysEx; see [`Product::with_sysex`].
+    pub const fn sysex(&self) -> bool {
+        self.sysex
+    }
+    pub const fn mpe(&self) -> MpeZones {
+        self.mpe
     }
     pub fn parameters(&self) -> &'a [Parameter<'a>] {
         self.parameters
@@ -732,6 +880,15 @@ impl<'a> Product<'a> {
             }
             _ => {}
         }
+        if self.note_model != NoteModel::Midi1 && !self.notes.input && !self.notes.output {
+            return Err(ProductError::InvalidNoteModel);
+        }
+        if !self.mpe.is_valid() {
+            return Err(ProductError::InvalidMpeZones);
+        }
+        if self.sysex && !self.notes.input && !self.notes.output {
+            return Err(ProductError::SysExWithoutNotes);
+        }
         let identities = Identities::resolve(self)?;
         Ok(ResolvedProduct {
             product: *self,
@@ -825,6 +982,12 @@ pub enum ProductError {
     /// a declared maximum latency above
     /// [`MAXIMUM_BYPASS_LATENCY`](crate::policy::MAXIMUM_BYPASS_LATENCY).
     InvalidBypassPolicy,
+    /// [`NoteModel::Expressive`] or [`NoteModel::Midi2`] without a note input or output.
+    InvalidNoteModel,
+    /// The MPE zones overlap or a bend range is above 96 semitones; see [`MpeZones::is_valid`].
+    InvalidMpeZones,
+    /// [`Product::with_sysex`] without a note input or output.
+    SysExWithoutNotes,
 }
 impl core::fmt::Display for ProductError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

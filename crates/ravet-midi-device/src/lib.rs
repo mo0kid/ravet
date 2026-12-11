@@ -4,6 +4,9 @@
 //! handoff copies bounded messages without framework allocation or locks; native
 //! backend callbacks and output sends do not carry an audio-deadline guarantee.
 //! Timestamp origins are connection-local microseconds, not audio sample time.
+//! Each packet also records when it arrived on the process's monotonic clock
+//! ([`MidiPacket::received`]); [`MidiBlockClock`] maps arrival times to sample
+//! offsets of an audio block.
 //! Packet capture and pop never panic or allocate; see decision 0295.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -11,9 +14,39 @@ mod ump;
 pub use midir;
 use ravet_foundation::MidiMessage;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
+use std::time::{Duration, Instant};
+
+/// Process-wide origin of arrival times stored in packet slots.
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+/// Signed nanoseconds from [`epoch`], as stored bits: arrival times may
+/// precede the epoch, which is created on first use.
+fn since_epoch(instant: Instant) -> u64 {
+    let epoch = epoch();
+    let nanos = |d: Duration| d.as_nanos().min(i64::MAX as u128) as i64;
+    let signed = if instant >= epoch {
+        nanos(instant - epoch)
+    } else {
+        -nanos(epoch - instant)
+    };
+    signed as u64
+}
+fn from_epoch(bits: u64) -> Instant {
+    let signed = bits as i64;
+    let epoch = epoch();
+    if signed >= 0 {
+        epoch + Duration::from_nanos(signed as u64)
+    } else {
+        epoch
+            .checked_sub(Duration::from_nanos(signed.unsigned_abs()))
+            .unwrap_or(epoch)
+    }
+}
 pub use ump::{PreparedUmpInput, TimedUmp, UmpDelivery, UmpInputError, UmpProtocol, UmpReceiver};
 
 /// Maximum complete MIDI 1.0 packet, including SysEx start/end delimiters.
@@ -63,14 +96,65 @@ pub struct MidiPacket {
     pub timestamp_microseconds: u64,
     length: usize,
     bytes: [u8; MAXIMUM_PACKET_BYTES],
+    /// Signed nanoseconds from [`epoch`] at which the packet was captured.
+    arrival: u64,
 }
 impl MidiPacket {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
+    /// When the packet was captured, on the monotonic clock audio callbacks can
+    /// read with [`Instant::now`]. The backend callback's scheduling delay is
+    /// included; the connection-local timestamp is not used.
+    pub fn received(&self) -> Instant {
+        from_epoch(self.arrival)
+    }
+}
+
+/// Maps MIDI arrival times to sample offsets of one audio block, one block
+/// late: a block whose callback began at `callback` covers arrivals during the
+/// preceding block period, spread proportionally over its frames. Events keep
+/// their relative timing within a block instead of all landing at offset 0, at
+/// the cost of one block of added latency. Arrivals before the window map to
+/// offset 0 and arrivals after the callback began to the last frame. Copyable,
+/// no allocation; create one per audio callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MidiBlockClock {
+    start: Instant,
+    period: Duration,
+    frames: usize,
+}
+impl MidiBlockClock {
+    /// The clock for a block of `frames` at `sample_rate` Hz whose callback
+    /// began at `callback` (read with [`Instant::now`] at callback entry).
+    /// A nonpositive or nonfinite rate gives a clock that maps everything to 0.
+    pub fn new(callback: Instant, frames: usize, sample_rate: f64) -> Self {
+        let seconds = if sample_rate.is_finite() && sample_rate > 0.0 {
+            frames as f64 / sample_rate
+        } else {
+            0.0
+        };
+        let period = Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO);
+        Self {
+            start: callback.checked_sub(period).unwrap_or(callback),
+            period,
+            frames,
+        }
+    }
+    /// The nearest frame offset, 0..frames (0 for an empty block), for an
+    /// arrival time.
+    pub fn offset(&self, received: Instant) -> usize {
+        if self.frames == 0 || self.period.is_zero() {
+            return 0;
+        }
+        let elapsed = received.saturating_duration_since(self.start);
+        let fraction = elapsed.as_secs_f64() / self.period.as_secs_f64();
+        ((fraction * self.frames as f64).round() as usize).min(self.frames - 1)
+    }
 }
 struct Slot {
     timestamp: AtomicU64,
+    arrival: AtomicU64,
     length: AtomicUsize,
     bytes: [AtomicU8; MAXIMUM_PACKET_BYTES],
 }
@@ -124,6 +208,7 @@ impl PreparedMidiInput {
             slots: (0..capacity)
                 .map(|_| Slot {
                     timestamp: AtomicU64::new(0),
+                    arrival: AtomicU64::new(0),
                     length: AtomicUsize::new(0),
                     bytes: std::array::from_fn(|_| AtomicU8::new(0)),
                 })
@@ -143,7 +228,18 @@ impl PreparedMidiInput {
     }
     /// Reject malformed packets; when full drop the newest complete packet.
     /// No allocation, deallocation, locking, I/O, or timestamp scheduling.
+    /// The arrival time is the current [`Instant`].
     pub fn capture(&mut self, timestamp_microseconds: u64, bytes: &[u8]) -> CaptureStatus {
+        self.capture_received(timestamp_microseconds, bytes, Instant::now())
+    }
+    /// [`PreparedMidiInput::capture`] with an explicit arrival time, for
+    /// consumers that read the clock themselves and for tests.
+    pub fn capture_received(
+        &mut self,
+        timestamp_microseconds: u64,
+        bytes: &[u8],
+        received: Instant,
+    ) -> CaptureStatus {
         if validate_packet(bytes).is_err() {
             self.queue.invalid.fetch_add(1, Ordering::Relaxed);
             return CaptureStatus::Invalid;
@@ -162,6 +258,7 @@ impl PreparedMidiInput {
         slot.length.store(bytes.len(), Ordering::Relaxed);
         slot.timestamp
             .store(timestamp_microseconds, Ordering::Relaxed);
+        slot.arrival.store(since_epoch(received), Ordering::Relaxed);
         self.queue
             .head
             .0
@@ -187,6 +284,7 @@ impl MidiReceiver {
             timestamp_microseconds: slot.timestamp.load(Ordering::Relaxed),
             length,
             bytes: [0; MAXIMUM_PACKET_BYTES],
+            arrival: slot.arrival.load(Ordering::Relaxed),
         };
         for (target, source) in packet.bytes[..length].iter_mut().zip(&slot.bytes) {
             *target = source.load(Ordering::Relaxed);

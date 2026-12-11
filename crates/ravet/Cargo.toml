@@ -70,6 +70,7 @@ entitlement = ["data", "ravet-data/entitlement"]
 plugin-clap = ["plugin", "ravet-plugin/clap"]
 plugin-native = ["plugin", "ravet-plugin/native"]
 plugin-editor = ["plugin", "ravet-plugin/editor"]
+plugin-standalone = ["plugin", "ravet-plugin/standalone"]
 
 # ravet-graph
 convolution-transitions = ["graph", "ravet-graph/convolution-transitions"]

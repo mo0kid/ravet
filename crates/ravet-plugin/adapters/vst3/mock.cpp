@@ -185,9 +185,18 @@ void idle(void* p) {
         s.edits = {{RAVET_PLUGIN_EDIT_BEGIN, 0, 0.}, {RAVET_PLUGIN_EDIT_VALUE, 0, 1.5}, {RAVET_PLUGIN_EDIT_END, 0, 0.}};
     }
 }
+// MIDI 1 unless built with RAVET_VST3_MOCK_EXPRESSIVE (for validator runs);
+// contracts switch the model for their note expression checks.
+#ifdef RAVET_VST3_MOCK_EXPRESSIVE
+RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_EXPRESSIVE, 0, 15, 0, 48, 2, 1};
+#else
+RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 48, 2, 1};
+#endif
+uint32_t noteOutput = RAVET_PLUGIN_NOTE_OUTPUT_MIDI1;
+int32_t setNoteOutput(void*, uint32_t target) { if (target > RAVET_PLUGIN_NOTE_OUTPUT_UMP) return 1; noteOutput = target; return 0; }
 const RavetPluginEntryV1 table = {1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, text, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits, open, resize, close, idle,
-    preparePrecision, process64};
+    preparePrecision, process64, &notes, setNoteOutput};
 } // namespace ravet_mock
 extern "C" const RavetPluginEntryV1* ravet_plugin_v1() { return &ravet_mock::table; }

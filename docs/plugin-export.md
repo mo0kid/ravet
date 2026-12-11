@@ -207,6 +207,154 @@ activation, so `Both` products process f32 in CLAP. Hosting a non-f32 export in
 process names the kernel: `ClapPlugin<P, Kernel<{ precision_code(&P::PRODUCT) }>>`.
 The design is [decision 0299](decisions/0299-configurable-export-precision.md).
 
+### Note models: MPE and MIDI 2.0
+
+`Product::with_note_model` chooses what the processor receives on its note
+input. The export converts the host's notes, MIDI 1, MPE and MIDI 2.0 before
+the processor runs:
+
+| `NoteModel` | Processor receives |
+|---|---|
+| `Midi1` (default) | MIDI 1 short messages (`EventData::Midi`), as before 0.2.0 |
+| `Expressive` | `NoteWithId` notes and `NoteExpression` per-note values at f64, with MPE decoded; other channel messages as `Midi`, or `Ump` when they came from MIDI 2.0 |
+| `Midi2` | MIDI 2.0 channel voice messages (`EventData::Ump`, message type 4); MIDI 1 is translated by the MIDI 2.0 default translation |
+
+```rust
+const PRODUCT: Product<'static> = Product::new(/* ... */ Category::Instrument, STATE)
+    .with_note_model(NoteModel::Expressive)
+    .with_mpe(MpeZones::LOWER);
+```
+
+- **Identities.** Host note IDs (CLAP) are kept. Notes that arrive as MIDI get
+  an ID from a per-instance counter that starts at 0 and skips held IDs. At
+  most 256 notes are tracked; when more are held, the oldest is forgotten.
+- **MPE.** `MpeZones` declares the zones and bend ranges (MPE's defaults are 48
+  semitones on members and 2 on the master). On member channels, pitch bend
+  becomes the tuning expression in semitones, channel pressure becomes pressure
+  and CC 74 becomes brightness, for every held note on that channel. A note that
+  starts on a member channel first receives the channel's current values. A
+  host's RPN 6 on a master channel configures a zone, and RPN 0 sets a bend
+  range, for the instance until it is reset.
+- **MIDI 2.0 into `Expressive`.** Velocities and values keep their resolution
+  (16-bit velocity / 65535, 32-bit values / 0xFFFFFFFF). Per-note pitch bend
+  uses RPN 00/07, the per-note pitch bend sensitivity, which the specification
+  gives no default; until the host sends it, RAVET assumes the member bend
+  range. Registered per-note controllers 10, 11, 74 and 77 become pan,
+  expression, brightness and vibrato. Other per-note controllers arrive as UMP.
+- **`Midi2`.** MIDI 1 values are upscaled with the specification's
+  Min-Center-Max method. A note-on with velocity 0 becomes a note-off with
+  velocity 0x8000. RPN and NRPN sequences become one registered or assignable
+  controller; a data entry without its LSB is sent at the end of the block.
+  Bank select is carried by the next program change. Host notes and note
+  expressions become per-note messages: tuning becomes per-note pitch bend,
+  pressure becomes poly pressure, and the others become registered per-note
+  controllers. Volume, and tuning beyond the per-note range, are dropped and
+  counted.
+- **Raw messages.** `with_raw_midi(true)` also delivers each converted MIDI or
+  UMP message unchanged, just before the events made from it. A message that
+  is not converted is always delivered once, unchanged.
+
+Converted events count toward the block's 1,024-event limit; a block whose
+conversion exceeds it is rejected and silenced. Conversion allocates nothing
+while processing.
+
+**Output.** Events the processor generates go to CLAP unchanged: an
+`Expressive` product's notes and note expressions become CLAP note events and
+expressions (its output port offers the CLAP and MIDI dialects), and a `Midi2`
+product's UMP becomes CLAP MIDI2 events. The native table converts output for
+the adapter, which chooses the target with `set_note_output` before preparing:
+VST3 asks for note events, AUv2 asks for UMP for `Midi2` products when the
+host provides an event-list callback, and everything else (AAX, LV2, other
+AUv2 cases) gets MIDI 1, the default:
+
+- notes become note on/off, with MPE member channels when the product declares
+  zones (a free member channel used longest ago, else the one used longest
+  ago); the MPE configuration message for the declared zones comes first after
+  preparation or reset;
+- expressions for a note on a member channel become channel messages (tuning
+  becomes pitch bend over the member bend range, pressure channel pressure,
+  brightness CC 74, pan CC 10, expression CC 11, vibrato CC 77); elsewhere only
+  pressure is representable, as poly pressure;
+- `Midi2` output follows the MIDI 2.0 default translation to MIDI 1 (high bits
+  kept, a velocity that becomes 0 sent as 1, controllers as four-message RPN or
+  NRPN, bank and program as three messages);
+- velocities round to the nearest step, and a note-on never rounds to 0.
+
+For **note events** (VST3), MIDI 1 and MIDI 2.0 notes become notes with
+identities and per-note data becomes expressions: pressure is scoped to the
+note's channel, key and identity (VST3 sends it as poly pressure), the other
+expressions to the identity alone, which VST3 sends as note expressions. Scoped
+note-offs and chokes become note-offs; unconverted MIDI 1 stays MIDI 1. For
+**UMP** (AUv2 event lists), notes and expressions become MIDI 2.0 messages and
+MIDI 1 follows the default translation.
+
+Volume, out-of-range tuning, per-note MIDI 2.0 messages and expressions for
+notes that are not sounding are dropped and counted. Note-end notifications are
+CLAP-only and are dropped silently. A block whose converted output does not fit
+the output capacity delivers no generated events.
+
+**Formats.**
+
+| Format | Input reaching the converter | Host-facing support |
+|---|---|---|
+| CLAP | CLAP notes and note expressions, MIDI, MIDI2 | Dialects per model on both ports |
+| VST3 | Note events with IDs and tuning, note expressions, poly pressure, MIDI controllers | `INoteExpressionController` (volume, pan, tuning, vibrato, expression, brightness) and `INoteExpressionPhysicalUIMapping` (X → tuning, Y → brightness) for non-MIDI 1 products; output as note events and note expressions |
+| AUv2 | MIDI 1, and MIDI event lists (UMP) | `SupportsMPE` for non-MIDI 1 products; for `Midi2` products `AudioUnitMIDIProtocol` = MIDI 2.0 (AudioToolbox then delivers even MIDI 1 input as MIDI 2.0 event lists) and output through `MIDIOutputEventListCallback`, which AudioToolbox bridges to a legacy MIDI output callback |
+| AAX, LV2 | MIDI 1 on all 16 channels | MPE over MIDI 1; no MIDI 2.0 claim |
+
+The native table carries the declaration in `RavetPluginEntryV1::notes`
+(`RavetPluginNotesV1`), present when `byte_size` covers it
+(`RAVET_PLUGIN_ENTRY_HAS(entry, notes)`); older tables are MIDI 1. Beside it,
+`set_note_output` chooses the output target (`RavetPluginNoteOutputV1`).
+[`examples/mpe-synth-plugin`](examples.md#mpe-sine-instrument) is an
+`Expressive` instrument for host checks. No host or DAW has been tested yet.
+The design is [decision 0302](decisions/0302-expressive-note-models.md).
+
+### SysEx
+
+A product that declares `with_sysex(true)` receives and sends MIDI System
+Exclusive on its note ports, in every format and with every note model:
+
+```rust
+const PRODUCT: Product<'static> = Product::new(/* ... */)
+    .with_notes(NotePorts { input: true, output: true })
+    .with_sysex(true);
+```
+
+SysEx reaches the processor as MIDI 2.0 SysEx7 packets: `EventData::Ump` with
+message type 3 and group 0, six payload bytes each, without `F0` and `F7`, in
+order at the frame where the message arrived. Reassemble them with
+`ravet_foundation::SysExAssembler`; send a message by pushing its
+`UmpSysExChunk` packets (Complete, or Start, Continue… End) to the output
+events. Each adapter converts between these packets and its format's SysEx:
+
+| Format | Input | Output |
+|---|---|---|
+| CLAP | `clap_event_midi_sysex` on the note port; MIDI 2.0 SysEx7 events | `clap_event_midi_sysex`, one per whole message |
+| VST3 | `kDataEvent` (`kMidiSysEx`) | `kDataEvent`, one per whole message |
+| AUv2 | `MusicDeviceSysEx` and SysEx in MIDI packet lists (offset 0); SysEx7 in MIDI event lists | a MIDI packet list per message after the block's short messages; SysEx7 in event lists for `Midi2` products with UMP output |
+| LV2 | `midi:MidiEvent` atoms starting with `F0` | `midi:MidiEvent` atoms |
+| AAX | packets of up to four bytes, as a stream that may span blocks | packets of up to four bytes at the message's offset |
+
+Limits:
+
+- A message takes one event per packet from the block's event limit (1,024 in
+  the adapters, `ravet_clap::MAXIMUM_EVENTS` in CLAP). A message that does not
+  fit, or has a data byte above 127, is dropped whole.
+- Output messages are reassembled in a fixed 64 KiB area per block; larger,
+  malformed or out-of-order output is dropped and counted.
+- Without `with_sysex`, hosts' SysEx is dropped and a product's SysEx7 output
+  is not sent. The standalone runner does not carry SysEx yet.
+- Offline evidence only: unit tests on macOS and Linux, an in-process CLAP
+  host, the VST3, AUv2 and LV2 mock contracts, the shared C++ helper's tests
+  and the AAX adapter tests on macOS and in a Windows cross-build under Wine
+  (synthetic host). No host, DAW or hardware run.
+
+The table declares the flag in `RavetPluginNotesV1::sysex`
+(`ravet_plugin_sysex(entry)` in C); adapters use the SDK-independent
+`RavetNativeSysEx.hpp` to split and reassemble. The design is
+[decision 0304](decisions/0304-sysex-in-plugin-exports.md).
+
 ### Denormal guard
 
 Every export wraps the policy processor in `ravet_native_dsp::DenormalProcessor`
@@ -281,7 +429,7 @@ impl PluginExport for MyPlugin {
   the instance. Processors and the instance share it without blocking the
   audio thread (for example with `try_lock` or lock-free mailboxes).
 - **Extra state.** `save_extra` fills the envelope's extra data (at most
-  16 MiB) on every save. `load_extra` runs after `migrate_state` or
+  256 MiB) on every save. `load_extra` runs after `migrate_state` or
   `import_state` and before the parameter values are applied, and an error
   rejects the whole state. State without extra data, including state saved
   before the product had any, passes an empty slice.
@@ -342,7 +490,15 @@ The `clap` feature (`plugin-clap` on the umbrella crate) builds the CLAP side:
 
 Limits for now:
 
-- Only the first declared layout is used (no audio-port configurations).
+- Products with several declared layouts offer them as CLAP audio-port
+  configurations (`audio-ports-config` and `audio-ports-config-info`), named
+  "Mono", "Stereo" or "<in> in, <out> out". The host selects one while the
+  plug-in is inactive; the first layout is the default, and the choice is not
+  saved with the state. Single-layout products offer neither extension.
+  Evidence: an in-process host test, and clap-validator's
+  `layout-audio-ports-config` test on the Delay; no host run. LV2 has no
+  equivalent and exports the first layout only
+  ([decision 0305](decisions/0305-lv2-first-layout.md)).
 - `Both` products process f32; see [processing precision](#processing-precision).
 - Floating editor windows are not offered, and the CLAP `set_scale` hint is
   accepted but not applied (see [editors](#editors) for the Windows DPI limit).
@@ -424,6 +580,48 @@ unsigned `.aaxplugin` on macOS and Windows from the product's table
 <external AAX SDK>`, or `--package <crate>` for another product crate. Vendors
 sign (PACE-wrap) their own builds. See [AAX](aax.md#generic-aax-adapter-010) for
 what maps where, the Windows commands, checks and limits.
+
+## Standalone runner
+
+With the `standalone` feature, `ravet_plugin::standalone::run::<P>(RunnerOptions)`
+runs a product as a desktop application on the main thread until its window
+closes ([decision 0303](decisions/0303-standalone-runner.md)):
+
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ravet_plugin::standalone::run::<MyPlugin>(Default::default())
+}
+```
+
+- **Window.** A `StandaloneWindow` named after the product (so the macOS menu
+  reads "Quit <product>") shows the product's editor, with its assets, or a
+  generated page with a slider per visible parameter. Products whose editor is
+  not resizable get a fixed-size window on macOS (`RunnerOptions::fixed_size`
+  overrides this).
+- **Settings popup.** The runner lists devices with `IoInventory::scan` (also
+  usable on its own) and answers the popup's actions. Start opens the selected
+  output, or a clocked duplex stream with an input, at the chosen rate and
+  buffer size; the product's main channels map in order onto the selected
+  device channels, and a mono product feeds every selected channel. A rate the
+  device refuses is reported with `sample_rate_mismatch`.
+- **Processing.** The callback runs the product's processor wrapped as in the
+  plug-in exports (policies, note model, denormal guard). Editor edits reach
+  the processor at the next block. MIDI inputs are placed at the offsets their
+  arrival times map to, one block late (`MidiBlockClock`). Generated MIDI goes
+  to the selected MIDI outputs through a sender thread, without its offsets.
+- **Engine ownership.** The product instance outlives streams; each Start
+  prepares a fresh processor from it, and Stop drops it with the stream. The
+  callback takes no locks and allocates nothing.
+- **State.** Loaded at launch and saved on quit at
+  `<data directory>/RAVET/<plugin ID>/state.ravet` (`default_state_path`;
+  `RunnerOptions::state_path` changes or, when empty, disables it).
+- **Fixtures.** `check_hidden::<P>(scripts, timeout)` runs the window hidden,
+  without devices or saved state, until each script evaluates truthy.
+
+Limits: f32 processing only (`Processor<f32>` is required), no auxiliary buses,
+no file dialogs, and macOS-only evidence; Windows and Linux have not been built
+or run. `examples/mpe-synth-plugin` has a `standalone` feature and binary
+(`ravet-mpe-synth`, with `--check` and `--check-audio` fixtures).
 
 ## Robustness at the host boundary
 
@@ -533,7 +731,7 @@ derivation, which never changes within a major version.
 
 `ravet_plugin::state` defines one little-endian envelope for every format:
 magic `RAVETSTA`, envelope version, product tag and state version, parameter
-ID/value pairs and optional product extra data (up to 16 MiB), written by the
+ID/value pairs and optional product extra data (up to 256 MiB), written by the
 product's [instance](#instance-state-and-editor-sessions). Read-only
 parameters are not saved.
 

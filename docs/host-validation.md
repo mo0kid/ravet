@@ -393,6 +393,27 @@ Format tests independently check MIDI output bytes/offsets; REAPER's audio
 render alone cannot exclude host MIDI-through. No physical MIDI device,
 editor or live callback deadline is qualified by this fixture.
 
+## MPE member channels
+
+`tools/reaper-validation/mpe.py` reuses the same disposable runner for
+[RAVET MPE Synth](examples.md#mpe-sine-instrument), which declares the
+expressive note model with a lower MPE zone. Its generated MIDI item plays A4 on
+member channel 2 and A3 on member channel 3 from 0.2 to 1.8 seconds, and bends
+channel 2 by +2048 (about +12 semitones over the 48-semitone member range) at
+1 second. `mpe_checks.py` measures single-bin DFT amplitudes over 0.4–0.9 s and
+1.2–1.7 s: A3 must stay at 220 Hz throughout, A4 must sound at 440 Hz and then
+only at the bent frequency, and absent frequencies must stay below 0.005. A
+channel bend that moved both notes therefore fails.
+
+```sh
+python3 tools/reaper-validation/mpe.py --format clap \
+  --bundle target/plugins/debug/ravet-mpe-synth-plugin.clap --reaper /path/to/reaper
+# --format vst3 or lv2 with that format's bundle for the other cases.
+```
+
+The harness and its synthetic check tests exist; no REAPER run is recorded yet.
+Only native macOS/Linux CLAP, VST3 and LV2 runs are provided.
+
 ## macOS Rosetta 2
 
 `delay.py --arch x86_64` launches the selected REAPER executable with

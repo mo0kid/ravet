@@ -176,7 +176,9 @@ custom editor, polyphony or live deadline.
   precisions ([processing precision](plugin-export.md#processing-precision),
   0.2.0 prototype). f64 has offline evidence only: in-process CLAP, native
   table and VST3 adapter contract tests on macOS arm64. No host has run it.
-  CLAP and LV2 use the first declared layout.
+  CLAP hosts may select any declared layout through audio-port configurations
+  (0.2.0 prototype, in-process host test only); LV2 uses the first declared
+  layout.
   Generic auxiliary buses and sidechains have offline evidence only (unit
   tests, mocks, the VST3 SDK validator and auval on mocks); no host above has
   exercised them. This page does not qualify the separate f64/auxiliary

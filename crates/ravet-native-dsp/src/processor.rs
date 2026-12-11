@@ -60,6 +60,17 @@ impl<P> DenormalProcessor<P> {
     pub fn processor(&self) -> &P {
         &self.processor
     }
+    /// Mutable access to the child while it is stopped and unprepared (before
+    /// the first prepare, or after deactivate), for configuration that must
+    /// precede preparation. `None` while prepared, in a manual session or with
+    /// uncertain ownership.
+    pub fn processor_mut(&mut self) -> Option<&mut P> {
+        if self.config.is_some() || self.session || self.uncertain {
+            None
+        } else {
+            Some(&mut self.processor)
+        }
+    }
     pub fn first_native_error(&self) -> Option<DenormalError> {
         self.first_error
     }

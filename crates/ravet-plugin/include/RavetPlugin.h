@@ -54,6 +54,38 @@ enum RavetPluginPrecisionV1 {
     RAVET_PLUGIN_PRECISION_BOTH = 2  /* the host's precision */
 };
 
+/* What the product's processor receives on its note input (decision 0302).
+   Conversion happens inside the table: adapters pass the host's events as
+   they arrive. */
+enum RavetPluginNoteModelV1 {
+    RAVET_PLUGIN_NOTE_MODEL_MIDI1 = 0,      /* MIDI 1 short messages (default) */
+    RAVET_PLUGIN_NOTE_MODEL_EXPRESSIVE = 1, /* notes with IDs and per-note expressions */
+    RAVET_PLUGIN_NOTE_MODEL_MIDI2 = 2       /* MIDI 2.0 channel voice UMP */
+};
+
+/* The product's note model and MPE zones (0.2.0). Adapters use it to offer
+   per-note data to the host: VST3 note IDs and note expressions, the AUv2 MPE
+   property and MIDI event lists. Member counts are 0..15 (both zones together
+   at most 14); bend ranges are semitones, 0..96.
+   sysex: 1 when the product carries SysEx. Adapters then pass host SysEx as
+   RAVET_NATIVE_UMP SysEx7 packets (message type 3, group 0, two words, six
+   payload bytes each, F0/F7 removed; RavetNativeSysEx.hpp splits them) and
+   send the product's SysEx7 packets to the host as whole messages. */
+typedef struct RavetPluginNotesV1 {
+    uint32_t model;               /* RavetPluginNoteModelV1 */
+    uint32_t raw_midi;            /* 1: converted originals are also delivered */
+    uint32_t lower_members, upper_members;
+    uint32_t member_bend_range, master_bend_range;
+    uint32_t sysex;
+} RavetPluginNotesV1;
+
+/* Where a product's generated note events go (set_note_output). */
+enum RavetPluginNoteOutputV1 {
+    RAVET_PLUGIN_NOTE_OUTPUT_MIDI1 = 0,       /* RAVET_NATIVE_MIDI only (default) */
+    RAVET_PLUGIN_NOTE_OUTPUT_NOTE_EVENTS = 1, /* notes with IDs, expressions, MIDI (VST3) */
+    RAVET_PLUGIN_NOTE_OUTPUT_UMP = 2          /* RAVET_NATIVE_UMP (AUv2 event lists) */
+};
+
 enum RavetPluginCategoryV1 {
     RAVET_PLUGIN_EFFECT = 0,
     RAVET_PLUGIN_INSTRUMENT = 1,
@@ -262,7 +294,39 @@ typedef struct RavetPluginEntryV1 {
                          uint32_t frames, const RavetNativeEventV1 *input, uint32_t input_count,
                          const RavetNativeTransportV1 *transport, RavetNativeEventV1 *output,
                          uint32_t output_capacity, RavetNativeProcessorResultV1 *result);
+
+    /* ---- Note model (0.2.0) ----
+       Present when byte_size >= offsetof(RavetPluginEntryV1, notes) +
+       sizeof(void *); treat earlier tables as RAVET_PLUGIN_NOTE_MODEL_MIDI1
+       without zones. Never NULL when present.
+       Input: pass notes with host IDs as RAVET_NATIVE_NOTE_ON_WITH_ID /
+       RAVET_NATIVE_NOTE_OFF_WITH_ID, note expressions as
+       RAVET_NATIVE_NOTE_EXPRESSION, MIDI as RAVET_NATIVE_MIDI and UMP as
+       RAVET_NATIVE_UMP; the table converts them to the model. Products with
+       RAVET_PLUGIN_NOTE_MODEL_MIDI1 receive MIDI only, so adapters keep
+       sending MIDI for them. Output: by default the table converts generated
+       events to MIDI 1 (RAVET_NATIVE_MIDI), with MPE member channels for
+       per-note expressions, so adapters deliver MIDI only. */
+    const RavetPluginNotesV1 *notes;
+    /* set_note_output (MAIN, processing stopped; present with notes): choose
+       what generated events the table returns, as RavetPluginNoteOutputV1:
+       MIDI1 (default); NOTE_EVENTS: RAVET_NATIVE_NOTE_ON/OFF_WITH_ID,
+       RAVET_NATIVE_NOTE_EXPRESSION (pressure scoped to channel, key and ID;
+       the others to the ID alone) and RAVET_NATIVE_MIDI; UMP: RAVET_NATIVE_UMP.
+       It deactivates a prepared instance; prepare again before processing.
+       Products with RAVET_PLUGIN_NOTE_MODEL_MIDI1 output unchanged events
+       whatever the choice. Returns 1 for an unknown target. */
+    int32_t (*set_note_output)(void *instance, uint32_t target);
 } RavetPluginEntryV1;
+
+/* Whether a table of byte_size has the member `field` (a function or pointer). */
+#define RAVET_PLUGIN_ENTRY_HAS(entry, field) \
+    ((entry)->byte_size >= offsetof(RavetPluginEntryV1, field) + sizeof(void *))
+
+/* Whether the product carries SysEx (RavetPluginNotesV1::sysex). */
+static inline int ravet_plugin_sysex(const RavetPluginEntryV1 *entry) {
+    return RAVET_PLUGIN_ENTRY_HAS(entry, notes) && entry->notes && entry->notes->sysex;
+}
 
 /* The smallest valid table: version 1 as built before 0.2.0, ending at
    editor_idle. Adapters accept byte_size >= this and read the host sample

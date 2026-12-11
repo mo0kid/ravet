@@ -16,6 +16,7 @@
 // passed to the table never overlap. The same applies to main-bus ports.
 #include "RavetLv2Product.hpp"
 #include "RavetNativeMidiOutput.hpp"
+#include "RavetNativeSysEx.hpp"
 
 #include "lv2/atom/atom.h"
 #include "lv2/atom/util.h"
@@ -165,6 +166,11 @@ struct Instance {
     std::vector<float> discard;
     std::vector<RavetNativeEventV1> events, output, midi;
     uint32_t midiCount = 0;
+    // SysEx for products that declare it: host messages become SysEx7 records,
+    // the product's records become whole midi:MidiEvent messages.
+    bool sysex = false;
+    ravet::native::SysExInput sysexIn;
+    std::unique_ptr<ravet::native::SysExOutput<>> sysexOut;
     struct Position { uint32_t offset; Clock clock; };
     std::array<Position, maxPositions> positions{};
     uint32_t positionCount = 0;
@@ -256,6 +262,8 @@ LV2_Handle instantiate(const LV2_Descriptor *, double rate, const char *, const 
         self->events.assign(maxEvents, RavetNativeEventV1{});
         self->output.assign(maxEvents, RavetNativeEventV1{});
         self->midi.assign(maxEvents, RavetNativeEventV1{});
+        self->sysex = ravet_plugin_sysex(entry) != 0;
+        if (self->sysex) self->sysexOut = std::make_unique<ravet::native::SysExOutput<>>();
         self->plugin = entry->create();
         if (!self->plugin) return nullptr;
     } catch (...) {
@@ -336,7 +344,9 @@ void applyPosition(const Uris &u, const LV2_Atom_Object *object, Clock &clock) {
 uint32_t midiLength(uint8_t status) { return ravet::native::midi_output_detail::length(status); }
 
 // Collect MIDI and time:Position events from the input sequence. Malformed
-// MIDI (SysEx, running status, wrong length) is skipped, not fatal.
+// MIDI (running status, wrong length) is skipped, not fatal; SysEx is kept only
+// for products that declare it, as SysEx7 records (dropped whole when the
+// block's events are full).
 void readEvents(Instance &self, uint32_t frames) {
     self.midiCount = 0;
     self.positionCount = 0;
@@ -354,8 +364,13 @@ void readEvents(Instance &self, uint32_t frames) {
         offset = std::max(offset, previous);
         previous = offset;
         if (event->body.type == u.midiEvent) {
-            if (!notes || event->body.size < 1 || event->body.size > 3 || self.midiCount == maxEvents) continue;
             const auto *bytes = reinterpret_cast<const uint8_t *>(LV2_ATOM_BODY_CONST(&event->body));
+            if (notes && self.sysex && event->body.size >= 1 && bytes[0] == 0xf0) {
+                self.midiCount += self.sysexIn.message(bytes, event->body.size, offset, self.midi.data() + self.midiCount,
+                                                       maxEvents - self.midiCount);
+                continue;
+            }
+            if (!notes || event->body.size < 1 || event->body.size > 3 || self.midiCount == maxEvents) continue;
             const uint32_t size = event->body.size;
             if (midiLength(bytes[0]) != size) continue;
             bool valid = true;
@@ -509,7 +524,17 @@ void run(LV2_Handle handle, uint32_t frames) {
                 if (code != 0 || result.status != 0) {
                     if (length) silenceOutputs(*self, start, length);
                 } else if (self->midiOut >= 0) {
+                    if (self->sysexOut) self->sysexOut->begin();
                     for (uint32_t i = 0; i < result.event_count && i < capacity; ++i) {
+                        if (self->sysexOut) {
+                            const auto sysex = self->sysexOut->push(self->output[i]);
+                            if (sysex == ravet::native::SysExOutput<>::kReady) {
+                                const auto message = self->sysexOut->last();
+                                if (message.offset < std::max(length, 1u))
+                                    writer.write(start + message.offset, message.data, message.size, self->uris.midiEvent);
+                            }
+                            if (sysex != ravet::native::SysExOutput<>::kNotSysEx) continue;
+                        }
                         ravet::native::NativeMidiMessage message{};
                         if (ravet::native::nativeMidiOutput(self->output[i], length, message))
                             writer.write(start + message.offset, message.bytes.data(), message.size, self->uris.midiEvent);

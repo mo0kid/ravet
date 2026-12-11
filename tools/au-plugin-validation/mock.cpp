@@ -18,9 +18,19 @@ struct Instance {
     std::array<RavetPluginEditV1, 3> edits{};
     uint32_t editCount = 0;
 };
+std::array<RavetNativeEventV1, 8> umps{};
+std::atomic<uint32_t> noteOutput{RAVET_PLUGIN_NOTE_OUTPUT_MIDI1};
+std::atomic<uint32_t> umpCount{0};
 std::atomic<uint32_t> live{0}, opened{0}, closed{0}, idle{0}, threadFaults{0}, transportCalls{0}, processCalls{0};
 void mainThread() { if (!pthread_main_np()) ++threadFaults; }
-#if RAVET_MOCK_STEMS
+#if RAVET_MOCK_MIDI2
+// A MIDI 2.0 instrument: asks for MIDI 2.0 event lists and records the UMP it receives.
+constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
+const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
+constexpr const char *name = "RAVET AU TEST MIDI 2", *id = "org.ravet.test.auv2.midi2";
+constexpr uint32_t subtype = 0x52763231;
+constexpr uint32_t noteModel = RAVET_PLUGIN_NOTE_MODEL_MIDI2;
+#elif RAVET_MOCK_STEMS
 // An instrument with sixteen stereo output-only buses (output elements 1..16).
 constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
 const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
@@ -179,6 +189,14 @@ int32_t process(void *p, const RavetNativeProcessorBusV1 *bus, uint32_t count, u
                 s.values[i] = e.value;
                 if (i == 2) s.changed = true;
             } else if (e.kind == RAVET_NATIVE_MIDI && result->event_count < capacity) out[result->event_count++] = e;
+            // SysEx7 records (every mock declares SysEx) are echoed in any output mode.
+            else if (e.kind == RAVET_NATIVE_UMP && e.words[0] >> 28 == 3) {
+                if (result->event_count < capacity) out[result->event_count++] = e;
+            } else if (e.kind == RAVET_NATIVE_UMP) {
+                const auto n = umpCount.load(); if (n < umps.size()) umps[n] = e; umpCount = n + 1;
+                // In UMP output mode the MIDI 2.0 mock echoes what it receives.
+                if (noteOutput == RAVET_PLUGIN_NOTE_OUTPUT_UMP && result->event_count < capacity) out[result->event_count++] = e;
+            }
         }
         const float gain = s.values[1] >= .5 ? 1.f : float(s.values[0].load());
         auto outputs = static_cast<float *const *>(bus->outputs);
@@ -230,12 +248,25 @@ void editorIdle(void *p) {
         s.editCount = 3;
     }
 }
+#if !RAVET_MOCK_MIDI2
+constexpr uint32_t noteModel = RAVET_PLUGIN_NOTE_MODEL_MIDI1;
+#endif
+const RavetPluginNotesV1 notes{noteModel, 0, 0, 0, 48, 2, 1};
+int32_t setNoteOutput(void *, uint32_t target) {
+    mainThread(); if (target > RAVET_PLUGIN_NOTE_OUTPUT_UMP) return 1; noteOutput = target; return 0;
+}
+// No precision functions: adapters treat their null entries as f32 only.
 const RavetPluginEntryV1 entry{1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, format, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits,
-    editorOpen, editorResize, editorClose, editorIdle};
+    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput};
 }
 extern "C" const RavetPluginEntryV1 *ravet_plugin_v1() { return &entry; }
+// The UMP events received so far (at most 8 kept); returns how many arrived.
+extern "C" uint32_t ravet_au_mock_note_output() { return noteOutput; }
+extern "C" uint32_t ravet_au_mock_umps(RavetNativeEventV1 *out) {
+    const auto n = umpCount.load(); for (uint32_t i = 0; i < n && i < umps.size(); ++i) out[i] = umps[i]; return n;
+}
 extern "C" void ravet_au_mock_stats(uint32_t *stats) {
     stats[0] = live; stats[1] = opened; stats[2] = closed; stats[3] = idle; stats[4] = threadFaults; stats[5] = transportCalls; stats[6] = processCalls;
 }

@@ -38,6 +38,21 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   [plug-in export](docs/plugin-export.md#instance-state-and-editor-sessions)
   and [decision 0300](docs/decisions/0300-plugin-instance-state.md).
 
+- Plug-in products choose a note model with `Product::with_note_model`:
+  `NoteModel::Midi1` (the default, unchanged), `Expressive` (notes with
+  identities and f64 per-note expressions, MPE decoded) or `Midi2` (MIDI 2.0
+  channel voice UMP). `Product::with_mpe(MpeZones)` declares MPE zones and bend
+  ranges, and `Product::with_raw_midi` also delivers the original messages.
+  Conversion is in the new `ravet_plugin::notes` module, for input and
+  generated output. CLAP carries each model natively on both note ports. The
+  native table converts output to MIDI 1, with MPE member channels for per-note
+  expressions. VST3 products offer note expressions
+  (`INoteExpressionController`, `INoteExpressionPhysicalUIMapping`) and send
+  note events and note expressions. AUv2 products announce MPE, and `Midi2`
+  products take and send MIDI 2.0 event lists. See
+  [plug-in export](docs/plugin-export.md#note-models-mpe-and-midi-20) and
+  [decision 0302](docs/decisions/0302-expressive-note-models.md).
+
 - Plug-in products choose their processing precision with
   `Product::with_precision`: `F32` (the default), `F64` or `Both`.
   `export_plugin!` checks that the processor implements it.
@@ -63,7 +78,55 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   [plug-in export](docs/plugin-export.md#auxiliary-buses-and-sidechains) and
   [decision 0298](docs/decisions/0298-plugin-auxiliary-buses.md).
 
+- `RavetPlugin.h`: `RavetPluginEntryV1` gains `notes`, a pointer to the new
+  `RavetPluginNotesV1` record, and `set_note_output`, which chooses how
+  generated note events come back (`RavetPluginNoteOutputV1`: MIDI 1, note
+  events or UMP), after `process64`. Read them only when
+  `RAVET_PLUGIN_ENTRY_HAS(entry, notes)` and
+  `RAVET_PLUGIN_ENTRY_HAS(entry, set_note_output)`; earlier tables are MIDI 1.
+- `ravet-native-dsp`: `DenormalProcessor::processor_mut` gives mutable access
+  to the child while it is stopped and unprepared.
+
+- CLAP: products with several declared main layouts offer them as audio-port
+  configurations, so hosts can choose one while the plug-in is inactive. See
+  [CLAP export](docs/plugin-export.md#clap-export).
+
+- A generic standalone runner, `ravet_plugin::standalone::run` (new
+  `standalone` feature): any plug-in product in a standalone window with its
+  editor and the Audio/MIDI settings popup, device inventory (`IoInventory`),
+  audio through `ravet-device`, MIDI in and out, and state saved on quit. See
+  [standalone runner](docs/plugin-export.md#standalone-runner) and
+  [decision 0303](docs/decisions/0303-standalone-runner.md).
+- `ravet-midi-device`: `MidiPacket::received` (arrival on the monotonic clock),
+  `PreparedMidiInput::capture_received` and `MidiBlockClock`, which maps arrival
+  times to sample offsets one block late.
+- `ravet-webview`: `StandaloneWindow::embed_with_assets`; the settings popup
+  lists MIDI outputs (`io.midi_outputs`) and sends `midi_outputs` with Start.
+
+- An example MPE instrument, `examples/mpe-synth-plugin`, for host checks of the
+  expressive note model. See [examples](docs/examples.md#mpe-sine-instrument).
+- Plug-in products can carry MIDI SysEx with `Product::with_sysex`. The
+  processor sees SysEx as MIDI 2.0 SysEx7 packets, whatever its note model, and
+  every generic format converts them to and from its own SysEx: CLAP SysEx
+  events, VST3 data events, AUv2 `MusicDeviceSysEx`, packet and event lists,
+  LV2 MIDI atoms and AAX packets. The C table gains `RavetPluginNotesV1::sysex`
+  and the shared helper `RavetNativeSysEx.hpp`. Offline evidence only; AAX is
+  checked with a synthetic host on macOS and in a Windows cross-build under Wine. See [plug-in export](docs/plugin-export.md#sysex)
+  and [decision 0304](docs/decisions/0304-sysex-in-plugin-exports.md).
+
+### Fixed
+
+- VST3: a host's SysEx (data event), chord or scale event no longer fails and
+  silences the whole processing block. Chords and scales are dropped, and so
+  is SysEx unless the product declares it.
+
 ### Changed
+
+- Product extra state may be up to 256 MiB (`state::MAXIMUM_EXTRA_BYTES`,
+  was 16 MiB), and the VST3 and AUv2 adapters accept state up to 257 MiB (was
+  16 and 17 MiB), so the largest envelope fits. Instruments that save a whole
+  machine snapshot (12 MiB or more per instance) exceeded the old limits, and
+  hosts silently dropped their state.
 
 - `MAXIMUM_AUXILIARY_BUSES` is 16 (was 8), and `ProcessConfig::with_auxiliary_buses`
   rejects more than `MAXIMUM_TOTAL_CHANNELS` (576) channels per direction over
@@ -91,6 +154,18 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   [LICENSING.md](LICENSING.md) and
   [decision 0301](docs/decisions/0301-commercial-licensing-launch.md). The GPL
   route is unchanged.
+
+## 0.1.1 — 2026-11-11
+
+### Fixed
+
+- **Linux:** binaries no longer link GTK 3, WebKitGTK 4.1 or json-glib. The
+  editor, standalone window and file dialog load them on first use, so a
+  plug-in now loads and plays where they are missing (for example a Flatpak
+  host whose runtime lacks WebKitGTK); only its editor is unavailable, and
+  hosts show generic controls. WebKitGTK older than 2.40 is handled the same
+  way. `ravet-webview`'s build script fails if a GTK, WebKit or json-glib
+  function is called without going through `RavetGtk.h`.
 
 ## 0.1.0 — 2026-11-05
 

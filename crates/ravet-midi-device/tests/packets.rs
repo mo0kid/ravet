@@ -98,3 +98,46 @@ fn prepared_callback_and_consumer_do_not_allocate_or_deallocate() {
     assert_eq!(counts.count_current, 0);
     assert_eq!(counts.bytes_current, 0);
 }
+
+#[test]
+fn arrival_times_map_to_block_offsets_one_block_late() {
+    use ravet_midi_device::{MidiBlockClock, PreparedMidiInput};
+    use std::time::{Duration, Instant};
+    let (mut producer, mut receiver) = PreparedMidiInput::new(8).unwrap();
+    let callback = Instant::now() + Duration::from_secs(1);
+    // A 480-frame block at 48 kHz covers the 10 ms before its callback.
+    let clock = MidiBlockClock::new(callback, 480, 48_000.0);
+    for (milliseconds, offset) in [
+        (-20i64, 0),
+        (-10, 0),
+        (-5, 240),
+        (-1, 432),
+        (0, 479),
+        (3, 479),
+    ] {
+        let received = if milliseconds < 0 {
+            callback - Duration::from_millis(milliseconds.unsigned_abs())
+        } else {
+            callback + Duration::from_millis(milliseconds as u64)
+        };
+        producer.capture_received(7, &[0x90, 60, 100], received);
+        let packet = receiver.pop().unwrap();
+        // Stored to the nanosecond, so the round trip is exact enough.
+        let error = if packet.received() > received {
+            packet.received() - received
+        } else {
+            received - packet.received()
+        };
+        assert!(error < Duration::from_micros(1));
+        assert_eq!(clock.offset(packet.received()), offset, "{milliseconds} ms");
+        assert_eq!(packet.timestamp_microseconds, 7);
+    }
+    assert_eq!(
+        MidiBlockClock::new(callback, 0, 48_000.0).offset(callback),
+        0
+    );
+    assert_eq!(
+        MidiBlockClock::new(callback, 64, f64::NAN).offset(callback),
+        0
+    );
+}

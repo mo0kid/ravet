@@ -5,6 +5,8 @@
 //! The view speaks the [editor protocol](crate::editor): it sends `info` and
 //! snapshots of the parameter cache, and turns the page's edits into
 //! [`Edit`]s on the export's [`EditQueue`], writing values to the cache.
+// A standalone-only build uses the bridge, not the plug-in editor host.
+#![cfg_attr(not(any(feature = "clap", feature = "native")), allow(dead_code))]
 use crate::{
     Editor, ResolvedProduct,
     editor::{self, EditorMessage, Gestures},
@@ -129,6 +131,13 @@ struct Bridge<T: EditorTarget> {
     values: Vec<f32>,
     sequence: u64,
     snapshot: Option<String>,
+}
+
+/// The editor-protocol side of an editor, for a web view the caller creates
+/// (the standalone runner's window).
+#[cfg(feature = "standalone")]
+pub(crate) fn bridge_for(target: impl EditorTarget) -> impl Callbacks {
+    Bridge::new(target)
 }
 
 /// The editor-protocol side of an editor without a web view, for tests.

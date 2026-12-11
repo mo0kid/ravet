@@ -6,6 +6,226 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="plugin-sysex"></a>
+
+## SysEx in the generic exports, and LV2 layouts — 11 December 2026
+
+Owner decisions of 11 December 2026: SysEx in every format with the `unsafe`
+code confined to the CLAP export
+([decision 0304](decisions/0304-sysex-in-plugin-exports.md)), and LV2 keeps the
+first declared layout only ([decision 0305](decisions/0305-lv2-first-layout.md)).
+`Product::with_sysex` products see SysEx as SysEx7 packets
+([guide](plugin-export.md#sysex)). Evidence, macOS arm64, offline only:
+
+- `cargo test -p ravet-plugin --all-features`: every note model passes SysEx7
+  packets through input and output conversion unchanged, for every output
+  target; the native table delivers and echoes a packet and reports
+  `notes->sysex`; `with_sysex` without note ports is refused.
+- In-process CLAP host (`tests/clap_sysex.rs`): a nine-byte message arrives as
+  Start and End packets at its frame and returns as one CLAP SysEx event with
+  the same bytes after the block's note; a message with a byte above 127 and
+  SysEx to a product without the flag are dropped. Unit tests of the output
+  arena: a message spanning two blocks is reassembled, a stray Continue is
+  dropped, and a message past 64 KiB is dropped.
+- `RavetNativeSysEx.hpp` contracts (`ravet_native_sysex`, run by the LV2
+  CTest): splitting whole and four-byte-packet streams, Complete/Start/Continue/
+  End forms, all-or-nothing whole messages, reassembly across blocks, and
+  arena overflow.
+- LV2 CTest 10/10: the mock echoes a nine-byte message, seen by the table as
+  two SysEx7 records at the sub-block offset and written back as one 9-byte
+  `midi:MidiEvent` at its absolute frame.
+- VST3 mock contracts pass and the SDK validator passes 47/0: a data event
+  reaches the table as one SysEx7 record and returns as a data event with the
+  same bytes; with the flag cleared it is dropped and the block processes. The
+  MPE synth VST3 still passes 47/0.
+- AUv2: contracts pass on all nine mocks, each sending a ten-byte
+  `MusicDeviceSysEx` and receiving it whole on the MIDI output callback
+  (including the MIDI 2.0 mock); `auval` succeeds on the instrument, MIDI and
+  MIDI 2.0 mocks; the MPE synth AU contracts pass.
+- clap-validator on the Delay: 34 passed, 0 failed, 10 skipped (unchanged).
+- Linux x86_64 (omarchy, Arch): `cargo test -p ravet-plugin --all-features`
+  passes, including the in-process CLAP host. The LV2 CTest (mock) passes 7 of
+  8: the SysEx helper and mock contracts pass; `ravet_lv2_mock_stems_contracts`
+  fails at `contracts.cpp:400`, because the stems mock's editor now opens on
+  Linux and the check expects it to refuse. The same test fails on the
+  committed tree (d43dd71), so it predates this work.
+- AAX, Windows x64 cross-build on omarchy against Avid's AAX SDK 2.8
+  (`bundle-aax.py --plugin mock --target windows`): bundle checks and adapter
+  tests pass under Wine (synthetic host). A new adapter test sends a nine-byte
+  message as two four-byte packets and a lone `F7` in the next block, and gets
+  it back as three packets before the block's note. It found a bug, now fixed:
+  the strict short-message check took the lone `F7` as a short message, so the
+  message never ended; the adapter now skips that check while a message is in
+  progress.
+- AAX, macOS arm64 against Avid's AAX SDK 2.10.0 (downloaded by the owner):
+  `bundle-aax.py --plugin mock` builds and its CTest passes 3/3, including
+  the new SysEx adapter test; `--plugin delay` builds and its bundle check
+  passes. SDK 2.10 adds two pure virtual methods
+  (`AAX_IComponentDescriptor::AddFieldOfType`, `AAX_IEffectDescriptor::SetRole`)
+  that the test fake host now implements for 2.10 and later; the adapter
+  needed no change. The Windows cross-build against 2.8 still passes 3/3.
+- Not done: a native Windows run of the new test. No host, DAW or hardware
+  has sent or received SysEx through any export.
+
+<a id="standalone-runner"></a>
+
+## Generic standalone runner — 11 December 2026
+
+`ravet_plugin::standalone` runs any plug-in product as a standalone application
+([decision 0303](decisions/0303-standalone-runner.md),
+[guide](plugin-export.md#standalone-runner)). Evidence, macOS arm64 only:
+
+- `cargo test -p ravet-plugin --features standalone` runner tests (8): start
+  action validation, channel-pair selection, the inventory schema (rates and
+  buffers from supported ranges, MIDI lists per note port), a state file round
+  trip and first launch, and offline engine renders through
+  `ravet_device::PreparedOutput`. A stereo product lands on device channels 2
+  and 3 of four, the default value arrives on the first block, an editor edit
+  on the next, a MIDI note that arrived 5 ms before a 10 ms block lands near its
+  middle, a SysEx packet is dropped and counted, a mono product feeds every
+  selected channel, and generated MIDI reaches the output queue.
+- `ravet-midi-device`: arrival times survive the queue to within a microsecond
+  (including times before the clock's epoch) and map to the expected offsets,
+  with clamping at both ends.
+- The settings popup's DOM-fake test (`node crates/ravet-webview/web/io-settings.test.js`)
+  covers the new MIDI output row: hidden without a list, unchecked by default,
+  sent with Start, saved and restored.
+- `examples/mpe-synth-plugin` built with `--features standalone`:
+  `ravet-mpe-synth --check` runs the real window hidden and confirms the editor
+  client received the product info, the generated page shows the Level control
+  at 0.500, and the popup received the device inventory.
+  `ravet-mpe-synth --check-audio` selects the first audio output in the popup,
+  starts (status "Running"), and stops ("Stopped") on this Mac's default
+  device; the synth is silent without notes.
+
+Not done: Windows and Linux builds and runs, f64 products, auxiliary buses,
+generated MIDI offsets, file dialogs, and processing without a device. No MIDI
+hardware was connected.
+
+<a id="clap-layouts"></a>
+
+## CLAP layout selection — 11 December 2026
+
+Products that declare several main layouts now offer them to CLAP hosts as
+audio-port configurations (`audio-ports-config` and `audio-ports-config-info`;
+[CLAP export](plugin-export.md#clap-export)). Offline evidence, macOS arm64:
+`crates/ravet-plugin/tests/clap_layouts.rs` hosts a stereo-and-mono effect in
+process. The host sees two configurations named "Stereo" and "Mono" with their
+port counts and main channels, and an unknown ID is refused. Selecting mono
+changes the audio ports to one channel each, and the processor is prepared with
+one output channel. Selection is refused while active and works again after
+deactivation. A single-layout product offers neither extension. The Delay
+(stereo and mono) built with `bundle-clap.py --plugin delay` passes
+clap-validator 0.4.1 on macOS arm64 with 34 passed, 0 failed, 0 warnings and
+10 skipped; its `layout-audio-ports-config` test, which processes audio in
+every offered configuration, now runs and passes (it was skipped before). No
+host run. LV2 layout selection
+waits for an owner decision (see the
+[0.2.0 plan](releases/0.2.0.md#5-export-layer-gaps)).
+
+<a id="note-models"></a>
+
+## Note models for MPE and MIDI 2.0 — 11 December 2026
+
+Products choose `NoteModel::Midi1` (default), `Expressive` or `Midi2`, with
+`MpeZones` and optional raw messages
+([decision 0302](decisions/0302-expressive-note-models.md),
+[plug-in export](plugin-export.md#note-models-mpe-and-midi-20)). Conversion runs
+in `ravet_plugin::notes`, inside the wrapper every generic export uses, for the
+host's input and the product's generated output. The MIDI 2.0 rules were
+checked against M2-104-UM 1.1.2 (appendix A and the default translations in
+appendix D); the AUv2 properties against the macOS SDK headers. Offline
+evidence, macOS arm64 only:
+
+- **Rust:** `cargo test -p ravet-plugin --all-features --locked` passed (93
+  tests). New tests cover:
+  - Min-Center-Max upscaling against the specification's examples, and the
+    MIDI 1 → MIDI 2.0 → MIDI 1 round trip for every 7- and 14-bit value;
+  - `Midi1` passing events through unchanged in both directions;
+  - input: identities for MIDI notes, velocity-0 note-ons and unmatched
+    note-offs; MPE member channel decoding, zone configuration by RPN 6
+    (including an overlapping upper zone shrinking the lower one), RPN 0 bend
+    ranges and reset; MIDI 2.0 notes, per-note pitch bend with RPN 00/07,
+    registered per-note controllers and pass-through of assignable ones; the
+    `Midi2` default translation including RPN/NRPN sequences, a data entry
+    without LSB and bank select with program change; note expressions to
+    per-note messages with out-of-range tuning and volume dropped and counted;
+  - output: MPE member channel allocation, the MPE configuration message once
+    per preparation or reset, expressions as member-channel messages, poly
+    pressure without zones, and MIDI 2.0 → MIDI 1 default translation; the
+    note-event target (MIDI notes gaining identities, pressure scoped to
+    channel/key/ID and other expressions to the ID, chokes as note-offs) and the
+    UMP target (MIDI 1 translated to MIDI 2.0, system messages as MIDI 1 UMP);
+  - the held-note bound, an over-full converted block being rejected and
+    silenced, 100 blocks with no heap allocation, and product validation;
+  - the native table: the `RavetPluginNotesV1` record and layout against the C
+    header, and an `Expressive` product receiving host note IDs, a tuning
+    expression and an MPE note, with its echoed output converted to MIDI 1 on
+    member channels with the MPE configuration first, then, after
+    `set_note_output(NOTE_EVENTS)` (an unknown target is refused), as note
+    and note-expression records;
+  - in-process CLAP hosts: an `Expressive` instrument offers the CLAP,
+    MIDI-MPE and MIDI dialects, receives a CLAP note with its ID and tuning and
+    an MPE note with its bend as tuning, and its generated notes reach the host
+    as CLAP note events with their IDs.
+- **VST3** (SDK 3.8.1): the mock contracts pass, including the note expression
+  interfaces (six expressions on every channel, none for MIDI 1 products or
+  tables without `notes`, value strings in semitones, X/Y physical mapping).
+  The component asks expressive products for note-event output before
+  preparing, and leaves MIDI 1 products alone. The SDK validator passes 47/0 on
+  the default mock and on a mock built with `RAVET_VST3_MOCK_EXPRESSIVE`, whose
+  note expression suite lists all six. A SysEx data event in the contracts' input
+  list is now dropped and the block processes; before, the adapter failed and
+  silenced the block. The validator still passes 47/0, on the MPE synth too.
+- **AUv2** (AudioUnitSDK 1.4.0): a new `--mock midi2` passes its contracts:
+  `SupportsMPE` reads 1 and `AudioUnitMIDIProtocol` MIDI 2.0; an event list
+  with a MIDI 2.0 note-on and a MIDI 1 UMP reaches the table intact at the
+  call's offset; and AudioToolbox delivered `MusicDeviceMIDIEvent(0x90, 60,
+  100)` as a MIDI 2.0 note-on with velocity 0xC924. With
+  `HostMIDIProtocol` = MIDI 2.0 and an event-list callback set before
+  initializing, the unit asks the table for UMP and the echoed UMP arrives as
+  one event list at render time 1000 + offset 9. With only the legacy MIDI
+  output callback, AudioToolbox installs its own event-list callback and the
+  host receives `90 3c 64` at offset 7 (after the packet time stamps were set to
+  the offset; with 0 the offset was lost). `auval` passes on it, and on the
+  instrument, MIDI and effect mocks (test installations removed). All nine AU
+  mocks pass their contracts, and the MPE synth, Evidence Synth and Delay
+  products pass their AUv2 checks.
+- **LV2:** CTest passed 7/7 with Homebrew LV2.
+- **MPE synth example** (`examples/mpe-synth-plugin`): DSP and in-process CLAP
+  tests pass (MPE member bend to about 880 Hz from A4 and pressure 0 to
+  silence; a CLAP tuning expression raising A3 an octave). As VST3 the SDK
+  validator passes 47/0 with six note expressions; as AUv2 its contracts pass
+  (MPE property, MIDI 1 protocol kept, member-channel note audible and silenced
+  by member pressure); as LV2 the bundle's Turtle check reports 0 errors.
+- The Evidence Synth still passes the VST3 validator 47/0 against the new
+  table. `cargo check --workspace --all-targets` passed.
+
+Not done: standalone UMP input, the AAX adapter build (no Avid SDK here), and
+any host run. A REAPER harness for the MPE synth (`tools/reaper-validation/mpe.py`)
+and its synthetic check tests are ready, but the Linux REAPER machine was
+unreachable. No host or DAW has sent MPE or MIDI 2.0 through the generic
+exports.
+
+<a id="state-limits-256-mib"></a>
+
+## Product extra state up to 256 MiB — 10 December 2026
+
+The state envelope's extra data limit rose from 16 to 256 MiB
+(`state::MAXIMUM_EXTRA_BYTES`). The VST3 and AUv2 adapters now accept up to 257 MiB,
+so the largest envelope fits; before, they stopped at 16 and 17 MiB. This
+brings the change from the `iridium-state-limits` branch (after 0.1.1) onto
+main. Instruments that save a whole machine snapshot exceeded the old limits,
+and hosts dropped their state without saying so. CLAP and the native table
+(AAX, LV2) already followed the envelope limit. Offline evidence, macOS arm64:
+
+- `cargo test -p ravet-plugin --locked` passed.
+- VST3 (SDK 3.8.1): the mock adapter and its contracts built, and CTest passed 1/1.
+- AUv2 (AudioUnitSDK 1.4.0): `bundle-au.py --mock effect --validate`
+  built the adapter and passed its contracts, including state.
+
+No host has saved or reloaded state larger than 16 MiB yet.
+
 <a id="instance-state"></a>
 
 ## Per-instance product state and editor sessions — 9 November 2026

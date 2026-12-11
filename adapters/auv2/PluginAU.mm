@@ -2,10 +2,13 @@
 #include "Table.hpp"
 #include "RavetAuAudioFormat.hpp"
 #include "RavetAuMidiOutput.hpp"
+#include "RavetNativeSysEx.hpp"
+#include <algorithm>
 #include "RavetAuTransport.hpp"
 #include <AudioUnitSDK/AUEffectBase.h>
 #include <AudioUnitSDK/AUMIDIEffectBase.h>
 #include <AudioUnitSDK/MusicDeviceBase.h>
+#include <CoreMIDI/CoreMIDI.h>
 #import <AudioUnit/AUCocoaUIView.h>
 #import <Cocoa/Cocoa.h>
 #include <atomic>
@@ -19,7 +22,7 @@
 namespace ravet::auv2 {
 constexpr AudioUnitPropertyID lifetimeProperty = 0x52764155;
 constexpr uint32_t eventCapacity = 1024;
-constexpr uint32_t maximumStateBytes = 17 * 1024 * 1024;
+constexpr uint32_t maximumStateBytes = 257 * 1024 * 1024; // the largest state envelope fits
 
 // AU control methods may arrive on a worker. Only the table calls marked MAIN
 // cross to the AppKit thread; scheduled events and render never dispatch.
@@ -260,8 +263,17 @@ public:
         else base = Base::Initialize();
         if (base) return base;
         int32_t result = 1;
-        mainCall([&] { result = entry_.prepare(life_->instance, &config); });
+        // MIDI 2.0 products send UMP through the host's event-list callback
+        // when it set one, and MIDI 1 through the MIDI output callback otherwise.
+        const bool umpOutput = product_.note_output && noteModel() == RAVET_PLUGIN_NOTE_MODEL_MIDI2 && eventListCallback_;
+        const bool selectable = RAVET_PLUGIN_ENTRY_HAS(&entry_, set_note_output) && entry_.set_note_output;
+        mainCall([&] {
+            result = selectable && noteModel() != RAVET_PLUGIN_NOTE_MODEL_MIDI1 &&
+                entry_.set_note_output(life_->instance, umpOutput ? RAVET_PLUGIN_NOTE_OUTPUT_UMP : RAVET_PLUGIN_NOTE_OUTPUT_MIDI1);
+            if (!result) result = entry_.prepare(life_->instance, &config);
+        });
         if (result) { Base::Cleanup(); return kAudioUnitErr_FailedInitialization; }
+        umpOutput_ = umpOutput && selectable;
         prepared_ = true; sampleRate_ = out.mSampleRate;
         mainCall([&] { readTiming(); }); pending_ = 0;
         return noErr;
@@ -427,8 +439,52 @@ public:
         event.words[0] = status | (size >= 2 ? data1 << 8 : 0) | (size == 3 ? data2 << 16 : 0);
         events_[pending_++] = event; return noErr;
     }
-    // Do not advertise MIDI 2/SysEx until the table can carry variable data.
-    OSStatus SysEx(const UInt8 *, UInt32) noexcept override { return kAudio_UnimplementedError; }
+#if AUSDK_HAVE_MIDI2
+    // MusicDeviceMIDIEventList: every complete UMP of every packet, at the
+    // call's offset (the packets' time stamps are not sample offsets here). The
+    // table converts them to the product's note model. All or nothing: a
+    // malformed or over-full list adds no events.
+    OSStatus MIDIEventList(UInt32 offset, const struct MIDIEventList *list) noexcept override {
+        if (!product_.note_input) return kAudioUnitErr_InvalidProperty;
+        if (!list || offset >= this->GetMaxFramesPerSlice()) return kAudioUnitErr_InvalidParameterValue;
+        static constexpr uint32_t sizes[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+        for (int pass = 0; pass < 2; ++pass) {
+            uint32_t added = 0;
+            const MIDIEventPacket *packet = &list->packet[0];
+            for (UInt32 i = 0; i < list->numPackets; ++i) {
+                if (packet->wordCount > 64) return kAudioUnitErr_InvalidParameterValue;
+                for (UInt32 w = 0; w < packet->wordCount;) {
+                    const uint32_t size = sizes[packet->words[w] >> 28];
+                    if (w + size > packet->wordCount) return kAudioUnitErr_InvalidParameterValue;
+                    // SysEx7 reaches only products that declare SysEx.
+                    if (packet->words[w] >> 28 == 3 && !sysex()) { w += size; continue; }
+                    if (pass == 0) {
+                        if (added == eventCapacity - pending_) return kAudioUnitErr_InvalidParameterValue;
+                    } else {
+                        RavetNativeEventV1 event{}; event.kind = RAVET_NATIVE_UMP; event.offset = offset; event.detail = size;
+                        for (uint32_t k = 0; k < size; ++k) event.words[k] = packet->words[w + k];
+                        events_[pending_ + added] = event;
+                    }
+                    ++added; w += size;
+                }
+                packet = MIDIEventPacketNext(packet);
+            }
+            if (pass == 1) pending_ += added;
+        }
+        return noErr;
+    }
+#endif
+    // MusicDeviceSysEx and SysEx in MIDI packet lists (one call per packet, from
+    // F0 to the packet's end): SysEx7 records at offset 0 for products that
+    // declare SysEx. A message without F7 ends with its call; one that does not
+    // fit in the block's events is rejected whole.
+    OSStatus SysEx(const UInt8 *data, UInt32 length) noexcept override {
+        if (!product_.note_input || !sysex()) return kAudio_UnimplementedError;
+        if (!data || !length) return kAudio_ParamError;
+        const uint32_t made = sysexIn_.message(data, length, 0, events_.data() + pending_, eventCapacity - pending_);
+        if (!made) return kAudioUnitErr_InvalidParameterValue;
+        pending_ += made; return noErr;
+    }
 
     OSStatus Render(AudioUnitRenderActionFlags &flags, const AudioTimeStamp &time, UInt32 frames) noexcept override {
         // This override is noexcept, so an exception would terminate the host.
@@ -533,10 +589,14 @@ public:
         // Tail can change without a latency change. Query between process calls
         // on the same audio owner; property getters only read atomic snapshots.
         if (readTiming() || latencyChanged) timingChanged_.store(true, std::memory_order_release);
-        if (product_.note_output) {
-            if (!midi_.stage(outputEvents_.data(), result.event_count, frames)) return fault(kAudioUnitErr_InvalidParameterValue);
+        if (product_.note_output && umpOutput_) {
+            if (!deliverUmp(time, result.event_count, frames)) return fault(kAudioUnitErr_InvalidParameterValue);
+        } else if (product_.note_output) {
+            const uint32_t shortCount = takeSysEx(result.event_count);
+            if (!midi_.stage(outputEvents_.data(), shortCount, frames)) return fault(kAudioUnitErr_InvalidParameterValue);
             // A missing/rejecting callback cannot undo successful DSP. No replay.
             midi_.deliver(midiCallback_, &time, 0);
+            deliverSysEx(time);
         }
         flags &= ~kAudioUnitRenderAction_OutputIsSilence;
         if (result.status == 1) { silenceAll(); flags |= kAudioUnitRenderAction_OutputIsSilence; }
@@ -607,17 +667,27 @@ public:
     OSStatus GetPropertyInfo(AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement element, UInt32 &size, bool &writable) override {
         if (customProperty(id)) {
             if (scope != kAudioUnitScope_Global || element) return kAudioUnitErr_InvalidScope;
-            if ((id == kAudioUnitProperty_BypassEffect && product_.bypass_index < 0) ||
+            if ((id == kAudioUnitProperty_HostMIDIProtocol && !product_.note_input && !product_.note_output) ||
+                (id == kAudioUnitProperty_MIDIOutputEventListCallback &&
+                    (!product_.note_output || noteModel() != RAVET_PLUGIN_NOTE_MODEL_MIDI2)) ||
+                ((id == kAudioUnitProperty_SupportsMPE || id == kAudioUnitProperty_AudioUnitMIDIProtocol) && !product_.note_input) ||
+                (id == kAudioUnitProperty_SupportsMPE && noteModel() == RAVET_PLUGIN_NOTE_MODEL_MIDI1) ||
+                (id == kAudioUnitProperty_AudioUnitMIDIProtocol && noteModel() != RAVET_PLUGIN_NOTE_MODEL_MIDI2) ||
+                (id == kAudioUnitProperty_BypassEffect && product_.bypass_index < 0) ||
                 ((id == kAudioUnitProperty_MIDIOutputCallback || id == kAudioUnitProperty_MIDIOutputCallbackInfo) && !product_.note_output) ||
                 ((id == kAudioUnitProperty_CocoaUI || id == lifetimeProperty) && !product_.editor_width)) return kAudioUnitErr_InvalidProperty;
-            size = id == kAudioUnitProperty_BypassEffect ? sizeof(UInt32) :
+            size = id == kAudioUnitProperty_BypassEffect || id == kAudioUnitProperty_SupportsMPE ? sizeof(UInt32) :
+                id == kAudioUnitProperty_AudioUnitMIDIProtocol || id == kAudioUnitProperty_HostMIDIProtocol ? sizeof(SInt32) :
+                id == kAudioUnitProperty_MIDIOutputEventListCallback ? sizeof(AUMIDIEventListBlock) :
                 id == kAudioUnitProperty_CocoaUI ? sizeof(AudioUnitCocoaViewInfo) :
                 id == lifetimeProperty ? sizeof(Life *) :
                 id == kAudioUnitProperty_ParameterStringFromValue ? sizeof(AudioUnitParameterStringFromValue) :
                 id == kAudioUnitProperty_ParameterValueFromString ? sizeof(AudioUnitParameterValueFromString) :
                 id == kAudioUnitProperty_MIDIOutputCallback ? sizeof(AUMIDIOutputCallbackStruct) :
                 id == kAudioUnitProperty_ClassInfoFromDocument ? sizeof(CFPropertyListRef) : sizeof(CFArrayRef);
-            writable = id == kAudioUnitProperty_BypassEffect || id == kAudioUnitProperty_MIDIOutputCallback || id == kAudioUnitProperty_ClassInfoFromDocument;
+            writable = id == kAudioUnitProperty_BypassEffect || id == kAudioUnitProperty_MIDIOutputCallback ||
+                id == kAudioUnitProperty_ClassInfoFromDocument || id == kAudioUnitProperty_MIDIOutputEventListCallback ||
+                id == kAudioUnitProperty_HostMIDIProtocol;
             return noErr;
         }
         return Base::GetPropertyInfo(id, scope, element, size, writable);
@@ -659,6 +729,13 @@ public:
             request.outValue = value; return noErr;
         }
         case kAudioUnitProperty_MIDIOutputCallback: *static_cast<AUMIDIOutputCallbackStruct *>(data) = midiCallback_; return noErr;
+        // Expressive and MIDI 2.0 products decode MPE (MIDI 1) themselves.
+        case kAudioUnitProperty_SupportsMPE: *static_cast<UInt32 *>(data) = 1; return noErr;
+        case kAudioUnitProperty_MIDIOutputEventListCallback:
+            *static_cast<void **>(data) = (__bridge void *)eventListCallback_; return noErr;
+        case kAudioUnitProperty_HostMIDIProtocol: *static_cast<SInt32 *>(data) = hostProtocol_; return noErr;
+        // MIDI 2.0 products ask for MIDI 2.0 event lists; others keep MIDI 1.
+        case kAudioUnitProperty_AudioUnitMIDIProtocol: *static_cast<SInt32 *>(data) = kMIDIProtocol_2_0; return noErr;
         case kAudioUnitProperty_MIDIOutputCallbackInfo: {
             const void *name = CFSTR("RAVET MIDI Output");
             *static_cast<CFArrayRef *>(data) = CFArrayCreate(nullptr, &name, 1, &kCFTypeArrayCallBacks); return noErr;
@@ -675,6 +752,17 @@ public:
         if (!writable) return kAudioUnitErr_PropertyNotWritable;
         if (!data || size != expected) return kAudioUnitErr_InvalidPropertyValue;
         if (id == kAudioUnitProperty_ClassInfoFromDocument) return RestoreState(*static_cast<const CFPropertyListRef *>(data));
+        if (id == kAudioUnitProperty_HostMIDIProtocol) {
+            // Recorded only: the product's note model, not the host's
+            // protocol, decides what the unit asks for (AudioUnitMIDIProtocol).
+            if (this->IsInitialized()) return kAudioUnitErr_CannotDoInCurrentContext;
+            hostProtocol_ = *static_cast<const SInt32 *>(data); return noErr;
+        }
+        if (id == kAudioUnitProperty_MIDIOutputEventListCallback) {
+            // The output protocol is chosen when the unit initializes.
+            if (this->IsInitialized()) return kAudioUnitErr_CannotDoInCurrentContext;
+            eventListCallback_ = [*static_cast<const AUMIDIEventListBlock *>(data) copy]; return noErr;
+        }
         if (id == kAudioUnitProperty_MIDIOutputCallback) {
             if (this->IsInitialized()) return kAudioUnitErr_CannotDoInCurrentContext;
             midiCallback_ = *static_cast<const AUMIDIOutputCallbackStruct *>(data); return noErr;
@@ -718,7 +806,17 @@ private:
     NSTimer *__strong timer_ = nil;
     ravet::au::NativeAuAudioBusMap map_;
     ravet::au::NativeAuMidiOutput<> midi_;
+    ravet::native::SysExInput sysexIn_;
+    ravet::native::SysExOutput<> sysexOut_;
+    std::array<ravet::native::SysExOutput<>::Message, 256> sysexMessages_{};
+    uint32_t sysexReady_ = 0;
+    alignas(MIDIPacketList) std::array<uint8_t, 65536 + 1024> sysexPackets_{};
     AUMIDIOutputCallbackStruct midiCallback_{};
+    AUMIDIEventListBlock eventListCallback_ = nil;
+    SInt32 hostProtocol_ = kMIDIProtocol_1_0;
+    bool umpOutput_ = false;
+    // Staging for one MIDI event list: 1024 four-word UMP with packet headers.
+    std::array<uint8_t, 32768> umpBuffer_{};
     std::array<RavetNativeEventV1, eventCapacity> events_{}, outputEvents_{}, scheduled_{};
     uint32_t pending_ = 0;
     bool prepared_ = false;
@@ -797,7 +895,69 @@ private:
         return id == lifetimeProperty || id == kAudioUnitProperty_CocoaUI || id == kAudioUnitProperty_BypassEffect ||
             id == kAudioUnitProperty_ParameterStringFromValue || id == kAudioUnitProperty_ParameterValueFromString ||
             id == kAudioUnitProperty_MIDIOutputCallback || id == kAudioUnitProperty_MIDIOutputCallbackInfo ||
-            id == kAudioUnitProperty_ClassInfoFromDocument;
+            id == kAudioUnitProperty_ClassInfoFromDocument || id == kAudioUnitProperty_SupportsMPE ||
+            id == kAudioUnitProperty_AudioUnitMIDIProtocol || id == kAudioUnitProperty_MIDIOutputEventListCallback ||
+            id == kAudioUnitProperty_HostMIDIProtocol;
+    }
+    // Generated UMP as MIDI 2.0 event lists, one list per sample offset, at the
+    // render's sample time plus the offset. Records must be complete UMP in
+    // order; a list that would overflow the staging buffer fails the render.
+    // A missing callback drops the output, like a missing MIDI callback.
+    bool deliverUmp(const AudioTimeStamp &time, uint32_t count, uint32_t frames) {
+        static constexpr uint32_t sizes[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+        // SysEx7 packets go out as they are, for products that declare SysEx.
+        if (!sysex()) count = uint32_t(std::remove_if(outputEvents_.begin(), outputEvents_.begin() + count,
+            [](const RavetNativeEventV1 &e) { return ravet::native::SysExOutput<>::isSysEx(e); }) - outputEvents_.begin());
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &e = outputEvents_[i];
+            if (e.kind != RAVET_NATIVE_UMP || e.detail != sizes[e.words[0] >> 28] || e.offset > frames ||
+                (i && e.offset < outputEvents_[i - 1].offset)) return false;
+        }
+        for (uint32_t first = 0; first < count;) {
+            const uint32_t offset = outputEvents_[first].offset;
+            auto *list = reinterpret_cast<struct MIDIEventList *>(umpBuffer_.data());
+            auto *packet = MIDIEventListInit(list, kMIDIProtocol_2_0);
+            uint32_t next = first;
+            for (; next < count && outputEvents_[next].offset == offset; ++next) {
+                const auto &e = outputEvents_[next];
+                packet = MIDIEventListAdd(list, umpBuffer_.size(), packet, offset, e.detail, e.words);
+                if (!packet) return false;
+            }
+            if (eventListCallback_) eventListCallback_(AUEventSampleTime(time.mSampleTime) + offset, 0, list);
+            first = next;
+        }
+        return true;
+    }
+    // Moves the product's SysEx7 records out of outputEvents_ (keeping the
+    // order of the rest) and reassembles them; returns the remaining count.
+    uint32_t takeSysEx(uint32_t count) {
+        sysexOut_.begin();
+        sysexReady_ = 0;
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &e = outputEvents_[i];
+            if (!ravet::native::SysExOutput<>::isSysEx(e)) { outputEvents_[kept++] = e; continue; }
+            if (sysex() && sysexOut_.push(e) == ravet::native::SysExOutput<>::kReady && sysexReady_ < sysexMessages_.size())
+                sysexMessages_[sysexReady_++] = sysexOut_.last();
+        }
+        return kept;
+    }
+    // Each reassembled message as its own MIDI packet list, after the block's
+    // short messages, time-stamped with its sample offset like them.
+    void deliverSysEx(const AudioTimeStamp &time) {
+        if (!midiCallback_.midiOutputCallback) return;
+        for (uint32_t i = 0; i < sysexReady_; ++i) {
+            const auto &message = sysexMessages_[i];
+            auto *list = reinterpret_cast<MIDIPacketList *>(sysexPackets_.data());
+            auto *packet = MIDIPacketListInit(list);
+            packet = MIDIPacketListAdd(list, sysexPackets_.size(), packet, MIDITimeStamp(message.offset), message.size, message.data);
+            if (packet) midiCallback_.midiOutputCallback(midiCallback_.userData, &time, 0, list);
+        }
+    }
+    bool sysex() const { return ravet_plugin_sysex(&entry_) != 0; }
+    // The note model, from tables that carry it (0.2.0); MIDI 1 otherwise.
+    uint32_t noteModel() const {
+        return RAVET_PLUGIN_ENTRY_HAS(&entry_, notes) && entry_.notes ? entry_.notes->model : RAVET_PLUGIN_NOTE_MODEL_MIDI1;
     }
 };
 } // namespace ravet::auv2

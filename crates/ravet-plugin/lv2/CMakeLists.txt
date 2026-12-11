@@ -93,6 +93,11 @@ foreach(target ravet_lv2_mock ravet_lv2_mock_aux ravet_lv2_mock_stems)
     set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX "${ravet_lv2_suffix}")
 endforeach()
 
+# The SDK-independent SysEx helper every table adapter uses.
+add_executable(ravet_native_sysex ../../ravet-native/tests/sysex.cpp)
+target_include_directories(ravet_native_sysex PRIVATE ${ravet_include})
+add_test(NAME ravet_native_sysex COMMAND ravet_native_sysex)
+
 add_executable(ravet_lv2_contracts tests/contracts.cpp)
 ravet_lv2_target(ravet_lv2_contracts)
 if(APPLE)

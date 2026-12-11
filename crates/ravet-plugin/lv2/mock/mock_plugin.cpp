@@ -7,7 +7,7 @@
 //   1 bypass  id 0x102  bypass toggle
 //   2 mode    id 0x103  stepped 0..3 (Clean, Warm, Hot, Fuzz); latency = 32 × mode
 //   3 level   id 0x104  read-only 0..1 (last block's peak output)
-// Processing: out = in × gain (copy when bypassed); MIDI input is echoed.
+// Processing: out = in × gain (copy when bypassed); MIDI and SysEx input is echoed.
 // A probe records what the adapter delivered, for tests.
 //
 // Built with RAVET_MOCK_AUXILIARY=1 it is "RAVET Mock Aux" (urn:org.ravet.mock-aux)
@@ -273,7 +273,8 @@ int32_t process(void *handle, const RavetNativeProcessorBusV1 *buses, uint32_t b
         if (event.kind == RAVET_NATIVE_PARAMETER_VALUE) {
             const int32_t index = parameterIndex(event.parameter_id);
             if (index >= 0) instance->values[index] = snap(uint32_t(index), event.value);
-        } else if (event.kind == RAVET_NATIVE_MIDI && output && result->event_count < outputCapacity) {
+        } else if ((event.kind == RAVET_NATIVE_MIDI || event.kind == RAVET_NATIVE_UMP) && output &&
+                   result->event_count < outputCapacity) {
             output[result->event_count++] = event;
         }
     }
@@ -344,12 +345,16 @@ int32_t editorResize(void *, uint32_t width, uint32_t height) {
 void editorClose(void *handle) { static_cast<Instance *>(handle)->editor = false; probe.editor_close_calls++; }
 void editorIdle(void *) { probe.editor_idle_calls++; }
 
+// MIDI 1 notes that carry SysEx.
+const RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
+
 const RavetPluginEntryV1 entry = {
     RAVET_PLUGIN_VERSION_1, sizeof(RavetPluginEntryV1), &product,
     parameter, parameterIndex, valueToText, textToValue, normalize, denormalize,
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
+    nullptr, nullptr, &notes, nullptr,
 };
 } // namespace
 
