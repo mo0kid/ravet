@@ -1,4 +1,4 @@
-# AudioUnit v2 exports
+# AudioUnit exports (v2 and v3)
 
 ## Generic native adapter (0.1.0 prototype)
 
@@ -177,12 +177,114 @@ See [work status](WORK_STATUS.md) for exact commands and evidence. These results
 do not establish a DAW, device, callback deadline, sandbox, commercial-signing
 or x86_64 support claim.
 
+## AUv3 app extension (0.2.0 prototype)
+
+`adapters/auv3` builds any local product exporting `ravet_plugin_v1()` as an
+AUv3 app extension inside a minimal macOS container app. It is an
+`AUAudioUnit` subclass written against the same native table as the AUv2
+adapter, so the product needs no extra code. It uses only Apple's system
+frameworks (AudioToolbox, AVFoundation, CoreAudioKit, CoreMIDI); no
+AudioUnitSDK is needed. The design is
+[decision 0308](decisions/0308-auv3-generic.md).
+
+```sh
+CARGO_BUILD_JOBS=2 python3 scripts/bundle-auv3.py --plugin delay --validate
+```
+
+The output is `target/auv3-native/<plugin>/AUv3/<Product>.app`:
+
+```text
+<Product>.app/Contents/MacOS/RavetAUv3Container        container app (shows nothing, exits)
+<Product>.app/Contents/PlugIns/<Product>.appex/
+    Contents/MacOS/RavetAUv3Extension                   NSExtensionMain stub
+    Contents/Frameworks/libravet_auv3_<hash>.dylib      the adapter
+    Contents/Frameworks/libravet_<hash>.dylib           the product
+```
+
+The adapter is a dylib rather than part of the extension executable so that
+the in-process contracts can load the exact shipped binary. Its Objective-C
+classes carry a per-product suffix, so several RAVET extensions can share a
+host process. Options match the AUv2 script: `--manifest-path`,
+`--product-library`, `--mock effect|instrument|midi|sidechain|stems|midi2` and
+`--build-dir`. `--au-subtype XXXX` replaces the subtype, for example to keep an
+installed AUv2 of the same product apart while validating (both formats share
+the product's identity by default, and a host then sees two components with
+one identity). The bundle is ad hoc signed, inside out; the extension carries
+the `com.apple.security.app-sandbox` entitlement, which PlugInKit requires.
+Production signing, notarization and distribution are the product's
+responsibility.
+
+Nothing is installed or registered unless `--register` is given. It registers
+the container with LaunchServices (`lsregister -f`) and the extension with
+PlugInKit (`pluginkit -a`) in place, waits for the AudioComponent registry,
+runs `auval -v` and the out-of-process host check
+(`tools/auv3-plugin-validation/host.mm`), and always unregisters
+(`pluginkit -r`, `lsregister -u`). It refuses to start when a component with
+the same type, subtype and manufacturer is already registered. Launching the
+container app once also registers the extension, as for any AUv3.
+
+### What the extension carries
+
+| Area | AUv3 mapping |
+|---|---|
+| Identity | `AudioComponents` in the extension's Info.plist from the table (type, subtype, manufacturer, version, name); `sandboxSafe` true; principal class is the factory |
+| Buses | Main bus, then one `AUAudioUnitBus` per auxiliary bus direction, named after the bus with fixed channel counts, as in AUv2. `channelCapabilities` lists the layouts (a sidechain at input bus 0 when there is no main input). Noninterleaved f32; auxiliary buses follow the main bus's sample rate. An unconnected or failing auxiliary input is silent; a failing main input faults the block. Several output buses render once per cycle and are copied out per bus |
+| Parameters | `AUParameterTree` with the table's host IDs as addresses, keys as identifiers, physical ranges, units, flags and indexed value strings; text through the table. The table's cache is the storage: tree observers call `set_value`, and a 30 Hz main-run-loop timer publishes cache changes (render automation, editor, recall) back to the tree |
+| Automation | `AURenderEventParameter` at its sample offset; `AURenderEventParameterRamp` expands to per-sample values and continues across render calls. When a block's events would exceed 1,024, ramp points are thinned to a stride that fits, always including each ramp's last value in the block |
+| Bypass | `shouldBypassEffect` maps to the bypass parameter; without one, the adapter copies the dry input (silence for instruments) |
+| MIDI in | `AURenderEventMIDI`, `AURenderEventMIDISysEx` and `AURenderEventMIDIEventList` (each complete UMP) at their offsets; dropped for products without note input |
+| MIDI out | `MIDIOutputEventBlock` (MIDI 1 bytes, then each whole SysEx), or, for `Midi2` products whose host set `MIDIOutputEventListBlock` before allocation, MIDI 2.0 event lists, one per sample offset. A host that set only the event-list block receives MIDI 1.0 UMP for other products |
+| MPE, MIDI 2.0 | `supportsMPE` for non-MIDI 1 note models; `AudioUnitMIDIProtocol` = MIDI 2.0 for `Midi2` products |
+| State | `fullState`/`fullStateForDocument` hold the table's versioned envelope as data under `RAVET`, with `type`, `subtype`, `manufacturer`, `version` and `name`, the same keys as the AUv2 ClassInfo. Recall checks the identity, loads all or nothing, and refreshes tree observers |
+| Latency, tail | Read from `timing` after allocation and after each block; changes are posted as KVO notifications on `latency` and `tailTime` |
+| Transport | `musicalContextBlock` and `transportStateBlock`, with the AUv2 validation rules and sample-residue canonicalization ([decision 0294](decisions/0294-au-transport-sample-residue.md)) |
+| Precision | f32 host buffers; `F64` products process in f64 inside the table, converting while copying |
+| Editor | Products with an editor get a `com.apple.AudioUnit-UI` extension whose principal class is an `AUViewController`; its view hosts the web editor (`editor_open` with `VIEW_COCOA`) and resizes it in `viewDidLayout`. Editor edits become touch/value/release automation events on the tree. Products without an editor get a `com.apple.AudioUnit` extension, so hosts show their generic view |
+
+Table calls marked MAIN run on the extension's main thread (the adapter
+dispatches there from XPC queues). The render block touches only storage
+prepared in `allocateRenderResources`; it neither allocates nor locks, but
+hosts' MIDI output blocks may. Limits: 1,024 events per block, 1..65,536
+frames, 1,024 parameters, 257 MiB state, macOS 12 or later (MIDI event lists).
+The bridge's `auval` reports `WARNING: CurrentPreset property is deprectated` (sic);
+factory presets are not implemented (as in AUv2).
+
+### Validation
+
+`--validate` runs `tools/auv3-plugin-validation/contracts.mm` on the built
+extension: it loads the adapter dylib, registers its class inside the process
+only, and drives it through the internal render block, the framework's render
+and scheduling blocks and the AUv2 bridge (`AudioComponentInstanceNew`,
+`MusicDeviceMIDIEvent`, `MusicDeviceSysEx`, ClassInfo). The mock contracts
+check parameters and value strings, sample-accurate automation, ramps across
+blocks, transport, bypass, state and foreign-identity refusal, latency KVO,
+MIDI and SysEx echo, MIDI 2.0 event lists and the framework's MIDI 1 → 2.0
+translation, multiple output buses, sidechains, and the editor's
+open/idle/edits/close. For other products (`real`), they render, recall state
+into a second instance, open the editor in a window when there is one, and for
+the `tools/auv3-plugin-validation/f64-product` fixture check that an input of
+1e-9 survives `(x + 1) - 1` (it would be 0 in f32).
+
+On macOS 27.2.1 arm64 with Xcode 27.2, the six mocks, the Delay, the MPE Synth,
+the Evidence Synth and the f64 fixture passed the in-process contracts and,
+registered as above, `auval -v` ("AU VALIDATION SUCCEEDED", loaded out of
+process as a version 3 implementation) and the out-of-process host check
+(render, MIDI, state round trip into a second instance, remote view controller
+size). See [work status](WORK_STATUS.md#auv3-generic). This is offline
+evidence: no DAW (Logic, GarageBand or another host) has loaded these
+extensions, and no claim of host support, real-time deadlines, x86_64 or
+production signing follows from it.
+
+iOS is not built: the adapter's view controller and editor hosting use AppKit.
+The older [AUv3/mobile reference](mobile.md) (Gain only, on the earlier
+native-state ABI) remains separate.
+
 ## Historical gain and performance references (0.0.1)
 
 The historical macOS AUv2 component uses the external Steinberg AU wrapper and Apple
 AudioUnitSDK, embedding the same Rust-backed VST3 gain reference. SDKs remain
 outside this repository. This is an exercised reference adapter with an optional
-Cocoa editor. The separate [AUv3/mobile adapter](mobile.md) uses the reusable native ABI rather than this SDK wrapper.
+Cocoa editor. The separate [AUv3/mobile adapter](mobile.md) uses the reusable native ABI rather than this SDK wrapper; the generic [AUv3 extension](#auv3-app-extension-020-prototype) uses the product table.
 
 The separate public [AUv2 performance instrument](performance-au.md) uses
 `--plugin performance` with bounded MusicDevice note input and complete Level

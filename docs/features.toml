@@ -2455,6 +2455,16 @@ tests = ["tools/au-plugin-validation/mock.cpp", "tools/au-plugin-validation/cont
 docs = ["docs/audio-unit.md", "docs/decisions/0281-generic-export-layer.md", "docs/decisions/0284-native-auv2-product-adapter.md", "docs/decisions/0294-au-transport-sample-residue.md", "docs/support-matrix.md"]
 
 [[feature]]
+id = "generic-native-auv3-export"
+title = "Generic native AUv3 product export"
+status = "prototype"
+summary = "An AUAudioUnit subclass over RavetPlugin.h builds any product as a sandboxed macOS app extension in a minimal container app: table-derived identity, main and auxiliary buses, an AUParameterTree on the table's cache with sample-accurate automation and ramps that continue across blocks, envelope state with AUv2-compatible keys, bypass, latency/tail KVO, transport, MIDI and SysEx in both directions, MIDI event lists, the MPE property and MIDI 2.0 protocol by note model, f64 products behind f32 buffers, and the web editor in an AUViewController."
+limits = "macOS 12+ only; iOS is not built (AppKit editor hosting). macOS 27.2.1 arm64 evidence only: in-process contracts on six mocks, Delay, MPE Synth, Evidence Synth and an f64 fixture, plus auval -v and an out-of-process host check after temporary PlugInKit registration. No DAW (Logic, GarageBand or other) has loaded it; no x86_64, deadline, production signing or notarization claim. Ad hoc signed. Noninterleaved f32 host buffers, 1..65536 frames, 1024 events per block (ramp points thinned to fit), 1024 parameters, 257 MiB state. No factory presets (auval warns about CurrentPreset). Shares the AUv2 identity by default; --au-subtype separates them."
+sources = ["adapters/auv3/RavetAUv3.mm", "adapters/auv3/CMakeLists.txt", "adapters/auv3/Extension.c", "adapters/auv3/Container.m", "adapters/auv3/Extension.entitlements", "scripts/bundle-auv3.py", "scripts/auv3_native_bundle.py", "scripts/auv3_register.py", "adapters/auv2/Table.hpp", "adapters/auv2/metadata.cpp", "tools/auv3-plugin-validation/f64-product/Cargo.toml"]
+tests = ["tools/auv3-plugin-validation/contracts.mm", "tools/auv3-plugin-validation/host.mm", "tools/auv3-plugin-validation/f64-product/src/lib.rs", "tools/au-plugin-validation/mock.cpp", "scripts/tests/test_auv3_native_bundle.py"]
+docs = ["docs/audio-unit.md", "docs/plugin-export.md", "docs/decisions/0308-auv3-generic.md"]
+
+[[feature]]
 id = "aax-native-web-editor"
 title = "Optional native AAX WebKit editor ownership"
 status = "prototype"

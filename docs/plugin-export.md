@@ -8,8 +8,8 @@ exist in `ravet-plugin` (umbrella features `plugin`, `plugin-clap` and
 `plugin-native`; crate feature `native` for the table). Generic adapters over
 that table exist as prototypes for
 [VST3](vst3.md#generic-product-adapter-010-prototype),
-[AUv2](audio-unit.md), [AAX](aax.md#generic-aax-adapter-010) and
-[LV2](lv2.md#generic-lv2-export). Product web editors open on macOS, Windows
+[AUv2](audio-unit.md), [AUv3](audio-unit.md#auv3-app-extension-020-prototype),
+[AAX](aax.md#generic-aax-adapter-010) and [LV2](lv2.md#generic-lv2-export). Product web editors open on macOS, Windows
 and Linux ([decision 0293](decisions/0293-cross-platform-plugin-editors-and-asset-origin.md)),
 and the [unified bundle tool](bundle-plugin.md) builds every format.
 
@@ -187,7 +187,7 @@ processor must implement it. `export_plugin!` checks this at compile time:
 | `Precision` | Processor implements | Runs at | Host buffers offered |
 |---|---|---|---|
 | `F32` (default) | `Processor<f32>` | f32 | f32 |
-| `F64` | `Processor<f64>` | f64 in every format | f64 and f32 in CLAP (64-bit preferred) and VST3; f32 in AUv2, AAX and LV2 |
+| `F64` | `Processor<f64>` | f64 in every format | f64 and f32 in CLAP (64-bit preferred) and VST3; f32 in AUv2, AUv3, AAX and LV2 |
 | `Both` | both | the VST3 host's choice; f32 in other formats | f64 and f32 in VST3; f32 elsewhere |
 
 Internal precision is independent of the host's buffers. An `F64` product
@@ -263,9 +263,9 @@ while processing.
 expressions (its output port offers the CLAP and MIDI dialects), and a `Midi2`
 product's UMP becomes CLAP MIDI2 events. The native table converts output for
 the adapter, which chooses the target with `set_note_output` before preparing:
-VST3 asks for note events, AUv2 asks for UMP for `Midi2` products when the
-host provides an event-list callback, and everything else (AAX, LV2, other
-AUv2 cases) gets MIDI 1, the default:
+VST3 asks for note events, AUv2 and AUv3 ask for UMP for `Midi2` products
+when the host provides an event-list callback (block), and everything else
+(AAX, LV2, other AU cases) gets MIDI 1, the default:
 
 - notes become note on/off, with MPE member channels when the product declares
   zones (a free member channel used longest ago, else the one used longest
@@ -285,7 +285,7 @@ identities and per-note data becomes expressions: pressure is scoped to the
 note's channel, key and identity (VST3 sends it as poly pressure), the other
 expressions to the identity alone, which VST3 sends as note expressions. Scoped
 note-offs and chokes become note-offs; unconverted MIDI 1 stays MIDI 1. For
-**UMP** (AUv2 event lists), notes and expressions become MIDI 2.0 messages and
+**UMP** (AU event lists), notes and expressions become MIDI 2.0 messages and
 MIDI 1 follows the default translation.
 
 Volume, out-of-range tuning, per-note MIDI 2.0 messages and expressions for
@@ -300,6 +300,7 @@ the output capacity delivers no generated events.
 | CLAP | CLAP notes and note expressions, MIDI, MIDI2 | Dialects per model on both ports |
 | VST3 | Note events with IDs and tuning, note expressions, poly pressure, MIDI controllers | `INoteExpressionController` (volume, pan, tuning, vibrato, expression, brightness) and `INoteExpressionPhysicalUIMapping` (X → tuning, Y → brightness) for non-MIDI 1 products; output as note events and note expressions |
 | AUv2 | MIDI 1, and MIDI event lists (UMP) | `SupportsMPE` for non-MIDI 1 products; for `Midi2` products `AudioUnitMIDIProtocol` = MIDI 2.0 (AudioToolbox then delivers even MIDI 1 input as MIDI 2.0 event lists) and output through `MIDIOutputEventListCallback`, which AudioToolbox bridges to a legacy MIDI output callback |
+| AUv3 | MIDI 1 render events, and MIDI event lists (UMP) | `supportsMPE` for non-MIDI 1 products; for `Midi2` products `AudioUnitMIDIProtocol` = MIDI 2.0 (the framework then translates legacy MIDI scheduled by the host to MIDI 2.0) and output through `MIDIOutputEventListBlock`; other products send MIDI 1 bytes through `MIDIOutputEventBlock`, or MIDI 1.0 UMP when the host set only an event-list block |
 | AAX, LV2 | MIDI 1 on all 16 channels | MPE over MIDI 1; no MIDI 2.0 claim |
 
 The native table carries the declaration in `RavetPluginEntryV1::notes`
@@ -333,6 +334,7 @@ events. Each adapter converts between these packets and its format's SysEx:
 | CLAP | `clap_event_midi_sysex` on the note port; MIDI 2.0 SysEx7 events | `clap_event_midi_sysex`, one per whole message |
 | VST3 | `kDataEvent` (`kMidiSysEx`) | `kDataEvent`, one per whole message |
 | AUv2 | `MusicDeviceSysEx` and SysEx in MIDI packet lists (offset 0); SysEx7 in MIDI event lists | a MIDI packet list per message after the block's short messages; SysEx7 in event lists for `Midi2` products with UMP output |
+| AUv3 | `AURenderEventMIDISysEx` (or a MIDI render event starting with `F0`) at its offset; SysEx7 in MIDI event lists | one `MIDIOutputEventBlock` call per message after the block's short messages; SysEx7 in event lists for UMP output |
 | LV2 | `midi:MidiEvent` atoms starting with `F0` | `midi:MidiEvent` atoms |
 | AAX | packets of up to four bytes, as a stream that may span blocks | packets of up to four bytes at the message's offset |
 
@@ -346,7 +348,7 @@ Limits:
 - Without `with_sysex`, hosts' SysEx is dropped and a product's SysEx7 output
   is not sent. The standalone runner does not carry SysEx yet.
 - Offline evidence only: unit tests on macOS and Linux, an in-process CLAP
-  host, the VST3, AUv2 and LV2 mock contracts, the shared C++ helper's tests
+  host, the VST3, AUv2, AUv3 and LV2 mock contracts, the shared C++ helper's tests
   and the AAX adapter tests on macOS and in a Windows cross-build under Wine
   (synthetic host). No host, DAW or hardware run.
 
@@ -510,7 +512,7 @@ Limits for now:
 With the `native` feature, `export_plugin!` also exports
 `ravet_plugin_v1`, which returns the `RavetPluginEntryV1` table declared in
 [`crates/ravet-plugin/include/RavetPlugin.h`](../crates/ravet-plugin/include/RavetPlugin.h).
-The VST3, AUv2, AAX and LV2 adapters are written once against it. The header is
+The VST3, AUv2, AUv3, AAX and LV2 adapters are written once against it. The header is
 the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
 
 - **Static data.** The product record, per-format identities, layouts (with
@@ -888,7 +890,8 @@ split by the product.
 ## Build and distribute the product
 
 Use the [unified bundle tool](bundle-plugin.md) to build one product crate and
-assemble CLAP, VST3, native AUv2, AAX and LV2 bundles. That guide documents SDK
+assemble CLAP, VST3, native AUv2, AAX and LV2 bundles. AUv3 app extensions
+are built separately with `scripts/bundle-auv3.py` ([AUv3](audio-unit.md#auv3-app-extension-020-prototype)). That guide documents SDK
 settings/environment precedence, external manifests, output paths, vendor signing
 hooks and optional format validators. [Foundry](foundry.md) generates consumer-owned
 PluginExport projects and calls the same tool. Shipping, production signing and

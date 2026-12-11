@@ -1405,6 +1405,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ravet-auv3-f64-fixture"
+version = "0.1.0"
+dependencies = [
+ "ravet-foundation",
+ "ravet-plugin",
+]
+
+[[package]]
 name = "ravet-bus-routing-native"
 version = "0.1.0"
 dependencies = [

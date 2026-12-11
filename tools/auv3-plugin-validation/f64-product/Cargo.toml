@@ -1,0 +1,19 @@
+[package]
+license.workspace = true
+name = "ravet-auv3-f64-fixture"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Test product: an f64-only effect for the AUv3 precision contracts"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+ravet-foundation.workspace = true
+ravet-plugin = { workspace = true, features = ["native"] }

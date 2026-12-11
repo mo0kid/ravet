@@ -254,6 +254,7 @@ See [Getting started](getting-started.md) for commands,
 | [Public AUv2 native performance instrument bundle](#auv2-performance-instrument) | Prototype | Public mono/stereo native performance AUv2 instrument adopts selected planar f32/f64 audio, timed MIDI and Level intent, coherent Level state, and checked stopped/offline/reset lifecycle over reusable AU helpers. |
 | [AudioUnit v2 gain reference](#audio-unit-v2) | Prototype | An external SDK wrapper embeds the Rust-backed VST3 gain bundle in a local AUv2 component with normalized controls, stereo rendering, dry host bypass and gain preset recall. |
 | [Generic native AUv2 product export](#generic-native-auv2-export) | Prototype | One Apple AUBase adapter builds effects, instruments and audio-backed MIDI effects from RavetPlugin.h, with table-derived bundle identity/layouts, physical host parameters and scheduled automation, complete envelope state/bypass, transport, MIDI output, timing notifications and a weak-lifetime Cocoa editor. |
+| [Generic native AUv3 product export](#generic-native-auv3-export) | Prototype | An AUAudioUnit subclass over RavetPlugin.h builds any product as a sandboxed macOS app extension in a minimal container app: table-derived identity, main and auxiliary buses, an AUParameterTree on the table's cache with sample-accurate automation and ramps that continue across blocks, envelope state with AUv2-compatible keys, bypass, latency/tail KVO, transport, MIDI and SysEx in both directions, MIDI event lists, the MPE property and MIDI 2.0 protocol by note model, f64 products behind f32 buffers, and the web editor in an AUViewController. |
 | [Optional native AAX WebKit editor ownership](#aax-native-web-editor) | Prototype | An opt-in native Gain editor uses checked initialized automation delegates, retained callback context and actual public SDK view ownership with separate editor packaging. |
 | [AAX gain reference build](#aax-reference) | Prototype | Authored public AAX SDK model/algorithm over shared Rust gain DSP defaults to checked mono/stereo native lifecycle and complete global state; an explicit stock wrapper profile preserves its separate schema/control regression. |
 | [Opt-in Gain AAX meter reference](#aax-gain-meter-reference) | Prototype | The explicit gain-meters local bundle registers six native peak/RMS taps through public SDK AddMeters/descriptions and distinct mono/stereo owned factory IDs while retaining canonical Gain32/64 schema/state/transport/smoothing/bypass DSP. |
@@ -4332,6 +4333,20 @@ One Apple AUBase adapter builds effects, instruments and audio-backed MIDI effec
 
 **Documentation:** [`docs/audio-unit.md`](../docs/audio-unit.md), [`docs/decisions/0281-generic-export-layer.md`](../docs/decisions/0281-generic-export-layer.md), [`docs/decisions/0284-native-auv2-product-adapter.md`](../docs/decisions/0284-native-auv2-product-adapter.md), [`docs/decisions/0294-au-transport-sample-residue.md`](../docs/decisions/0294-au-transport-sample-residue.md), [`docs/support-matrix.md`](../docs/support-matrix.md).
 
+<a id="generic-native-auv3-export"></a>
+
+### Generic native AUv3 product export
+
+An AUAudioUnit subclass over RavetPlugin.h builds any product as a sandboxed macOS app extension in a minimal container app: table-derived identity, main and auxiliary buses, an AUParameterTree on the table's cache with sample-accurate automation and ramps that continue across blocks, envelope state with AUv2-compatible keys, bypass, latency/tail KVO, transport, MIDI and SysEx in both directions, MIDI event lists, the MPE property and MIDI 2.0 protocol by note model, f64 products behind f32 buffers, and the web editor in an AUViewController.
+
+**Limits:** macOS 12+ only; iOS is not built (AppKit editor hosting). macOS 27.2.1 arm64 evidence only: in-process contracts on six mocks, Delay, MPE Synth, Evidence Synth and an f64 fixture, plus auval -v and an out-of-process host check after temporary PlugInKit registration. No DAW (Logic, GarageBand or other) has loaded it; no x86_64, deadline, production signing or notarization claim. Ad hoc signed. Noninterleaved f32 host buffers, 1..65536 frames, 1024 events per block (ramp points thinned to fit), 1024 parameters, 257 MiB state. No factory presets (auval warns about CurrentPreset). Shares the AUv2 identity by default; --au-subtype separates them.
+
+**Source:** [`adapters/auv3/RavetAUv3.mm`](../adapters/auv3/RavetAUv3.mm), [`adapters/auv3/CMakeLists.txt`](../adapters/auv3/CMakeLists.txt), [`adapters/auv3/Extension.c`](../adapters/auv3/Extension.c), [`adapters/auv3/Container.m`](../adapters/auv3/Container.m), [`adapters/auv3/Extension.entitlements`](../adapters/auv3/Extension.entitlements), [`scripts/bundle-auv3.py`](../scripts/bundle-auv3.py), [`scripts/auv3_native_bundle.py`](../scripts/auv3_native_bundle.py), [`scripts/auv3_register.py`](../scripts/auv3_register.py), [`adapters/auv2/Table.hpp`](../adapters/auv2/Table.hpp), [`adapters/auv2/metadata.cpp`](../adapters/auv2/metadata.cpp), [`tools/auv3-plugin-validation/f64-product/Cargo.toml`](../tools/auv3-plugin-validation/f64-product/Cargo.toml).
+
+**Tests:** [`tools/auv3-plugin-validation/contracts.mm`](../tools/auv3-plugin-validation/contracts.mm), [`tools/auv3-plugin-validation/host.mm`](../tools/auv3-plugin-validation/host.mm), [`tools/auv3-plugin-validation/f64-product/src/lib.rs`](../tools/auv3-plugin-validation/f64-product/src/lib.rs), [`tools/au-plugin-validation/mock.cpp`](../tools/au-plugin-validation/mock.cpp), [`scripts/tests/test_auv3_native_bundle.py`](../scripts/tests/test_auv3_native_bundle.py).
+
+**Documentation:** [`docs/audio-unit.md`](../docs/audio-unit.md), [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/decisions/0308-auv3-generic.md`](../docs/decisions/0308-auv3-generic.md).
+
 <a id="aax-native-web-editor"></a>
 
 ### Optional native AAX WebKit editor ownership
@@ -5277,6 +5292,7 @@ roles; feature records above determine implementation status.
 |---|---|---|
 | `ravet` | Rust Audio Visual Engineering Toolkit | [`crates/ravet/Cargo.toml`](../crates/ravet/Cargo.toml) |
 | `ravet-audio-file` | Bounded WAV/AIFF and optional compressed audio streams with prepared handoff | [`crates/ravet-audio-file/Cargo.toml`](../crates/ravet-audio-file/Cargo.toml) |
+| `ravet-auv3-f64-fixture` | Test product: an f64-only effect for the AUv3 precision contracts | [`tools/auv3-plugin-validation/f64-product/Cargo.toml`](../tools/auv3-plugin-validation/f64-product/Cargo.toml) |
 | `ravet-bus-routing-native` | Public native main, detector and auxiliary routing reference | [`examples/bus-routing-native/Cargo.toml`](../examples/bus-routing-native/Cargo.toml) |
 | `ravet-clap` | Provisional CLAP bridge for portable RAVET effects | [`crates/ravet-clap/Cargo.toml`](../crates/ravet-clap/Cargo.toml) |
 | `ravet-clap-smoke` | Development host that loads and exercises a built RAVET CLAP bundle | [`tools/clap-smoke/Cargo.toml`](../tools/clap-smoke/Cargo.toml) |
