@@ -873,8 +873,10 @@ Foundry:
 | AAX | Manufacturer, product and one type ID per layout, from SHA-256 of `<id>/MANUFACTURER`, `<id>/PRODUCT`, `<id>/MONO`, `<id>/STEREO` or `<id>/<inputs>x<outputs>` |
 | LV2 | `urn:<id>` |
 
-`IdentityOverrides` keeps any of them from an earlier product. Tests pin every
-derivation, which never changes within a major version.
+`IdentityOverrides` keeps any of them from an earlier product, including the
+AAX type IDs (`aax_types`, one per layout in layout order). Tests pin every
+derivation, which never changes within a major version. Construct overrides
+with `..IdentityOverrides::NONE` so fields added later keep their defaults.
 
 ## Saved state
 
@@ -890,6 +892,27 @@ the current range are rejected rather than clamped. State from a newer product
 version is rejected. A product's `StateHooks` can `migrate` state written by an
 earlier product state version, and `import` data without the RAVET magic, such
 as sessions from another framework. Restoring never partially applies state.
+
+CLAP, VST3 and the standalone runner store one unnamed state stream, so state
+from another framework reaches `import` unchanged. AUv2, AAX and LV2 look
+state up by key, and RAVET saves under its own: the `RAVET` `ClassInfo` key,
+chunk `RvSt` and the `urn:ravet:lv2:state` property. A product replacing an
+earlier version names that version's key in `IdentityOverrides`:
+
+| Field | Read from |
+|---|---|
+| `legacy_au_state_key` | AUv2 `ClassInfo` key with a data value |
+| `legacy_aax_state_chunk` | AAX chunk with that ID |
+| `legacy_lv2_state_key` | LV2 state property with an `atom:Chunk` value |
+
+On restore, the adapter passes the bytes under the legacy key to the state
+loader when RAVET's key is absent (AAX: whenever the host sets that chunk),
+and the product's `import` converts them. A session holding both keys loads
+RAVET's. State is always saved under RAVET's key, so a session saved again
+cannot be opened by the earlier version. The keys must differ from RAVET's
+own. The AUv3 adapter has no legacy key: AUv3 sessions are new with RAVET.
+No DAW has restored a session through a legacy key yet; adapter tests cover
+the lookup.
 
 These rules implement the saved-state section of the
 [compatibility policy](compatibility.md).

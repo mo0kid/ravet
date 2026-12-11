@@ -689,7 +689,13 @@ public:
                 !CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt32Type, &decoded) || uint32_t(decoded) != field.second)
                 return kAudioUnitErr_InvalidPropertyValue;
         }
-        const auto value = CFDictionaryGetValue(dictionary, CFSTR("RAVET"));
+        auto value = CFDictionaryGetValue(dictionary, CFSTR("RAVET"));
+        // State an earlier version saved under its own key, for the product's import.
+        const auto legacy = ravet_plugin_legacy_state(&entry_);
+        if (!value && legacy && legacy->au_key && *legacy->au_key) {
+            auto key = CFStringCreateWithCString(nullptr, legacy->au_key, kCFStringEncodingUTF8);
+            if (key) { value = CFDictionaryGetValue(dictionary, key); CFRelease(key); }
+        }
         if (!value || CFGetTypeID(value) != CFDataGetTypeID()) return kAudioUnitErr_InvalidPropertyValue;
         auto data = static_cast<CFDataRef>(value);
         if (CFDataGetLength(data) > maximumStateBytes) return kAudioUnitErr_InvalidPropertyValue;

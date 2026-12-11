@@ -154,7 +154,8 @@ int32_t save(void *p, uint8_t *data, uint32_t capacity, uint32_t *length) {
 int32_t load(void *p, const uint8_t *data, uint32_t length) {
     mainThread(); if (!data || length != sizeof(State)) return 1;
     State state{}; std::memcpy(&state, data, sizeof(state));
-    if (std::memcmp(state.magic, "RAVETTST", 8)) return 1;
+    // "LEGACYST" stands for an earlier framework's state, which the product imports.
+    if (std::memcmp(state.magic, "RAVETTST", 8) && std::memcmp(state.magic, "LEGACYST", 8)) return 1;
     for (uint32_t i = 0; i < 3; ++i) if (!std::isfinite(state.values[i]) || state.values[i] < 0 || state.values[i] > parameters[i].maximum) return 1;
     for (uint32_t i = 0; i < 3; ++i) static_cast<Instance *>(p)->values[i] = state.values[i];
     return 0;
@@ -262,11 +263,13 @@ const RavetPluginPresetV1 presetRecords[]{
     {"Half", "Utility", 2, sizeof(State), quietTags, reinterpret_cast<const uint8_t *>(&presetStates[0])},
     {"Loud", "", 0, sizeof(State), nullptr, reinterpret_cast<const uint8_t *>(&presetStates[1])}};
 const RavetPluginPresetsV1 presets{2, 0, presetRecords};
+// Where the mock's "earlier version" saved state (AUv2 reads au_key).
+const RavetPluginLegacyStateV1 legacyState{"mockState", "urn:ravet:mock#legacy", 0x4d6b5374, 0};
 // No precision functions: adapters treat their null entries as f32 only.
 const RavetPluginEntryV1 entry{1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, format, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits,
-    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets};
+    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets, &legacyState};
 }
 extern "C" const RavetPluginEntryV1 *ravet_plugin_v1() { return &entry; }
 // The UMP events received so far (at most 8 kept); returns how many arrived.

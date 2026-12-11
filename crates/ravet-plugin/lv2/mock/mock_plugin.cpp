@@ -359,6 +359,9 @@ const RavetPluginPresetV1 presetRecords[] = {
 };
 const RavetPluginPresetsV1 presets = {2, 0, presetRecords};
 
+// The property an "earlier version" of the mock saved its state under.
+const RavetPluginLegacyStateV1 legacyState = {"", "urn:ravet:mock#legacy", 0, 0};
+
 // MIDI 1 notes that carry SysEx.
 const RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
 
@@ -368,7 +371,7 @@ const RavetPluginEntryV1 entry = {
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
-    nullptr, nullptr, &notes, nullptr, &presets,
+    nullptr, nullptr, &notes, nullptr, &presets, &legacyState,
 };
 } // namespace
 

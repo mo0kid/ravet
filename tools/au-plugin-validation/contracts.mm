@@ -476,6 +476,30 @@ int main(int argc, char **argv) {
                 CFRelease(presetState);
                 CFRelease(factory);
                 render(); require(left[0] == .125, "factory preset reaches the processor");
+                // State an earlier version saved under the product's legacy key
+                // loads when the RAVET key is absent, and never overrides it.
+                {
+                    struct { char magic[8]; double values[3]; } old{{'L','E','G','A','C','Y','S','T'}, {.75, 0, 1}};
+                    const auto legacyData = CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(&old), sizeof(old));
+                    const auto legacy = CFDictionaryCreateMutableCopy(nullptr, 0, static_cast<CFDictionaryRef>(saved));
+                    CFDictionaryRemoveValue(legacy, CFSTR("RAVET"));
+                    CFDictionarySetValue(legacy, CFSTR("mockState"), legacyData);
+                    CFPropertyListRef legacyState = legacy;
+                    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &legacyState, sizeof(legacyState)), "load legacy state");
+                    AudioUnitParameterValue legacyValue = 0;
+                    okay(AudioUnitGetParameter(unit, 101, kAudioUnitScope_Global, 0, &legacyValue), "legacy gain");
+                    require(legacyValue == .75f, "legacy state reaches the product");
+                    const auto both = CFDictionaryCreateMutableCopy(nullptr, 0, static_cast<CFDictionaryRef>(saved));
+                    CFDictionarySetValue(both, CFSTR("mockState"), legacyData);
+                    CFPropertyListRef bothState = both;
+                    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &bothState, sizeof(bothState)), "load state with both keys");
+                    okay(AudioUnitGetParameter(unit, 101, kAudioUnitScope_Global, 0, &legacyValue), "gain with both keys");
+                    require(legacyValue == .5f, "RAVET key wins over the legacy key");
+                    CFDictionaryRemoveValue(legacy, CFSTR("mockState"));
+                    CFDictionarySetValue(legacy, CFSTR("otherState"), legacyData);
+                    require(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &legacyState, sizeof(legacyState)) != noErr, "unknown key rejects");
+                    CFRelease(both); CFRelease(legacy); CFRelease(legacyData);
+                }
                 okay(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)), "load envelope"); CFRelease(saved);
                 size = sizeof(bypass); okay(AudioUnitGetProperty(unit, kAudioUnitProperty_BypassEffect, kAudioUnitScope_Global, 0, &bypass, &size), "bypass restored");
                 require(!bypass, "complete state restores bypass");

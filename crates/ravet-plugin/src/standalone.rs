@@ -1436,6 +1436,8 @@ impl OpenInput {
     fn close(self) {
         match self.connection {
             InputConnection::Midi(stream) => drop(stream.close()),
+            // `UmpConnection` has no destructor where UMP input is unsupported.
+            #[allow(clippy::drop_non_drop)]
             InputConnection::Ump(connection) => drop(connection),
         }
     }

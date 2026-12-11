@@ -329,6 +329,38 @@ void sysex(fake::Descriptor &descriptor, const std::string &id) {
     std::cout << "sysex: ok\n";
 }
 
+// A product that keeps an earlier version's chunk ID: SetChunk passes that
+// chunk's bytes to load_state unchanged (the product imports them), and
+// GetChunkIDFromIndex still offers only RAVET's chunk.
+void legacyChunk(fake::Descriptor &descriptor, const std::string &id) {
+    TableCopy copy(*entry());
+    constexpr AAX_CTypeID legacyId = 0x4c676379; // 'Lgcy'
+    static const RavetPluginLegacyStateV1 legacy{"", "", legacyId, 0};
+    copy.table.legacy_state = &legacy;
+    setEntryForTesting(&copy.table);
+    {
+        Instance mono(descriptor, id, AAX_eStemFormat_Mono);
+        mono.set(gainId, normalized(Gain, -12));
+        uint32_t size = 0;
+        require(mono.model->GetChunkSize(kStateChunkId, &size) == AAX_SUCCESS, "legacy: chunk size");
+        std::vector<uint8_t> storage(sizeof(AAX_SPlugInChunk) + size);
+        auto *chunk = reinterpret_cast<AAX_SPlugInChunk *>(storage.data());
+        require(mono.model->GetChunk(kStateChunkId, chunk) == AAX_SUCCESS, "legacy: chunk");
+        chunk->fChunkID = legacyId;
+        mono.set(gainId, normalized(Gain, 0));
+        require(mono.model->SetChunk(legacyId, chunk) == AAX_SUCCESS, "legacy chunk accepted");
+        require(std::fabs(copy.table.get_value(mono.instance(), Gain) + 12) < 1e-9, "legacy chunk reaches load_state");
+        require(mono.model->SetChunk(0x41424344, chunk) == AAX_ERROR_INVALID_CHUNK_ID, "other chunk IDs still rejected");
+        int32_t count = 0;
+        AAX_CTypeID offered = 0;
+        require(mono.model->GetNumberOfChunks(&count) == AAX_SUCCESS && count == 1 &&
+                    mono.model->GetChunkIDFromIndex(0, &offered) == AAX_SUCCESS && offered == kStateChunkId,
+                "state is saved under RAVET's chunk only");
+    }
+    setEntryForTesting(nullptr);
+    std::cout << "legacy chunk: ok\n";
+}
+
 // A 0x2 instrument with sixteen stereo output-only buses: sixteen named
 // stereo aux output stems after the main outputs, a version-2 configuration
 // with seventeen buses, and every stem written.
@@ -618,6 +650,7 @@ int main() {
             editor(mono, *collection.effects[0].second);
         }
         sysex(*collection.effects[0].second, collection.effects[0].first);
+        legacyChunk(*collection.effects[0].second, collection.effects[0].first);
         stereo(*collection.effects[1].second);
         stemNames();
         auxiliary();
