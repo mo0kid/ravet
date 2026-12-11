@@ -20,8 +20,8 @@ part of the 0.1.0 export layer.
 - **Product model.** `Product::with_auxiliary_buses(&[AuxiliaryBus])`. Each bus
   has a name and input and output channel counts (0..64 each, at least one
   channel). An input-only bus is a sidechain; there is no separate flag. The
-  same buses apply to every main layout. At most sixteen buses
-  (`MAXIMUM_AUXILIARY_BUSES`; see the amendment below), and at most
+  same buses apply to every main layout. At most sixty-four buses
+  (`MAXIMUM_AUXILIARY_BUSES`; see the amendments below), and at most
   `MAXIMUM_TOTAL_CHANNELS` (576) channels per direction over the main and
   auxiliary buses. New errors `TooManyAuxiliaryBuses` and
   `InvalidAuxiliaryBus(index)`.
@@ -101,3 +101,23 @@ output-only stems in every format, so the limit rises from eight to sixteen.
 - **Formats.** CLAP, VST3, AUv2 and LV2 present all sixteen buses as before.
   AAX keeps its single mono side-chain input; each mono or stereo output-only
   bus becomes an aux output stem, up to sixteen.
+
+## Amendment: sixty-four auxiliary buses (11 December 2026)
+
+A multi-output product needs a stereo main bus plus 44 stereo output-only
+stems (90 channels), so the limit rises from sixteen to sixty-four.
+
+- **Foundation.** `MAXIMUM_AUXILIARY_BUSES` is 64. `MAXIMUM_TOTAL_CHANNELS`
+  stays 576 (nine full 64-channel buses): it bounds channels, not buses, and a
+  stereo main bus plus sixty-four stereo buses needs only 130. Per-block
+  channel tables therefore keep their size.
+- **`RavetNativeProcessorConfigV1`.** `buses` grows from 17 to 65 entries (168
+  to 552 bytes), with a version 3 for all sixty-five (bus count 1..65).
+  Versions 1 (nine entries, 104 bytes) and 2 (seventeen, 168 bytes) keep their
+  meaning and are still read. `RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count)`
+  writes the oldest version that holds the buses (1 up to 9, 2 up to 17, else
+  3), so products built against either older header still prepare whenever
+  they could before, and an older table rejects a version-3 record instead of
+  misreading it. `RavetPluginProductV1.auxiliary_count` allows 0..64.
+- **Formats.** CLAP, VST3, AUv2, AUv3 and LV2 present all buses; AAX makes each
+  mono or stereo output-only bus an aux output stem, up to sixty-four.

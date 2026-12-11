@@ -136,47 +136,53 @@ static void auxiliaryContracts(FUnknown* host) {
     CHECK(component->terminate() == kResultOk);
     ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
 }
-// Sixteen stereo output-only auxiliary buses (a multi-output instrument's
-// stems): seventeen output buses, a version-2 configuration with every bus, and
-// every host output buffer mapped; a seventeenth auxiliary bus is refused.
-static void sixteenOutputContracts(FUnknown* host) {
-    static const char* names[16] = {"Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6", "Out 7", "Out 8",
-        "Out 9", "Out 10", "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16"};
-    RavetPluginAuxiliaryBusV1 stems[17]{};
-    for (uint32_t i = 0; i < 17; ++i) stems[i] = {i < 16 ? names[i] : "Out 17", 0, 2};
-    ravet_mock::product.auxiliaries = stems;
-    ravet_mock::product.auxiliary_count = 17; CHECK(!validTable(entry()));
-    ravet_mock::product.auxiliary_count = 16; CHECK(validTable(entry()));
+// `count` stereo output-only auxiliary buses (a multi-output instrument's
+// stems): 1 + count output buses, a configuration with every bus, and every
+// host output buffer mapped; more than the bus limit is refused.
+static void stemOutputContracts(FUnknown* host, uint32_t count) {
+    constexpr uint32_t limit = RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1;
+    std::vector<std::string> names;
+    for (uint32_t i = 0; i <= limit; ++i) names.push_back("Out " + std::to_string(i + 1));
+    std::vector<RavetPluginAuxiliaryBusV1> stems(limit + 1);
+    for (uint32_t i = 0; i <= limit; ++i) stems[i] = {names[i].c_str(), 0, 2};
+    ravet_mock::product.auxiliaries = stems.data();
+    ravet_mock::product.auxiliary_count = limit + 1; CHECK(!validTable(entry()));
+    ravet_mock::product.auxiliary_count = count; CHECK(validTable(entry()));
+    const int32 buses = int32(count) + 1;
+    const size_t busCount = size_t(buses);
     auto component = owned(new ravet::plugin::vst3::Component);
     CHECK(component->initialize(host) == kResultOk);
-    CHECK(component->getBusCount(kAudio, kInput) == 1 && component->getBusCount(kAudio, kOutput) == 17);
+    CHECK(component->getBusCount(kAudio, kInput) == 1 && component->getBusCount(kAudio, kOutput) == buses);
     BusInfo bus{};
-    for (int32 i = 1; i < 17; ++i)
+    for (int32 i = 1; i < buses; ++i)
         CHECK(component->getBusInfo(kAudio, kOutput, i, bus) == kResultOk && bus.busType == kAux &&
-              bus.channelCount == 2 && utf8(bus.name) == names[i - 1]);
-    CHECK(component->getBusInfo(kAudio, kOutput, 17, bus) != kResultOk);
+              bus.channelCount == 2 && utf8(bus.name) == names[size_t(i - 1)]);
+    CHECK(component->getBusInfo(kAudio, kOutput, buses, bus) != kResultOk);
     ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample32;
-    // The mock accepts only RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(17) == 2.
-    CHECK(component->setupProcessing(setup) == kResultOk && ravet_mock::preparedBuses == 17);
-    for (int32 i = 1; i < 17; ++i) CHECK(component->activateBus(kAudio, kOutput, i, true) == kResultTrue);
+    // The mock accepts only RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(buses).
+    CHECK(component->setupProcessing(setup) == kResultOk && ravet_mock::preparedBuses == uint32_t(buses));
+    for (int32 i = 1; i < buses; ++i) CHECK(component->activateBus(kAudio, kOutput, i, true) == kResultTrue);
     CHECK(component->setActive(true) == kResultOk && component->setProcessing(true) == kResultOk);
-    float mainIn[2][16], samples[17][2][16];
+    float mainIn[2][16];
+    std::vector<std::array<std::array<float, 16>, 2>> samples(busCount);
     float* mainInputs[] = {mainIn[0], mainIn[1]};
-    float* pointers[17][2];
-    AudioBusBuffers inputs[1]{}, outputs[17]{};
+    std::vector<std::array<float*, 2>> pointers(busCount);
+    AudioBusBuffers inputs[1]{};
+    std::vector<AudioBusBuffers> outputs(busCount);
     inputs[0].numChannels = 2; inputs[0].channelBuffers32 = mainInputs;
     for (int i = 0; i < 2; ++i) std::fill_n(mainIn[i], 16, 2.f);
-    for (int b = 0; b < 17; ++b) {
-        for (int c = 0; c < 2; ++c) { std::fill_n(samples[b][c], 16, 99.f); pointers[b][c] = samples[b][c]; }
-        outputs[b].numChannels = 2; outputs[b].channelBuffers32 = pointers[b];
+    for (size_t b = 0; b < busCount; ++b) {
+        for (int c = 0; c < 2; ++c) { samples[b][c].fill(99.f); pointers[b][c] = samples[b][c].data(); }
+        outputs[b].numChannels = 2; outputs[b].channelBuffers32 = pointers[b].data();
     }
     ProcessData data{}; data.numSamples = 16; data.symbolicSampleSize = kSample32;
-    data.numInputs = 1; data.numOutputs = 17; data.inputs = inputs; data.outputs = outputs;
+    data.numInputs = 1; data.numOutputs = buses; data.inputs = inputs; data.outputs = outputs.data();
     CHECK(component->process(data) == kResultOk);
     CHECK(samples[0][0][0] == 2.f && samples[0][1][15] == 2.f);
     // An auxiliary output aliasing another one is rejected and every output silenced.
-    pointers[16][1] = samples[15][0];
-    CHECK(component->process(data) == kResultFalse && samples[0][0][0] == 0.f && samples[15][0][15] == 0.f);
+    const size_t last = busCount - 1;
+    pointers[last][1] = samples[last - 1][0].data();
+    CHECK(component->process(data) == kResultFalse && samples[0][0][0] == 0.f && samples[last - 1][0][15] == 0.f);
     CHECK(component->setProcessing(false) == kResultOk && component->setActive(false) == kResultOk);
     CHECK(component->terminate() == kResultOk);
     ravet_mock::product.auxiliary_count = 0; ravet_mock::product.auxiliaries = nullptr;
@@ -511,7 +517,7 @@ int main() {
         CHECK(loneView->removed() == kResultOk && lone->terminate() == kResultOk);
     }
     auxiliaryContracts(host);
-    sixteenOutputContracts(host);
+    for (uint32_t count : {16u, 44u, uint32_t(RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1)}) stemOutputContracts(host, count);
     precisionContracts(host);
     noteExpressionContracts(host);
     programContracts(host);

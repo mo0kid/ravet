@@ -19,8 +19,9 @@
 // ravet_plugin_v1() returns it instead when RAVET_MOCK_AUXILIARY=1.
 //
 // ravet_mock_stems_v1() returns a third table, "RAVET Mock Stems": a 0x2
-// instrument with sixteen stereo output-only buses "Out 1".."Out 16"; stem b
-// (1..16) carries b / 32 on both channels.
+// instrument with sixty-four stereo output-only buses "Out 1".."Out 64" (the
+// most a product may declare); stem b (1..64) carries b / 32 on both channels.
+// ravet_mock_stems44_v1() is the same with the first 44 buses.
 #include "RavetPlugin.h"
 #include <algorithm>
 #include <atomic>
@@ -89,29 +90,42 @@ RavetPluginProductV1 auxiliaryProduct() {
 }
 const RavetPluginProductV1 mockAuxiliaryProduct = auxiliaryProduct();
 
-constexpr uint32_t StemCount = 16;
+// The most auxiliary buses a product may declare, all stereo outputs.
+constexpr uint32_t StemCount = 64;
 const RavetPluginLayoutV1 stemLayouts[] = {{0, 2, 0x52745332 /* RtS2 */, 0}};
-const RavetPluginAuxiliaryBusV1 stems[StemCount] = {
-    {"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2}, {"Out 5", 0, 2}, {"Out 6", 0, 2},
-    {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2}, {"Out 11", 0, 2}, {"Out 12", 0, 2},
-    {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2},
+struct StemBuses {
+    char names[StemCount][8]{};
+    RavetPluginAuxiliaryBusV1 buses[StemCount]{};
+    StemBuses() {
+        for (uint32_t b = 0; b < StemCount; ++b) {
+            std::snprintf(names[b], sizeof names[b], "Out %u", unsigned(b + 1));
+            buses[b] = {names[b], 0, 2};
+        }
+    }
 };
-RavetPluginProductV1 stemsProduct() {
+const StemBuses stems;
+RavetPluginProductV1 stemsProduct(uint32_t count, const char *name, const char *id, const char *lv2,
+                                  uint32_t aaxProduct) {
     RavetPluginProductV1 p = product();
-    p.name = "RAVET Mock Stems";
-    p.plugin_id = "org.ravet.mock.stems";
-    p.clap_id = "org.ravet.mock.stems";
-    p.lv2_uri = "urn:org.ravet.mock.stems";
-    p.aax_product = 0x526d7374; // Rmst
+    p.name = name;
+    p.plugin_id = id;
+    p.clap_id = id;
+    p.lv2_uri = lv2;
+    p.aax_product = aaxProduct;
     p.category = RAVET_PLUGIN_INSTRUMENT;
     p.note_output = 0;
     p.layout_count = 1;
     p.layouts = stemLayouts;
-    p.auxiliary_count = StemCount;
-    p.auxiliaries = stems;
+    p.auxiliary_count = count;
+    p.auxiliaries = stems.buses;
     return p;
 }
-const RavetPluginProductV1 mockStemsProduct = stemsProduct();
+const RavetPluginProductV1 mockStemsProduct =
+    stemsProduct(StemCount, "RAVET Mock Stems", "org.ravet.mock.stems", "urn:org.ravet.mock.stems",
+                 0x526d7374 /* Rmst */);
+const RavetPluginProductV1 mockStems44Product =
+    stemsProduct(44, "RAVET Mock Stems 44", "org.ravet.mock.stems44", "urn:org.ravet.mock.stems44",
+                 0x526d3434 /* Rm44 */);
 
 struct Instance {
     const RavetPluginProductV1 *product = &mockProduct;
@@ -204,6 +218,11 @@ void *createAuxiliary() {
 void *createStems() {
     auto *self = new Instance;
     self->product = &mockStemsProduct;
+    return self;
+}
+void *createStems44() {
+    auto *self = new Instance;
+    self->product = &mockStems44Product;
     return self;
 }
 void destroy(void *i) { delete static_cast<Instance *>(i); }
@@ -327,7 +346,7 @@ int32_t process(void *i, const RavetNativeProcessorBusV1 *buses, uint32_t busCou
             out[c][f] = v;
             peak = std::max(peak, std::fabs(v));
         }
-    if (self->product == &mockStemsProduct) {
+    if (self->product == &mockStemsProduct || self->product == &mockStems44Product) {
         for (uint32_t b = 1; b < busCount; ++b)
             for (uint32_t c = 0; c < 2; ++c)
                 std::fill_n(static_cast<float *const *>(buses[b].outputs)[c], frames, float(b) / 32.f);
@@ -417,6 +436,14 @@ const RavetPluginEntryV1 stemsTable = {
     editorOpen, editorResize, editorClose, editorIdle,
 };
 
+const RavetPluginEntryV1 stems44Table = {
+    RAVET_PLUGIN_VERSION_1, sizeof(RavetPluginEntryV1), &mockStems44Product,
+    parameter, parameterIndex, valueToText, textToValue, normalize, denormalize,
+    createStems44, destroy, getValue, setValue, saveState, loadState,
+    prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
+    editorOpen, editorResize, editorClose, editorIdle,
+};
+
 } // namespace
 
 // RAVET_MOCK_AUXILIARY=1 selects the auxiliary table, so the bundle check can
@@ -429,6 +456,7 @@ extern "C" const RavetPluginEntryV1 *ravet_plugin_v1(void) {
 // ---- Test hooks (not part of RavetPlugin.h) ----
 extern "C" const RavetPluginEntryV1 *ravet_mock_auxiliary_v1(void) { return &auxiliaryTable; }
 extern "C" const RavetPluginEntryV1 *ravet_mock_stems_v1(void) { return &stemsTable; }
+extern "C" const RavetPluginEntryV1 *ravet_mock_stems44_v1(void) { return &stems44Table; }
 extern "C" void ravet_mock_push_edit(void *instance, uint32_t kind, uint32_t index, double value) {
     auto *self = static_cast<Instance *>(instance);
     std::lock_guard<std::mutex> guard(self->editLock);

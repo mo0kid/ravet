@@ -26,7 +26,7 @@ inline const RavetPluginEntryV1 &checked(const RavetPluginEntryV1 *entry) {
             bool(p.layouts[i].inputs) != bool(p.layouts[0].inputs))
             throw std::runtime_error("AUv2 requires 0..64 input and 1..64 output channels");
     // Auxiliary buses become extra AU input/output elements after the main ones.
-    if (p.auxiliary_count > 16 || bool(p.auxiliary_count) != bool(p.auxiliaries))
+    if (p.auxiliary_count > 64 || bool(p.auxiliary_count) != bool(p.auxiliaries))
         throw std::runtime_error("invalid RAVET auxiliary bus list");
     for (uint32_t i = 0; i < p.auxiliary_count; ++i) {
         const auto &bus = p.auxiliaries[i];

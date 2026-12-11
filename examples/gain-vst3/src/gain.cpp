@@ -213,7 +213,7 @@ public:
       audioMap.silenceSupportedOutputs(data);
       return kResultFalse;
     }
-    std::array<RavetNativeProcessorBusV1, 9> buses{};
+    std::array<RavetNativeProcessorBusV1, RAVET_NATIVE_PROCESSOR_MAX_BUSES> buses{};
     if (!audioMap.map(data, buses)) {
       audioMap.silenceSupportedOutputs(data);
       return kResultFalse;

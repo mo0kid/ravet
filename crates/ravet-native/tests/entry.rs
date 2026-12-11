@@ -585,7 +585,12 @@ fn configuration_limits_and_control_panics_are_contained_and_sticky() {
             ..config
         },
         NativeProcessorConfigV1 {
+            version: 4,
+            ..config
+        },
+        NativeProcessorConfigV1 {
             version: 3,
+            bus_count: 66,
             ..config
         },
         NativeProcessorConfigV1 {
@@ -678,16 +683,26 @@ fn configuration_limits_and_control_panics_are_contained_and_sticky() {
 #[test]
 fn native_entry_record_offsets_and_sizes_match_c_contract() {
     use std::mem::{offset_of, size_of};
-    assert_eq!(size_of::<NativeProcessorConfigV1>(), 168);
+    assert_eq!(size_of::<NativeProcessorConfigV1>(), 552);
     assert_eq!(
         offset_of!(NativeProcessorConfigV1, buses)
             + NATIVE_PROCESSOR_CONFIG_V1_BUSES * size_of::<NativeBusLayoutV1>(),
         104,
         "a version-1 record is the original 104-byte prefix"
     );
-    assert_eq!(NATIVE_PROCESSOR_MAXIMUM_BUSES, 17);
+    assert_eq!(
+        offset_of!(NativeProcessorConfigV1, buses)
+            + NATIVE_PROCESSOR_CONFIG_V2_BUSES * size_of::<NativeBusLayoutV1>(),
+        168,
+        "a version-2 record is the 168-byte prefix"
+    );
+    assert_eq!(NATIVE_PROCESSOR_CONFIG_V2_BUSES, 17);
+    assert_eq!(NATIVE_PROCESSOR_MAXIMUM_BUSES, 65);
     assert_eq!(native_processor_config_version(9), 1);
     assert_eq!(native_processor_config_version(10), 2);
+    assert_eq!(native_processor_config_version(17), 2);
+    assert_eq!(native_processor_config_version(18), 3);
+    assert_eq!(native_processor_config_version(65), 3);
     assert_eq!(offset_of!(NativeProcessorConfigV1, sample_rate), 24);
     assert_eq!(offset_of!(NativeProcessorConfigV1, buses), 32);
     assert_eq!(
@@ -1061,31 +1076,27 @@ fn stems_config(auxiliaries: usize) -> NativeProcessorConfigV1 {
     config
 }
 
-#[test]
-fn sixteen_stereo_output_only_auxiliary_buses_process_through_the_entry() {
+/// Prepare `auxiliaries` stereo stems and process one block through the entry;
+/// every stem must carry its bus number.
+fn run_stems(auxiliaries: usize) {
     let entry = NativeProcessor::<Stems, f32>::entry();
     let handle = (entry.create)();
-    let config = stems_config(16);
-    assert_eq!(config.version, 2);
+    let config = stems_config(auxiliaries);
     assert_eq!(
         config.to_configuration().unwrap().auxiliary_buses().len(),
-        16
+        auxiliaries
     );
-    // Version 1 cannot describe seventeen buses.
-    assert_eq!(
-        unsafe {
-            (entry.prepare)(
-                handle,
-                &NativeProcessorConfigV1 {
-                    version: 1,
-                    ..config
-                },
-            )
-        },
-        1
-    );
+    // An older record version cannot describe more buses than it holds.
+    if config.version > 1 {
+        let older = NativeProcessorConfigV1 {
+            version: config.version - 1,
+            ..config
+        };
+        assert_eq!(unsafe { (entry.prepare)(handle, &older) }, 1);
+    }
     assert_eq!(unsafe { (entry.prepare)(handle, &config) }, 0);
-    let mut storage = [[0f32; 4]; 34];
+    let buses_count = 1 + auxiliaries;
+    let mut storage = vec![[0f32; 4]; 2 * buses_count];
     let mut pointers: Vec<*mut f32> = storage.iter_mut().map(|c| c.as_mut_ptr()).collect();
     let buses: Vec<NativeProcessorBusV1> = pointers
         .chunks_mut(2)
@@ -1096,16 +1107,82 @@ fn sixteen_stereo_output_only_auxiliary_buses_process_through_the_entry() {
             outputs: pair.as_mut_ptr().cast_const().cast(),
         })
         .collect();
-    assert_eq!(buses.len(), 17);
+    assert_eq!(buses.len(), buses_count);
     let mut result = NativeProcessorResultV1 {
         status: 9,
         event_count: 9,
     };
-    let code = unsafe {
+    let process = |count: usize, result: &mut NativeProcessorResultV1| unsafe {
         (entry.process)(
             handle,
             buses.as_ptr(),
-            17,
+            count as u32,
+            4,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+            result,
+        )
+    };
+    let code = process(buses_count, &mut result);
+    assert_eq!((code, result.status), (0, 0));
+    assert_eq!(storage[0], [0.5; 4]);
+    assert_eq!(storage[1], [0.5; 4]);
+    for bus in 1..buses_count {
+        assert_eq!(storage[2 * bus], [bus as f32; 4], "auxiliary {bus} left");
+        assert_eq!(
+            storage[2 * bus + 1],
+            [bus as f32; 4],
+            "auxiliary {bus} right"
+        );
+    }
+    // Fewer buses than prepared are refused.
+    assert_eq!(process(buses_count - 1, &mut result), 1);
+    unsafe { (entry.destroy)(handle) };
+}
+
+#[test]
+fn stereo_output_only_auxiliary_buses_process_through_the_entry() {
+    assert_eq!(stems_config(8).version, 1);
+    assert_eq!(stems_config(16).version, 2);
+    assert_eq!(stems_config(17).version, 3);
+    assert_eq!(stems_config(44).version, 3);
+    assert_eq!(stems_config(64).version, 3);
+    for auxiliaries in [8, 16, 17, 44, 64] {
+        run_stems(auxiliaries);
+    }
+    // Sixty-five auxiliaries cannot be described at all.
+    let mut too_many = stems_config(64);
+    too_many.bus_count = 66;
+    assert!(too_many.to_configuration().is_none());
+}
+
+#[test]
+fn older_config_records_stay_readable() {
+    let entry = NativeProcessor::<Stems, f32>::entry();
+    let handle = (entry.create)();
+    let mut buses = vec![[0f32; 4]; 2 * NATIVE_PROCESSOR_MAXIMUM_BUSES];
+    let mut pointers: Vec<*mut f32> = buses.iter_mut().map(|c| c.as_mut_ptr()).collect();
+    let views: Vec<NativeProcessorBusV1> = pointers
+        .chunks_mut(2)
+        .map(|pair| NativeProcessorBusV1 {
+            input_channels: 0,
+            output_channels: 2,
+            inputs: ptr::null(),
+            outputs: pair.as_mut_ptr().cast_const().cast(),
+        })
+        .collect();
+    let mut result = NativeProcessorResultV1 {
+        status: 9,
+        event_count: 9,
+    };
+    let mut process = |count: u32| unsafe {
+        (entry.process)(
+            handle,
+            views.as_ptr(),
+            count,
             4,
             ptr::null(),
             0,
@@ -1115,39 +1192,11 @@ fn sixteen_stereo_output_only_auxiliary_buses_process_through_the_entry() {
             &mut result,
         )
     };
-    assert_eq!((code, result.status), (0, 0));
-    assert_eq!(storage[0], [0.5; 4]);
-    assert_eq!(storage[1], [0.5; 4]);
-    for bus in 1..17 {
-        assert_eq!(storage[2 * bus], [bus as f32; 4], "auxiliary {bus} left");
-        assert_eq!(
-            storage[2 * bus + 1],
-            [bus as f32; 4],
-            "auxiliary {bus} right"
-        );
-    }
-    // Eighteen buses never reach the processor.
-    assert_eq!(
-        unsafe {
-            (entry.process)(
-                handle,
-                buses.as_ptr(),
-                18,
-                4,
-                ptr::null(),
-                0,
-                ptr::null(),
-                ptr::null_mut(),
-                0,
-                &mut result,
-            )
-        },
-        1
-    );
     // Eight auxiliaries still use a version-1 record built against the
-    // original nine-entry header: the bytes after it are never read.
+    // original nine-entry header, and sixteen a version-2 record built against
+    // the seventeen-entry header: the bytes after each are never read.
     #[repr(C)]
-    struct Legacy {
+    struct Legacy<const N: usize> {
         version: u32,
         maximum_frames: u32,
         maximum_events: u32,
@@ -1155,27 +1204,40 @@ fn sixteen_stereo_output_only_auxiliary_buses_process_through_the_entry() {
         bus_count: u32,
         reserved: u32,
         sample_rate: f64,
-        buses: [NativeBusLayoutV1; 9],
+        buses: [NativeBusLayoutV1; N],
         after: [u32; 16],
     }
-    let nine = stems_config(8);
-    assert_eq!(nine.version, 1);
-    let mut legacy = Legacy {
-        version: 1,
-        maximum_frames: nine.maximum_frames,
-        maximum_events: 0,
-        maximum_output_events: 0,
-        bus_count: 9,
-        reserved: 0,
-        sample_rate: nine.sample_rate,
-        buses: nine.buses[..9].try_into().unwrap(),
-        after: [u32::MAX; 16],
-    };
-    let record = ptr::from_ref(&legacy).cast::<NativeProcessorConfigV1>();
+    fn legacy<const N: usize>(version: u32) -> Legacy<N> {
+        let config = stems_config(N - 1);
+        assert_eq!(config.version, version);
+        Legacy {
+            version,
+            maximum_frames: config.maximum_frames,
+            maximum_events: 0,
+            maximum_output_events: 0,
+            bus_count: N as u32,
+            reserved: 0,
+            sample_rate: config.sample_rate,
+            buses: config.buses[..N].try_into().unwrap(),
+            after: [u32::MAX; 16],
+        }
+    }
+    let mut nine = legacy::<NATIVE_PROCESSOR_CONFIG_V1_BUSES>(1);
+    let record = ptr::from_ref(&nine).cast::<NativeProcessorConfigV1>();
     assert_eq!(unsafe { (entry.prepare)(handle, record) }, 0);
+    assert_eq!(process(9), 0);
     // The same bytes read as version 2 expose the nonzero tail and reject.
-    legacy.version = 2;
-    let record = ptr::from_ref(&legacy).cast::<NativeProcessorConfigV1>();
+    nine.version = 2;
+    let record = ptr::from_ref(&nine).cast::<NativeProcessorConfigV1>();
+    assert_eq!(unsafe { (entry.prepare)(handle, record) }, 1);
+    let mut seventeen = legacy::<NATIVE_PROCESSOR_CONFIG_V2_BUSES>(2);
+    let record = ptr::from_ref(&seventeen).cast::<NativeProcessorConfigV1>();
+    assert_eq!(unsafe { (entry.prepare)(handle, record) }, 0);
+    assert_eq!(process(17), 0);
+    assert_eq!(buses[2 * 16], [16.; 4]);
+    // Read as version 3, the tail is nonzero bus layouts: rejected.
+    seventeen.version = 3;
+    let record = ptr::from_ref(&seventeen).cast::<NativeProcessorConfigV1>();
     assert_eq!(unsafe { (entry.prepare)(handle, record) }, 1);
     unsafe { (entry.destroy)(handle) };
 }

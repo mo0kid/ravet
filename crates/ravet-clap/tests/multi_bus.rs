@@ -2,8 +2,8 @@ use clack_host::prelude::*;
 use clack_plugin::events::{event_types::MidiEvent, io::InputEvents};
 use ravet_clap::{BridgeError, MultiBusBridge};
 use ravet_foundation::{
-    AudioLayout, Event, EventData, ParameterId, ProcessBlock, ProcessConfig, ProcessStatus,
-    Processor, Sample,
+    AudioLayout, Event, EventData, MAXIMUM_AUXILIARY_BUSES, ParameterId, ProcessBlock,
+    ProcessConfig, ProcessStatus, Processor, Sample,
 };
 struct Routes<S: Sample> {
     config: Option<ProcessConfig>,
@@ -308,7 +308,7 @@ fn aggregate_scratch_limit_and_wrong_native_port_count_precede_dsp() {
     assert_eq!(samples, [0.; 8]);
     assert_eq!(bridge.processor().calls, 0);
 }
-/// Stereo instrument; auxiliary stem `n` (1..=16) carries `n`, main 0.5.
+/// Stereo instrument; auxiliary stem `n` (1..) carries `n`, main 0.5.
 struct Stems(Option<ProcessConfig>);
 impl Processor<f32> for Stems {
     fn prepare(&mut self, c: ProcessConfig) -> Result<(), ravet_foundation::PrepareError> {
@@ -335,15 +335,14 @@ impl Processor<f32> for Stems {
         ProcessStatus::Continue
     }
 }
-#[test]
-fn sixteen_stereo_output_only_auxiliary_buses_map_to_ports_without_heap() {
+fn stems_map_to_ports_without_heap(stems: usize) {
     let config = ProcessConfig::new(48000., 8, 0, AudioLayout::STEREO_INSTRUMENT)
         .unwrap()
-        .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); 16])
+        .with_auxiliary_buses(&vec![AudioLayout::new(0, 2).unwrap(); stems])
         .unwrap();
     let mut bridge = MultiBusBridge::prepare(Stems(None), config, None, None).unwrap();
-    let mut storage = [[[99f32; 8]; 2]; 17];
-    let mut ports = AudioPorts::with_capacity(34, 17);
+    let mut storage = vec![[[99f32; 8]; 2]; 1 + stems];
+    let mut ports = AudioPorts::with_capacity(2 * (1 + stems), 1 + stems);
     {
         let outputs = ports.with_output_buffers(storage.iter_mut().map(|port| AudioPortBuffer {
             latency: 0,
@@ -370,12 +369,19 @@ fn sixteen_stereo_output_only_auxiliary_buses_map_to_ports_without_heap() {
     for (index, port) in storage.iter().enumerate().skip(1) {
         assert_eq!(*port, [[index as f32; 8]; 2], "stem {index}");
     }
-    // Seventeen auxiliaries, or more channels than MAXIMUM_TOTAL_CHANNELS in a
+}
+#[test]
+fn stereo_output_only_auxiliary_buses_map_to_ports_without_heap() {
+    // Sixteen, a 44-stem product, and the most a product may declare.
+    for stems in [16, 44, MAXIMUM_AUXILIARY_BUSES] {
+        stems_map_to_ports_without_heap(stems);
+    }
+    // Sixty-five auxiliaries, or more channels than MAXIMUM_TOTAL_CHANNELS in a
     // direction, cannot be prepared.
     assert!(
         ProcessConfig::new(48000., 8, 0, AudioLayout::STEREO_INSTRUMENT)
             .unwrap()
-            .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); 17])
+            .with_auxiliary_buses(&[AudioLayout::new(0, 2).unwrap(); MAXIMUM_AUXILIARY_BUSES + 1])
             .is_err()
     );
 }

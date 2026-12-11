@@ -3,7 +3,7 @@ use crate::{AudioBuffer, Event, EventError, OutputEvents, Sample, Transport};
 /// Maximum channels per portable bus; processors may support a smaller subset.
 pub const MAXIMUM_CHANNELS: usize = 64;
 /// Maximum additional buses, excluding the main bus.
-pub const MAXIMUM_AUXILIARY_BUSES: usize = 16;
+pub const MAXIMUM_AUXILIARY_BUSES: usize = 64;
 /// Maximum channels per direction summed over the main and auxiliary buses
 /// (nine full 64-channel buses). Adapters size fixed per-block channel tables
 /// by this, so raising the bus count does not grow their stack use.

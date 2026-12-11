@@ -11,7 +11,8 @@
 # (include/lv2/core/lv2.h) or a flat one (lv2/core/lv2.h). It is never vendored.
 # The mock bundles (bundles/ravet_lv2_mock.lv2, bundles/ravet_lv2_mock_aux.lv2
 # with a sidechain and an auxiliary output bus, and bundles/ravet_lv2_mock_stems.lv2
-# with sixteen stereo output buses) are always built and tested. With
+# with 64 stereo output buses, and ravet_lv2_mock_stems44.lv2 with 44) are always
+# built and tested. With
 # RAVET_PLUGIN_LIBRARY, the product library that exports ravet_plugin_v1 is
 # packaged as bundles/<RAVET_LV2_BUNDLE_NAME>.lv2 and smoke-tested.
 cmake_minimum_required(VERSION 3.21)
@@ -85,10 +86,13 @@ ravet_lv2_target(ravet_lv2_turtle)
 add_library(ravet_lv2_mock SHARED mock/mock_plugin.cpp)
 add_library(ravet_lv2_mock_aux SHARED mock/mock_plugin.cpp)
 target_compile_definitions(ravet_lv2_mock_aux PRIVATE RAVET_MOCK_AUXILIARY=1)
-# Sixteen stereo output-only auxiliary buses (the most a product may declare).
+# Sixty-four stereo output-only auxiliary buses (the most a product may
+# declare), and 44 (a stereo main bus plus 44 stereo stems).
 add_library(ravet_lv2_mock_stems SHARED mock/mock_plugin.cpp)
 target_compile_definitions(ravet_lv2_mock_stems PRIVATE RAVET_MOCK_AUXILIARY=2)
-foreach(target ravet_lv2_mock ravet_lv2_mock_aux ravet_lv2_mock_stems)
+add_library(ravet_lv2_mock_stems44 SHARED mock/mock_plugin.cpp)
+target_compile_definitions(ravet_lv2_mock_stems44 PRIVATE RAVET_MOCK_AUXILIARY=2 RAVET_MOCK_STEM_COUNT=44)
+foreach(target ravet_lv2_mock ravet_lv2_mock_aux ravet_lv2_mock_stems ravet_lv2_mock_stems44)
     target_include_directories(${target} PRIVATE ${ravet_include})
     set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX "${ravet_lv2_suffix}")
 endforeach()
@@ -136,6 +140,7 @@ endfunction()
 ravet_lv2_bundle(ravet_lv2_mock "$<TARGET_FILE:ravet_lv2_mock>" ravet_lv2_mock ON)
 ravet_lv2_bundle(ravet_lv2_mock_aux "$<TARGET_FILE:ravet_lv2_mock_aux>" ravet_lv2_mock_aux ON)
 ravet_lv2_bundle(ravet_lv2_mock_stems "$<TARGET_FILE:ravet_lv2_mock_stems>" ravet_lv2_mock_stems ON)
+ravet_lv2_bundle(ravet_lv2_mock_stems44 "$<TARGET_FILE:ravet_lv2_mock_stems44>" ravet_lv2_mock_stems44 ON)
 
 enable_testing()
 foreach(mock ravet_lv2_mock ravet_lv2_mock_aux)
@@ -143,10 +148,12 @@ foreach(mock ravet_lv2_mock ravet_lv2_mock_aux)
              COMMAND ravet_lv2_contracts "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2"
                      "ravet_lv2${ravet_lv2_suffix}" "ravet_lv2_ui${ravet_lv2_suffix}" --mock)
 endforeach()
-# The stems variant runs the generic product checks (no mock-specific shapes).
-add_test(NAME ravet_lv2_mock_stems_contracts
-         COMMAND ravet_lv2_contracts "${CMAKE_BINARY_DIR}/bundles/ravet_lv2_mock_stems.lv2"
-                 "ravet_lv2${ravet_lv2_suffix}" "ravet_lv2_ui${ravet_lv2_suffix}")
+# The stems variants run the generic product checks (no mock-specific shapes).
+foreach(mock ravet_lv2_mock_stems ravet_lv2_mock_stems44)
+    add_test(NAME ${mock}_contracts
+             COMMAND ravet_lv2_contracts "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2"
+                     "ravet_lv2${ravet_lv2_suffix}" "ravet_lv2_ui${ravet_lv2_suffix}")
+endforeach()
 # Products without auxiliary buses keep their Turtle byte for byte: the plain
 # mock's plugin.ttl must equal the golden copy (generated before auxiliary-bus
 # support; only the platform's UI class is substituted).
@@ -174,8 +181,10 @@ if(RAVET_LV2_LILV AND LILV_FOUND)
         add_test(NAME ${mock}_lilv
                  COMMAND ravet_lv2_lilv_host "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2" --mock)
     endforeach()
-    add_test(NAME ravet_lv2_mock_stems_lilv
-             COMMAND ravet_lv2_lilv_host "${CMAKE_BINARY_DIR}/bundles/ravet_lv2_mock_stems.lv2")
+    foreach(mock ravet_lv2_mock_stems ravet_lv2_mock_stems44)
+        add_test(NAME ${mock}_lilv
+                 COMMAND ravet_lv2_lilv_host "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2")
+    endforeach()
 else()
     message(STATUS "lilv-0 not found: skipping the lilv host check")
 endif()

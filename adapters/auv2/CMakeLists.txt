@@ -26,6 +26,8 @@ add_library(ravet_au_mock_midi_generator SHARED "${ROOT}/tools/au-plugin-validat
 target_compile_definitions(ravet_au_mock_midi_generator PRIVATE RAVET_MOCK_MIDI_GENERATOR=1)
 add_library(ravet_au_mock_stems SHARED "${ROOT}/tools/au-plugin-validation/mock.cpp")
 target_compile_definitions(ravet_au_mock_stems PRIVATE RAVET_MOCK_STEMS=1)
+add_library(ravet_au_mock_stems44 SHARED "${ROOT}/tools/au-plugin-validation/mock.cpp")
+target_compile_definitions(ravet_au_mock_stems44 PRIVATE RAVET_MOCK_STEMS=44)
 add_library(ravet_au_mock_midi2 SHARED "${ROOT}/tools/au-plugin-validation/mock.cpp")
 target_compile_definitions(ravet_au_mock_midi2 PRIVATE RAVET_MOCK_MIDI2=1)
 add_executable(ravet_au_plugin_contracts "${ROOT}/tools/au-plugin-validation/contracts.mm")

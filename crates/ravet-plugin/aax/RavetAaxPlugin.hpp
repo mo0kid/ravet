@@ -33,8 +33,11 @@ constexpr AAX_CTypeID kStateChunkId = 0x52765374;
 // inputs, MIDI in, MIDI out and the side-chain index, each only when used.
 constexpr uint32_t kMaximumFields = 7;
 // Auxiliary buses in RavetPlugin.h, and buses per processor block.
-constexpr uint32_t kMaximumAuxiliaries = 16;
+constexpr uint32_t kMaximumAuxiliaries = 64;
 constexpr uint32_t kMaximumBuses = 1 + kMaximumAuxiliaries;
+static_assert(kMaximumBuses == RAVET_NATIVE_PROCESSOR_MAX_BUSES, "one bus record per native bus");
+// Channels per auxiliary bus (each direction); only 1- and 2-channel
+// output-only buses become AAX stems.
 constexpr uint32_t kMaximumAuxiliaryChannels = 64;
 
 // The table the adapter is built against. The default reads ravet_plugin_v1();
@@ -92,6 +95,11 @@ struct BusPlan {
 // layout's effect (all of them while describing).
 BusPlan busPlan(const RavetPluginEntryV1 &table, const RavetPluginLayoutV1 &layout,
                 uint32_t outputStems = kMaximumAuxiliaries);
+// Whether host output `channel` shares its (nonnull) buffer with an earlier
+// host output. Pro Tools gives auxiliary output stems routed nowhere one shared
+// buffer; the processor requires disjoint outputs (an overlap is a layout
+// mismatch that silences the whole block), so a repeat is sent to scratch.
+bool repeatsEarlierOutput(float *const *outputs, uint32_t channel);
 // Output stems the host accepted for this layout's effect, recorded by
 // describe() per (manufacturer, product, AAX type ID). 0 when this process
 // never described it: an instance then writes no auxiliary stem buffers.

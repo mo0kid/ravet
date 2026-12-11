@@ -352,12 +352,13 @@ static void midi2Contracts(const Context &context) {
 
 static void stemsContracts(const Context &context) {
     AUAudioUnit *unit = create(context);
-    require(unit.outputBusses.count == 17 && [unit.outputBusses[16].name isEqual:@"Out 16"], "17 output buses, named");
+    require(unit.outputBusses.count == 65 && [unit.outputBusses[64].name isEqual:@"Out 64"], "65 output buses, named");
     allocate(unit);
     auto block = unit.internalRenderBlock;
     Output main, stem;
     require(render(block, main, 2, 256, 0, nullptr, 0) == noErr && near(main.channels[0][0], .25f), "main bus");
     require(render(block, stem, 2, 256, 0, nullptr, 5) == noErr && near(stem.channels[1][255], 5.f / 32), "stem 5 from the same cycle");
+    require(render(block, stem, 2, 256, 0, nullptr, 64) == noErr && near(stem.channels[0][0], 64.f / 32), "stem 64 from the same cycle");
     [unit deallocateRenderResources];
 }
 

@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
         std::cout << ",\"au_type\":" << p.au_type << ",\"au_subtype\":" << p.au_subtype
                   << ",\"au_manufacturer\":" << p.au_manufacturer
                   << ",\"editor_width\":" << p.editor_width << ",\"editor_height\":" << p.editor_height;
-        if (p.auxiliary_count > 16 || (p.auxiliary_count && !p.auxiliaries))
+        if (p.auxiliary_count > 64 || (p.auxiliary_count && !p.auxiliaries))
             throw std::runtime_error("invalid auxiliary buses");
         std::cout << ",\"auxiliaries\":[";
         for (uint32_t i = 0; i < p.auxiliary_count; ++i) {

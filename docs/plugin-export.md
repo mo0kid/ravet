@@ -42,9 +42,9 @@ a single bypass toggle. It then resolves parameter IDs and format identities.
 
 ### Auxiliary buses and sidechains
 
-Besides the main bus, a product may declare up to sixteen auxiliary buses: for
+Besides the main bus, a product may declare up to sixty-four auxiliary buses: for
 example a sidechain input, or the extra outputs of a multi-output instrument
-(a stereo main bus plus sixteen stereo stems fits). All buses together carry
+(a stereo main bus plus sixty-four stereo stems, 130 channels, fits). All buses together carry
 at most 576 channels per direction (`MAXIMUM_TOTAL_CHANNELS`).
 
 ```rust

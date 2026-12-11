@@ -22,13 +22,19 @@ pub struct NativeBusLayoutV1 {
 /// Bus layouts in a version-1 configuration record: main plus eight auxiliaries
 /// (the original 104-byte record).
 pub const NATIVE_PROCESSOR_CONFIG_V1_BUSES: usize = 9;
-/// Bus layouts in the current record (version 2): main plus
-/// [`MAXIMUM_AUXILIARY_BUSES`] auxiliaries (a 168-byte record).
+/// Bus layouts in a version-2 configuration record: main plus sixteen
+/// auxiliaries (a 168-byte record).
+pub const NATIVE_PROCESSOR_CONFIG_V2_BUSES: usize = 17;
+/// Bus layouts in the current record (version 3): main plus
+/// [`MAXIMUM_AUXILIARY_BUSES`] auxiliaries (a 552-byte record).
 pub const NATIVE_PROCESSOR_MAXIMUM_BUSES: usize = 1 + MAXIMUM_AUXILIARY_BUSES;
-/// The record version a caller writes for `bus_count` buses: 1 up to nine buses,
-/// so tables built before the 17-bus record still accept it, else 2.
+/// The record version a caller writes for `bus_count` buses: the oldest whose
+/// record holds them, so tables built before the 17- and 65-bus records still
+/// accept it: 1 up to nine buses, 2 up to seventeen, else 3.
 pub const fn native_processor_config_version(bus_count: u32) -> u32 {
-    if bus_count as usize > NATIVE_PROCESSOR_CONFIG_V1_BUSES {
+    if bus_count as usize > NATIVE_PROCESSOR_CONFIG_V2_BUSES {
+        3
+    } else if bus_count as usize > NATIVE_PROCESSOR_CONFIG_V1_BUSES {
         2
     } else {
         1
@@ -37,10 +43,11 @@ pub const fn native_processor_config_version(bus_count: u32) -> u32 {
 /// Fixed configuration: reserved=0, main first, unused buses zero. The version
 /// states how many `buses` entries the caller's record holds: version 1 holds
 /// the first nine (bus count 1..=9; a record built against the 9-entry header),
-/// version 2 all seventeen (bus count 1..=17). Entries past the version's
+/// version 2 the first seventeen (bus count 1..=17; the 17-entry header),
+/// version 3 all sixty-five (bus count 1..=65). Entries past the version's
 /// capacity are never read. Rate/capacities/layouts follow NativeAudioAdapter limits.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NativeProcessorConfigV1 {
     pub version: u32,
     pub maximum_frames: u32,
@@ -51,12 +58,28 @@ pub struct NativeProcessorConfigV1 {
     pub sample_rate: f64,
     pub buses: [NativeBusLayoutV1; NATIVE_PROCESSOR_MAXIMUM_BUSES],
 }
+// Arrays longer than 32 have no derived `Default`.
+impl Default for NativeProcessorConfigV1 {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            maximum_frames: 0,
+            maximum_events: 0,
+            maximum_output_events: 0,
+            bus_count: 0,
+            reserved: 0,
+            sample_rate: 0.,
+            buses: [NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES],
+        }
+    }
+}
 impl NativeProcessorConfigV1 {
     /// Bus entries a record of `version` holds, or `None` for unknown versions.
     fn capacity(version: u32) -> Option<usize> {
         match version {
             1 => Some(NATIVE_PROCESSOR_CONFIG_V1_BUSES),
-            2 => Some(NATIVE_PROCESSOR_MAXIMUM_BUSES),
+            2 => Some(NATIVE_PROCESSOR_CONFIG_V2_BUSES),
+            3 => Some(NATIVE_PROCESSOR_MAXIMUM_BUSES),
             _ => None,
         }
     }
@@ -403,7 +426,7 @@ impl<P: Processor<S> + Default + Send + 'static, S: Sample + Send + 'static> Nat
         let valid_buses = count <= NATIVE_PROCESSOR_MAXIMUM_BUSES
             && (count == 0 || (!buses.is_null() && aligned(buses)));
         if valid_buses && count > 0 {
-            // SAFETY: `buses` is nonnull and aligned and the caller passes `count` (at most 17)
+            // SAFETY: `buses` is nonnull and aligned and the caller passes `count` (at most 65)
             // records.
             let raw = unsafe { slice::from_raw_parts(buses, count) };
             for (out, bus) in native.iter_mut().zip(raw) {

@@ -16,25 +16,31 @@ extern "C" {
 typedef struct RavetNativeBusLayoutV1 { uint32_t inputs, outputs; } RavetNativeBusLayoutV1;
 /* The config's version states how many buses[] entries the record holds:
    version 1 the first 9 (the original 104-byte record, bus_count 1..9),
-   version 2 all 17 (bus_count 1..17). Entries past that are never read, so a
-   record built against the 9-entry header stays valid as version 1. Write
-   RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count): tables built before
-   version 2 then still accept up to nine buses and reject more. */
+   version 2 the first 17 (the 168-byte record, bus_count 1..17), version 3
+   all 65 (the 552-byte record, bus_count 1..65). Entries past that are never
+   read, so a record built against the 9- or 17-entry header stays valid as
+   version 1 or 2.
+   Write RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count): tables built before
+   version 2 or 3 then still accept up to nine or seventeen buses and reject
+   more. */
 #define RAVET_NATIVE_PROCESSOR_CONFIG_V1_BUSES 9u
-#define RAVET_NATIVE_PROCESSOR_MAX_BUSES 17u
+#define RAVET_NATIVE_PROCESSOR_CONFIG_V2_BUSES 17u
+#define RAVET_NATIVE_PROCESSOR_MAX_BUSES 65u
 #define RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count) \
-    ((uint32_t)(bus_count) > RAVET_NATIVE_PROCESSOR_CONFIG_V1_BUSES ? 2u : 1u)
+    ((uint32_t)(bus_count) > RAVET_NATIVE_PROCESSOR_CONFIG_V2_BUSES ? 3u \
+     : (uint32_t)(bus_count) > RAVET_NATIVE_PROCESSOR_CONFIG_V1_BUSES ? 2u : 1u)
 /* Channels per direction over all buses together (nine full 64-channel buses). */
 #define RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS 576u
-/* buses[] entries a record of this version holds: 9, 17, or 0 when unknown. */
+/* buses[] entries a record of this version holds: 9, 17, 65, or 0 when unknown. */
 static inline uint32_t ravet_native_processor_config_buses(uint32_t version) {
     return version == 1u ? RAVET_NATIVE_PROCESSOR_CONFIG_V1_BUSES
-         : version == 2u ? RAVET_NATIVE_PROCESSOR_MAX_BUSES : 0u;
+         : version == 2u ? RAVET_NATIVE_PROCESSOR_CONFIG_V2_BUSES
+         : version == 3u ? RAVET_NATIVE_PROCESSOR_MAX_BUSES : 0u;
 }
 typedef struct RavetNativeProcessorConfigV1 {
     uint32_t version, maximum_frames, maximum_events, maximum_output_events, bus_count, reserved;
     double sample_rate;
-    RavetNativeBusLayoutV1 buses[17];
+    RavetNativeBusLayoutV1 buses[65];
 } RavetNativeProcessorConfigV1;
 /* bus inputs/outputs are ADDRESSES OF native float or double pointer ARRAYS, in the originating table's precision. Main bus first,
    followed by prepared auxiliaries. Samples may alias inputs across all buses;
@@ -48,8 +54,8 @@ typedef struct RavetNativeProcessorResultV1 { uint32_t status, event_count; } Ra
 typedef struct RavetNativeProcessorTimingV1 { uint32_t latency_samples, tail_kind; uint64_t tail_samples; } RavetNativeProcessorTimingV1;
 /* All call codes: 0 success, 1 rejection/backend fault, 2 panic/poison. Fresh
    stopped preparation recovers poison; reset/deactivate do not conceal it.
-   Prepare config version=1 (bus_count=1..9) or 2 (1..17), reserved=0, unused
-   bus layouts zero; process bus_count is the prepared count (at most 17), and
+   Prepare config version=1 (bus_count=1..9), 2 (1..17) or 3 (1..65), reserved=0,
+   unused bus layouts zero; process bus_count is the prepared count (at most 65), and
    all buses together carry at most 576 channels per direction.
    Process result status=0 continue/1 silence/2 fault, zero events on fault.
    Input/output events <=1024; native output capacity covers the entire prepared

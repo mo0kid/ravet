@@ -240,7 +240,7 @@ public:
     return kResultOk;
   }
   tresult PLUGIN_API process(ProcessData &data) override {
-    std::array<RavetNativeProcessorBusV1, 9> buses{};
+    std::array<RavetNativeProcessorBusV1, RAVET_NATIVE_PROCESSOR_MAX_BUSES> buses{};
     const auto fail = [&] {
       audioMap.silenceSupportedOutputs(data);
       return kResultFalse;

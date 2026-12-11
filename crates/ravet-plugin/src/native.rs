@@ -144,7 +144,7 @@ pub struct RavetPluginAuxiliaryBusV1 {
     pub outputs: u32,
 }
 
-/// Most buses a native block carries: the main bus and sixteen auxiliaries.
+/// Most buses a native block carries: the main bus and sixty-four auxiliaries.
 const MAXIMUM_BUSES: usize = 1 + ravet_foundation::MAXIMUM_AUXILIARY_BUSES;
 
 /// `RavetPluginProductV1`.

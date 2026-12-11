@@ -573,30 +573,34 @@ fn product_validation_requires_a_bypass_parameter() {
             "{buses:?}"
         );
     }
-    let names: Vec<String> = (0..17).map(|index| format!("Bus {index}")).collect();
-    let seventeen: Vec<_> = names
+    let limit = ravet_foundation::MAXIMUM_AUXILIARY_BUSES;
+    let names: Vec<String> = (0..=limit).map(|index| format!("Bus {index}")).collect();
+    let too_many: Vec<_> = names
         .iter()
         .map(|name| AuxiliaryBus::sidechain(name, 1))
         .collect();
     assert_eq!(
         product
-            .with_auxiliary_buses(&seventeen)
+            .with_auxiliary_buses(&too_many)
             .resolve()
             .unwrap_err(),
         ProductError::TooManyAuxiliaryBuses
     );
     assert!(
         product
-            .with_auxiliary_buses(&seventeen[..16])
+            .with_auxiliary_buses(&too_many[..limit])
             .resolve()
             .is_ok()
     );
-    // Sixteen stereo output-only buses, as a multi-output instrument declares.
-    let stems: Vec<_> = names[..16]
-        .iter()
-        .map(|name| AuxiliaryBus::output(name, 2))
-        .collect();
-    assert!(product.with_auxiliary_buses(&stems).resolve().is_ok());
+    // Stereo output-only buses, as a multi-output instrument declares: 44 and
+    // the most a product may declare.
+    for count in [44, limit] {
+        let stems: Vec<_> = names[..count]
+            .iter()
+            .map(|name| AuxiliaryBus::output(name, 2))
+            .collect();
+        assert!(product.with_auxiliary_buses(&stems).resolve().is_ok());
+    }
     // At most MAXIMUM_TOTAL_CHANNELS per direction, main bus included.
     let wide: Vec<_> = names[..9]
         .iter()

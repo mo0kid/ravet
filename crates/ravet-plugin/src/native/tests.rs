@@ -194,7 +194,7 @@ fn config(frames: u32, layout: (u32, u32)) -> NativeProcessorConfigV1 {
         bus_count: 1,
         reserved: 0,
         sample_rate: 48_000.0,
-        buses: Default::default(),
+        buses: [NativeBusLayoutV1::default(); ravet_native::NATIVE_PROCESSOR_MAXIMUM_BUSES],
     };
     config.buses[0] = NativeBusLayoutV1 {
         inputs: layout.0,
@@ -1096,8 +1096,8 @@ fn auxiliary_buses_reach_the_processor_through_the_table() {
     unsafe { (table.destroy)(instance) };
 }
 
-/// A stereo instrument whose sixteen stereo output-only auxiliary buses carry
-/// `bus number` (1..=16) on every sample; the main bus carries 0.5.
+/// A stereo instrument whose stereo output-only auxiliary buses carry
+/// `bus number` (1..) on every sample; the main bus carries 0.5.
 #[derive(Default)]
 struct Stems {
     config: Option<ProcessConfig>,
@@ -1133,86 +1133,108 @@ impl Processor<f32> for Stems {
         self.config = None;
     }
 }
-const STEM_BUSES: [AuxiliaryBus<'static>; 16] = {
-    const NAMES: [&str; 16] = [
+/// The most auxiliary buses a product may declare, all stereo outputs.
+const STEM_BUSES: [AuxiliaryBus<'static>; ravet_foundation::MAXIMUM_AUXILIARY_BUSES] = {
+    const NAMES: [&str; ravet_foundation::MAXIMUM_AUXILIARY_BUSES] = [
         "Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6", "Out 7", "Out 8", "Out 9", "Out 10",
-        "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16",
+        "Out 11", "Out 12", "Out 13", "Out 14", "Out 15", "Out 16", "Out 17", "Out 18", "Out 19",
+        "Out 20", "Out 21", "Out 22", "Out 23", "Out 24", "Out 25", "Out 26", "Out 27", "Out 28",
+        "Out 29", "Out 30", "Out 31", "Out 32", "Out 33", "Out 34", "Out 35", "Out 36", "Out 37",
+        "Out 38", "Out 39", "Out 40", "Out 41", "Out 42", "Out 43", "Out 44", "Out 45", "Out 46",
+        "Out 47", "Out 48", "Out 49", "Out 50", "Out 51", "Out 52", "Out 53", "Out 54", "Out 55",
+        "Out 56", "Out 57", "Out 58", "Out 59", "Out 60", "Out 61", "Out 62", "Out 63", "Out 64",
     ];
-    let mut buses = [AuxiliaryBus::output("", 2); 16];
+    let mut buses = [AuxiliaryBus::output("", 2); ravet_foundation::MAXIMUM_AUXILIARY_BUSES];
     let mut index = 0;
-    while index < 16 {
+    while index < buses.len() {
         buses[index] = AuxiliaryBus::output(NAMES[index], 2);
         index += 1;
     }
     buses
 };
-struct StemsPlugin;
-impl PluginExport for StemsPlugin {
-    type Processor = Stems;
-    const PRODUCT: Product<'static> = Product::new(
-        "Stems Test",
-        "RAVET",
-        "1.0.0",
-        "org.ravet.stems-test",
-        Category::Instrument,
-        StateFormat {
-            tag: *b"RVTSTM01",
-            version: 1,
-        },
-    )
-    .with_auxiliary_buses(&STEM_BUSES);
-    fn create() -> Stems {
-        Stems::default()
-    }
+/// A plug-in and native host declaring the first `$count` stem buses.
+macro_rules! stems_export {
+    ($plugin:ident, $host:ident, $count:expr) => {
+        struct $plugin;
+        impl PluginExport for $plugin {
+            type Processor = Stems;
+            const PRODUCT: Product<'static> = Product::new(
+                "Stems Test",
+                "RAVET",
+                "1.0.0",
+                "org.ravet.stems-test",
+                Category::Instrument,
+                StateFormat {
+                    tag: *b"RVTSTM01",
+                    version: 1,
+                },
+            )
+            .with_auxiliary_buses(STEM_BUSES.split_at($count).0);
+            fn create() -> Stems {
+                Stems::default()
+            }
+        }
+        struct $host;
+        impl NativeExport for $host {
+            type Plugin = $plugin;
+            type Kernel = crate::Kernel<0>;
+            fn statics() -> Option<&'static NativeStatics> {
+                static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+                STATICS.get_or_init(NativeStatics::new::<$host>).as_ref()
+            }
+        }
+    };
 }
-struct StemsHost;
-impl NativeExport for StemsHost {
-    type Plugin = StemsPlugin;
-    type Kernel = crate::Kernel<0>;
-    fn statics() -> Option<&'static NativeStatics> {
-        static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
-        STATICS
-            .get_or_init(NativeStatics::new::<StemsHost>)
-            .as_ref()
-    }
-}
+stems_export!(Stems16Plugin, Stems16Host, 16);
+stems_export!(Stems44Plugin, Stems44Host, 44);
+stems_export!(
+    StemsMaxPlugin,
+    StemsMaxHost,
+    ravet_foundation::MAXIMUM_AUXILIARY_BUSES
+);
 
-#[test]
-fn sixteen_stereo_output_buses_reach_the_processor_through_the_table() {
+/// Prepare and process every stem of `H`'s product (`stems` auxiliaries)
+/// through its native table; older config versions that cannot hold the
+/// buses are refused.
+fn stems_through_the_table<H: NativeExport>(stems: usize) {
     // SAFETY: a nonnull table lives as long as the library.
-    let table = unsafe { entry::<StemsHost>().as_ref() }.expect("table");
+    let table = unsafe { entry::<H>().as_ref() }.expect("table");
     // SAFETY: the record lives as long as the table.
     let record = unsafe { &*table.product };
-    assert_eq!(record.auxiliary_count, 16);
+    assert_eq!(record.auxiliary_count as usize, stems);
     // SAFETY: the record points at `auxiliary_count` buses for the table's lifetime.
-    let buses = unsafe { slice::from_raw_parts(record.auxiliaries, 16) };
+    let buses = unsafe { slice::from_raw_parts(record.auxiliaries, stems) };
     for (index, bus) in buses.iter().enumerate() {
         assert_eq!(
             (text(bus.name), bus.inputs, bus.outputs),
             (format!("Out {}", index + 1).as_str(), 0, 2)
         );
     }
+    let count = 1 + stems;
     let instance = (table.create)();
     let mut prepare = config(64, (0, 2));
-    prepare.bus_count = 17;
-    for bus in &mut prepare.buses[1..17] {
+    prepare.bus_count = count as u32;
+    for bus in &mut prepare.buses[1..count] {
         *bus = NativeBusLayoutV1 {
             inputs: 0,
             outputs: 2,
         };
     }
+    let version = ravet_native::native_processor_config_version(count as u32);
     // SAFETY: valid instance and configurations.
     unsafe {
-        assert_eq!(
-            (table.prepare)(instance, &prepare),
-            1,
-            "version 1 holds nine buses"
-        );
-        prepare.version = ravet_native::native_processor_config_version(17);
-        assert_eq!(prepare.version, 2);
+        for older in 1..version {
+            prepare.version = older;
+            assert_eq!(
+                (table.prepare)(instance, &prepare),
+                1,
+                "version {older} cannot hold {count} buses"
+            );
+        }
+        prepare.version = version;
         assert_eq!((table.prepare)(instance, &prepare), 0);
     }
-    let mut storage = vec![[0.0f32; 4]; 34];
+    let mut storage = vec![[0.0f32; 4]; 2 * count];
     let pointers: Vec<*mut f32> = storage.iter_mut().map(|c| c.as_mut_ptr()).collect();
     let native: Vec<NativeProcessorBusV1> = pointers
         .chunks(2)
@@ -1227,13 +1249,13 @@ fn sixteen_stereo_output_buses_reach_the_processor_through_the_table() {
         status: 9,
         event_count: 9,
     };
-    let run = |count: u32, result: &mut NativeProcessorResultV1| {
+    let run = |count: usize, result: &mut NativeProcessorResultV1| {
         // SAFETY: every pointer is valid for the declared shape.
         unsafe {
             (table.process)(
                 instance,
                 native.as_ptr(),
-                count,
+                count as u32,
                 4,
                 ptr::null(),
                 0,
@@ -1245,16 +1267,23 @@ fn sixteen_stereo_output_buses_reach_the_processor_through_the_table() {
         }
     };
     assert_eq!(run(9, &mut result), 1, "every prepared bus is required");
-    assert_eq!(run(17, &mut result), 0);
+    assert_eq!(run(count, &mut result), 0);
     assert_eq!(result.status, 0);
     assert_eq!(storage[0], [0.5; 4]);
     assert_eq!(storage[1], [0.5; 4]);
-    for bus in 1..17 {
+    for bus in 1..count {
         assert_eq!(storage[2 * bus], [bus as f32; 4], "stem {bus} left");
         assert_eq!(storage[2 * bus + 1], [bus as f32; 4], "stem {bus} right");
     }
     // SAFETY: created by this table.
     unsafe { (table.destroy)(instance) };
+}
+
+#[test]
+fn stereo_output_buses_reach_the_processor_through_the_table() {
+    stems_through_the_table::<Stems16Host>(16);
+    stems_through_the_table::<Stems44Host>(44);
+    stems_through_the_table::<StemsMaxHost>(ravet_foundation::MAXIMUM_AUXILIARY_BUSES);
 }
 
 /// Products declaring f64 and both precisions through the same table.
@@ -1869,6 +1898,11 @@ mod stateful {
         destroy_both(source, target);
     }
 
+    // The editor host exists only with the `editor` feature on desktop targets.
+    #[cfg(all(
+        feature = "editor",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
     #[test]
     fn editor_sessions_reach_the_instance() {
         use ravet_webview::Callbacks;

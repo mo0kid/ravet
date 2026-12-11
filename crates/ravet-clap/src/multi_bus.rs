@@ -19,7 +19,7 @@ use ravet_foundation::{
 const CHANNELS: usize = MAXIMUM_TOTAL_CHANNELS;
 const SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 
-/// Native f32/f64 main bus plus up to sixteen ordered auxiliary buses, with at
+/// Native f32/f64 main bus plus up to sixty-four ordered auxiliary buses, with at
 /// most 576 channels per direction in total.
 /// Native input and output port numbering each starts at zero, visits the main
 /// bus then auxiliaries in declaration order, and skips buses with zero channels

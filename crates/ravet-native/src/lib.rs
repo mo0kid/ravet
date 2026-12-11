@@ -32,9 +32,10 @@ pub use parameters::{
 #[allow(unsafe_code)]
 mod raw;
 pub use entry::{
-    NATIVE_PROCESSOR_CONFIG_V1_BUSES, NATIVE_PROCESSOR_MAXIMUM_BUSES, NativeBusLayoutV1,
-    NativeProcessor, NativeProcessorBusV1, NativeProcessorConfigV1, NativeProcessorEntryV1,
-    NativeProcessorResultV1, NativeProcessorTimingV1, native_processor_config_version,
+    NATIVE_PROCESSOR_CONFIG_V1_BUSES, NATIVE_PROCESSOR_CONFIG_V2_BUSES,
+    NATIVE_PROCESSOR_MAXIMUM_BUSES, NativeBusLayoutV1, NativeProcessor, NativeProcessorBusV1,
+    NativeProcessorConfigV1, NativeProcessorEntryV1, NativeProcessorResultV1,
+    NativeProcessorTimingV1, native_processor_config_version,
 };
 pub use event::{
     NativeEventError, NativeEventV1, NativeParameterEvent, decode_native_events,
@@ -56,7 +57,7 @@ impl std::fmt::Display for NativePrepareError {
 }
 impl std::error::Error for NativePrepareError {}
 /// Prepared f32/f64 planar scratch and generated-event storage. One main bus and
-/// up to sixteen auxiliaries use preparation order, including input/output-only
+/// up to sixty-four auxiliaries use preparation order, including input/output-only
 /// buses, with at most 576 channels per direction in total. All inputs copy before host output writes, permitting cross-bus aliases.
 /// Owned sample/event payload is at most 64 MiB; frames at most 65536, event
 /// capacities at most 1024 each. Processor support remains separately validated.

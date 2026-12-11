@@ -46,7 +46,7 @@ constexpr uint32_t maxEvents = 1024;          // RavetNativeProcessor event limi
 constexpr uint32_t defaultBlock = 4096;        // without bufsz options
 constexpr uint32_t maxBlockLimit = 65536;
 constexpr uint32_t maxPositions = 32;          // time:Position objects per run
-constexpr uint32_t maxAuxiliaries = 16;        // RavetPlugin.h auxiliary_count limit
+constexpr uint32_t maxAuxiliaries = 64;        // RavetPlugin.h auxiliary_count limit
 
 struct Library {
     const RavetPluginEntryV1 *entry = nullptr;
@@ -225,7 +225,7 @@ LV2_Handle instantiate(const LV2_Descriptor *, double rate, const char *, const 
         const auto &layout = entry->product->layouts[0];
         self->inputs = layout.inputs;
         self->outputs = layout.outputs;
-        self->auxCount = entry->product->auxiliary_count;  // <= 16, checked by checkEntry
+        self->auxCount = entry->product->auxiliary_count;  // <= 64, checked by checkEntry
         for (uint32_t b = 0, in = 0, out = 0; b < self->auxCount; ++b) {
             const auto &bus = entry->product->auxiliaries[b];
             self->auxLayout[b] = {bus.inputs, bus.outputs};

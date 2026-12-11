@@ -19,7 +19,7 @@ namespace ravet::vst3 {
 // It leaves SDK samples/silence flags and failed native destinations unchanged.
 class NativeAudioBusMap final {
 public:
-    // Main plus sixteen auxiliaries; at most 576 output channels in total.
+    // Main plus sixty-four auxiliaries; at most 576 output channels in total.
     static constexpr uint32_t kMaxBuses = RAVET_NATIVE_PROCESSOR_MAX_BUSES;
     static constexpr uint32_t kMaxTotalChannels = RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS;
     bool configure(const RavetNativeProcessorConfigV1 &config, uint32_t sampleBits) {

@@ -7,7 +7,7 @@ including input-only sidechains and no-input instruments; both directions cannot
 be empty. Processors advertise only the layouts they implement. Gain and its
 CLAP adapter still reject anything beyond mono/stereo f32 main-bus effects.
 
-`ProcessConfig::with_auxiliary_buses` accepts up to sixteen additional layouts,
+`ProcessConfig::with_auxiliary_buses` accepts up to sixty-four additional layouts,
 with at most `MAXIMUM_TOTAL_CHANNELS` (576) channels per direction over the
 main and auxiliary buses.
 Supply their views in preparation order through `ProcessBlock::auxiliary`;
@@ -159,7 +159,7 @@ generated events are discarded on faults. Successful generated delivery retains
 whole-stream preflight and host prefix-refusal behavior. Every native output's
 constant mask is cleared after a successful write.
 
-The adapter accepts up to sixteen auxiliary buses, 64 channels per direction per
+The adapter accepts up to sixty-four auxiliary buses, 64 channels per direction per
 bus (576 per direction in total), 65,536 frames and 1,024 input/output events each. Combined prepared sample
 and event storage is capped at 64 MiB, so maximal bus/channel/frame shapes cannot
 all be combined. Processor-owned memory remains separate. Parameter-only `flush`

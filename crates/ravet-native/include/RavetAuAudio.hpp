@@ -11,7 +11,7 @@
 
 namespace ravet::au {
 template <typename Sample> class NativeAuAudioBusMapFor;
-// Main plus sixteen auxiliaries, at most 576 channels per direction in total.
+// Main plus sixty-four auxiliaries, at most 576 channels per direction in total.
 constexpr uint32_t kNativeAuMaxBuses = RAVET_NATIVE_PROCESSOR_MAX_BUSES;
 constexpr uint32_t kNativeAuMaxTotalChannels = RAVET_NATIVE_PROCESSOR_MAX_TOTAL_CHANNELS;
 // Caller-owned fixed storage for native planar pointer arrays. Copies retarget

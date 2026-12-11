@@ -18,6 +18,11 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 - `ravet_plugin::clap::ClapPlugin` takes a second, defaulted kernel parameter.
   `ClapPlugin<P>` still names the f32 export; f64 products hosted in process
   name `ClapPlugin<P, Kernel<{ precision_code(&P::PRODUCT) }>>`.
+- `ravet_native::NativeProcessorConfigV1::buses` holds 65 entries, and Rust
+  has no `Default` for arrays that long: replace `buses: Default::default()`
+  with `..Default::default()` or
+  `[NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES]`. C and C++
+  callers keep working (see the record versions below).
 
 ### Added
 
@@ -105,7 +110,7 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   See [plug-in export](docs/plugin-export.md#processing-precision) and
   [decision 0299](docs/decisions/0299-configurable-export-precision.md).
 
-- Plug-in products can declare up to sixteen auxiliary buses (sidechain inputs,
+- Plug-in products can declare up to sixty-four auxiliary buses (sidechain inputs,
   extra outputs, or both) with `Product::with_auxiliary_buses` and
   `AuxiliaryBus`, with at most 576 channels per direction over all buses
   (`MAXIMUM_TOTAL_CHANNELS`). CLAP, VST3, AUv2, LV2 and AAX exports present them in each
@@ -185,6 +190,10 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   is SysEx unless the product declares it.
 - AUv2: saved state (`ClassInfo`) carries the present preset's name; it
   always carried the product name before.
+- AAX: an auxiliary output stem whose host buffer repeats an earlier host
+  output (Pro Tools gives stems routed nowhere one shared buffer) now writes
+  to adapter scratch. The overlapping outputs were rejected as a layout
+  mismatch, which silenced the whole plug-in.
 
 ### Changed
 
@@ -197,12 +206,13 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   machine snapshot (12 MiB or more per instance) exceeded the old limits, and
   hosts silently dropped their state.
 
-- `MAXIMUM_AUXILIARY_BUSES` is 16 (was 8), and `ProcessConfig::with_auxiliary_buses`
+- `MAXIMUM_AUXILIARY_BUSES` is 64 (was 8), and `ProcessConfig::with_auxiliary_buses`
   rejects more than `MAXIMUM_TOTAL_CHANNELS` (576) channels per direction over
   the main and auxiliary buses with `UnsupportedLayout`. `RavetNativeProcessorConfigV1`
-  holds 17 bus layouts (168 bytes, was 9 and 104): `version` 1 still means the
-  first nine entries, so records built against the old header keep working,
-  and version 2 is required for 10 to 17 buses. Write
+  holds 65 bus layouts (552 bytes, was 9 and 104): `version` 1 still means the
+  first nine entries and version 2 the first seventeen (the 168-byte record of
+  the earlier 16-bus limit), so records built against either older header keep
+  working; version 3 is required for 18 to 65 buses. Write
   `RAVET_NATIVE_PROCESSOR_CONFIG_VERSION(bus_count)` (Rust:
   `native_processor_config_version`). See
   [decision 0298](docs/decisions/0298-plugin-auxiliary-buses.md).

@@ -708,6 +708,28 @@ bus plus sixteen stereo output-only buses at each layer:
 - **AAX** (external AAX SDK): the adapter tests describe and run a
   0x2 instrument with sixteen named stereo aux output stems.
 
+**Sixty-four auxiliary buses (11 December 2026).** The limit rose from sixteen
+to sixty-four (decision 0298 second amendment; `RavetNativeProcessorConfigV1`
+gains a version-3, 65-bus record; versions 1 and 2 are still read;
+`MAXIMUM_TOTAL_CHANNELS` stays 576). Offline evidence, macOS arm64, with a
+stereo main bus plus 44 and plus 64 stereo output-only buses at each layer:
+- **Rust:** `ravet-foundation`, `ravet-native` (entry at 8/16/17/44/64
+  auxiliaries, version-1 and version-2 records built against the 9- and
+  17-entry layouts), `ravet-clap` (`MultiBusBridge` at 16/44/64, no heap) and
+  `ravet-plugin --all-features` (native table and in-process CLAP ports at
+  16/44/64) pass; `cargo check --workspace --all-targets` builds.
+- **VST3** (SDK 3.8.1): mock contracts pass at 16, 44 and 64 stems; the SDK
+  validator passes 47/0 on modules built with `RAVET_VST3_MOCK_STEMS` and
+  `RAVET_VST3_MOCK_STEM_COUNT` 64 and 44.
+- **AUv2** (AudioUnitSDK): `--mock stems` (64) and the new `--mock stems44`
+  pass their contracts and auval; the effect and sidechain mocks still pass.
+  AUv3 `--mock stems` (64) passes its contracts.
+- **LV2:** `ravet_lv2_mock_stems` (64) and the new `ravet_lv2_mock_stems44`
+  pass the generic contracts and the lilv check (10/10 CTest).
+- **AAX** (AAX SDK 2.10.0): the adapter tests describe and run 0x2
+  instruments with 44 and 64 named stereo aux output stems, including stems
+  that share one host buffer (the repeats go to scratch). Not run in Pro Tools.
+
 <a id="latency-compensated-bypass"></a>
 
 ## Latency-compensated bypass dry signal — 6 November 2026

@@ -31,7 +31,7 @@ fn prepared() -> *mut c_void {
         bus_count: 1,
         reserved: 0,
         sample_rate: 48000.0,
-        buses: Default::default(),
+        ..Default::default()
     };
     config.buses[0] = NativeBusLayoutV1 {
         inputs: 0,

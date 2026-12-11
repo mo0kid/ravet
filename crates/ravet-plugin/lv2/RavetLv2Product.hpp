@@ -50,7 +50,7 @@ inline std::string checkEntry(const RavetPluginEntryV1 *entry) {
     if (product->bypass_index >= int32_t(product->parameter_count)) return "bypass index out of range";
     const auto &layout = product->layouts[0];
     if (layout.inputs > 64 || layout.outputs > 64 || layout.outputs == 0) return "preferred layout unsupported (1..64 outputs, 0..64 inputs)";
-    if (product->auxiliary_count > 16) return "more than 16 auxiliary buses";
+    if (product->auxiliary_count > 64) return "more than 64 auxiliary buses";
     if (product->auxiliary_count && !product->auxiliaries) return "auxiliary buses missing";
     for (uint32_t i = 0; i < product->auxiliary_count; ++i) {
         const auto &bus = product->auxiliaries[i];

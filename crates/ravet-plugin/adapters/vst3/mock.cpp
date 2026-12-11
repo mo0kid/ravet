@@ -23,12 +23,26 @@ const RavetPluginLayoutV1 layouts[] = {{2, 2, 0, 0}, {1, 1, 0, 0}};
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
 const RavetPluginAuxiliaryBusV1 auxiliaries[2] = {{"Sidechain", 2, 0}, {"Aux Out", 0, 2}};
 #ifdef RAVET_VST3_MOCK_STEMS
-// Sixteen stereo output-only buses (validator runs at the bus limit).
-const RavetPluginAuxiliaryBusV1 stems[16] = {{"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2},
-    {"Out 5", 0, 2}, {"Out 6", 0, 2}, {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2},
-    {"Out 11", 0, 2}, {"Out 12", 0, 2}, {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2}};
-constexpr uint32_t defaultAuxiliaries = 16;
-constexpr const RavetPluginAuxiliaryBusV1* defaultBuses = stems;
+// Stereo output-only buses "Out 1".. (validator runs): 64, the bus limit, unless
+// RAVET_VST3_MOCK_STEMS gives another count (e.g. 44).
+#if RAVET_VST3_MOCK_STEMS > 1
+constexpr uint32_t defaultAuxiliaries = RAVET_VST3_MOCK_STEMS;
+#else
+constexpr uint32_t defaultAuxiliaries = RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1;
+#endif
+static_assert(defaultAuxiliaries <= RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1, "too many stems");
+struct StemBuses {
+    char names[defaultAuxiliaries][8]{};
+    RavetPluginAuxiliaryBusV1 buses[defaultAuxiliaries]{};
+    StemBuses() {
+        for (uint32_t b = 0; b < defaultAuxiliaries; ++b) {
+            std::snprintf(names[b], sizeof names[b], "Out %u", unsigned(b + 1));
+            buses[b] = {names[b], 0, 2};
+        }
+    }
+};
+const StemBuses stems;
+const RavetPluginAuxiliaryBusV1* const defaultBuses = stems.buses;
 #elif defined(RAVET_VST3_MOCK_AUXILIARY)
 constexpr uint32_t defaultAuxiliaries = 2;
 constexpr const RavetPluginAuxiliaryBusV1* defaultBuses = auxiliaries;

@@ -62,14 +62,34 @@ struct RavetMockProbe {
 namespace {
 constexpr uint32_t parameterCount = 4;
 #if RAVET_MOCK_AUXILIARY == 2
-// Sixteen stereo output-only buses, as a multi-output instrument's stems.
-constexpr uint32_t auxiliaryCount = 16;
-const RavetPluginAuxiliaryBusV1 auxiliaries[auxiliaryCount] = {
-    {"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2}, {"Out 5", 0, 2}, {"Out 6", 0, 2},
-    {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2}, {"Out 11", 0, 2}, {"Out 12", 0, 2},
-    {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2}};
+// Stereo output-only buses "Out 1".., as a multi-output instrument's stems:
+// RAVET_MOCK_STEM_COUNT of them, by default 64 (the most a product may declare).
+#ifndef RAVET_MOCK_STEM_COUNT
+#define RAVET_MOCK_STEM_COUNT 64
+#endif
+constexpr uint32_t auxiliaryCount = RAVET_MOCK_STEM_COUNT;
+static_assert(auxiliaryCount >= 1 && auxiliaryCount <= RAVET_NATIVE_PROCESSOR_MAX_BUSES - 1, "stem count");
+struct StemBuses {
+    char names[auxiliaryCount][8]{};
+    RavetPluginAuxiliaryBusV1 buses[auxiliaryCount]{};
+    StemBuses() {
+        for (uint32_t b = 0; b < auxiliaryCount; ++b) {
+            std::snprintf(names[b], sizeof names[b], "Out %u", unsigned(b + 1));
+            buses[b] = {names[b], 0, 2};
+        }
+    }
+};
+const StemBuses stems;
+const RavetPluginAuxiliaryBusV1 *const auxiliaries = stems.buses;
+#if RAVET_MOCK_STEM_COUNT == 64
 #define MOCK_NAME "RAVET Mock Stems"
 #define MOCK_ID "org.ravet.mock-stems"
+#else
+#define MOCK_STEMS_TEXT2(n) #n
+#define MOCK_STEMS_TEXT(n) MOCK_STEMS_TEXT2(n)
+#define MOCK_NAME "RAVET Mock Stems " MOCK_STEMS_TEXT(RAVET_MOCK_STEM_COUNT)
+#define MOCK_ID "org.ravet.mock-stems" MOCK_STEMS_TEXT(RAVET_MOCK_STEM_COUNT)
+#endif
 #define MOCK_LEVEL_KEY "level"
 #elif RAVET_MOCK_AUXILIARY
 constexpr uint32_t auxiliaryCount = 2;
@@ -296,7 +316,7 @@ int32_t process(void *handle, const RavetNativeProcessorBusV1 *buses, uint32_t b
     }
     instance->values[3] = std::min(1.0, double(peak));
 #if RAVET_MOCK_AUXILIARY == 2
-    // Stem b (1..16) carries b / 32 on both channels.
+    // Stem b (1..) carries b / 32 on both channels.
     for (uint32_t b = 1; b < busCount && frames; ++b)
         for (uint32_t c = 0; c < 2; ++c) std::fill_n(static_cast<float *const *>(buses[b].outputs)[c], frames, float(b) / 32.f);
 #elif RAVET_MOCK_AUXILIARY

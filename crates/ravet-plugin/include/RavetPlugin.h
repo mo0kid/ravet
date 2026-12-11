@@ -148,7 +148,7 @@ typedef struct RavetPluginProductV1 {
     uint32_t layout_count;        /* >= 1; preferred first */
     const RavetPluginLayoutV1 *layouts;
     /* Auxiliary buses, the same for every layout, in processing order. */
-    uint32_t auxiliary_count;     /* 0..16 */
+    uint32_t auxiliary_count;     /* 0..64 */
     const RavetPluginAuxiliaryBusV1 *auxiliaries; /* NULL when auxiliary_count is 0 */
     uint32_t parameter_count;     /* <= 1024 */
     int32_t bypass_index;         /* index of the host bypass parameter, or -1 */

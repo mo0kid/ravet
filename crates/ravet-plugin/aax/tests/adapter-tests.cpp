@@ -19,6 +19,7 @@ uint32_t ravet_mock_editor_kind(void *);
 uint32_t ravet_mock_editor_idle(void *);
 const RavetPluginEntryV1 *ravet_mock_auxiliary_v1(void);
 const RavetPluginEntryV1 *ravet_mock_stems_v1(void);
+const RavetPluginEntryV1 *ravet_mock_stems44_v1(void);
 }
 AAX_Result GetEffectDescriptions(AAX_ICollection *);
 
@@ -329,19 +330,19 @@ void sysex(fake::Descriptor &descriptor, const std::string &id) {
     std::cout << "sysex: ok\n";
 }
 
-// A 0x2 instrument with sixteen stereo output-only buses: sixteen named
-// stereo aux output stems after the main outputs, a version-2 configuration
-// with seventeen buses, and every stem written.
-void sixteenStems() {
-    setEntryForTesting(ravet_mock_stems_v1());
+// A 0x2 instrument with `count` stereo output-only buses: `count` named stereo
+// aux output stems after the main outputs, a configuration with every bus, and
+// every stem written.
+void stems(const RavetPluginEntryV1 *table, uint32_t count, const std::string &id) {
+    setEntryForTesting(table);
     fake::Collection collection;
     require(GetEffectDescriptions(&collection) == AAX_SUCCESS && collection.effects.size() == 1 &&
-                collection.effects[0].first == "org.ravet.mock.stems.aax.0x2",
-            "describe the sixteen-stem instrument");
+                collection.effects[0].first == id + ".aax.0x2",
+            "describe the stem instrument");
     auto &descriptor = *collection.effects[0].second;
     const auto &component = descriptor.component;
-    require(component.aux.size() == 16, "sixteen aux output stems");
-    for (uint32_t b = 0; b < 16; ++b)
+    require(component.aux.size() == count, "every bus an aux output stem");
+    for (uint32_t b = 0; b < count; ++b)
         require(component.aux[b].stem == AAX_eStemFormat_Stereo &&
                     component.aux[b].name == "Out " + std::to_string(b + 1) + " Stereo",
                 "stem " + std::to_string(b + 1));
@@ -351,20 +352,44 @@ void sixteenStems() {
             "instrument stems");
     Instance synth(descriptor, collection.effects[0].first, AAX_eStemFormat_Stereo, AAX_eStemFormat_Stereo);
     const auto &plan = synth.parameters->owner()->plan;
-    require(plan.count == 16 && !plan.sideChain && plan.hostInputs == 2 && plan.hostOutputs == 34, "plan");
-    for (uint32_t b = 0; b < 16; ++b)
+    const uint32_t channels = 2 + 2 * count;
+    require(plan.count == count && !plan.sideChain && plan.hostInputs == 2 && plan.hostOutputs == channels, "plan");
+    for (uint32_t b = 0; b < count; ++b)
         require(plan.buses[b].route == AuxiliaryRoute::Output && plan.buses[b].hostChannel == 2 + 2 * b, "stem route");
     auto &context = *synth.context;
-    require(context.outputs.size() == 34, "host provides every stem channel");
+    require(context.outputs.size() == channels, "host provides every stem channel");
     for (auto &channel : context.outputs) std::fill(channel.begin(), channel.end(), 9.f);
     context.run(128);
-    require(ravet_mock_blocks(synth.instance()) == 1, "seventeen buses prepared and processed");
+    require(ravet_mock_blocks(synth.instance()) == 1, "every bus prepared and processed");
     require(context.outputs[0][0] == 0.f && context.outputs[1][127] == 0.f, "main outputs");
-    for (uint32_t b = 1; b <= 16; ++b)
+    for (uint32_t b = 1; b <= count; ++b)
         require(context.outputs[2 * b][0] == float(b) / 32.f && context.outputs[2 * b + 1][127] == float(b) / 32.f,
                 "stem " + std::to_string(b) + " written");
+    // Pro Tools gives stems routed nowhere one shared buffer. Only the first
+    // channel using it writes there; the repeats go to scratch, so the
+    // processor still sees disjoint outputs and every other stem is written.
+    std::vector<float> shared(fake::Context::kCapacity, 9.f);
+    for (uint32_t c = 4; c < channels; ++c) context.outputPointers[c] = shared.data();
+    std::fill(context.outputs[2].begin(), context.outputs[2].end(), 9.f);
+    context.run(128);
+    require(ravet_mock_blocks(synth.instance()) == 2, "aliased stems still processed");
+    require(context.outputs[2][0] == 1.f / 32.f && context.outputs[3][127] == 1.f / 32.f, "stem 1 written");
+    require(shared[0] == 2.f / 32.f && shared[127] == 2.f / 32.f, "shared buffer written once, by stem 2 left");
     setEntryForTesting(nullptr);
-    std::cout << "sixteen stems: ok\n";
+    std::cout << count << " stems: ok\n";
+}
+
+// A host output repeating an earlier output's buffer is detected; null and
+// distinct buffers are not.
+void repeatedOutputs() {
+    float a[4]{}, b[4]{}, c[4]{};
+    float *outputs[] = {a, b, c, b, nullptr, nullptr, a};
+    require(!repeatsEarlierOutput(outputs, 0), "first output");
+    require(!repeatsEarlierOutput(outputs, 1) && !repeatsEarlierOutput(outputs, 2), "distinct outputs");
+    require(repeatsEarlierOutput(outputs, 3), "repeat of a stem buffer");
+    require(!repeatsEarlierOutput(outputs, 4) && !repeatsEarlierOutput(outputs, 5), "null outputs never repeat");
+    require(repeatsEarlierOutput(outputs, 6), "repeat of a main output buffer");
+    std::cout << "repeated outputs: ok\n";
 }
 
 void stemNames() {
@@ -580,12 +605,12 @@ void auxiliary() {
         fake::Collection missing;
         require(GetEffectDescriptions(&missing) == AAX_ERROR_INVALID_ARGUMENT, "missing auxiliary array refused");
         product.auxiliaries = good.product->auxiliaries;
-        RavetPluginAuxiliaryBusV1 seventeen[17]{};
-        for (uint32_t i = 0; i < 17; ++i) seventeen[i] = {product.auxiliaries[0].name, 0, 1};
-        product.auxiliaries = seventeen;
-        product.auxiliary_count = 17;
+        RavetPluginAuxiliaryBusV1 tooMany[kMaximumAuxiliaries + 1]{};
+        for (uint32_t i = 0; i <= kMaximumAuxiliaries; ++i) tooMany[i] = {product.auxiliaries[0].name, 0, 1};
+        product.auxiliaries = tooMany;
+        product.auxiliary_count = kMaximumAuxiliaries + 1;
         fake::Collection many;
-        require(GetEffectDescriptions(&many) == AAX_ERROR_INVALID_ARGUMENT, "more than 16 auxiliary buses refused");
+        require(GetEffectDescriptions(&many) == AAX_ERROR_INVALID_ARGUMENT, "more than 64 auxiliary buses refused");
         product.auxiliaries = good.product->auxiliaries;
         // A 64-byte name is the longest allowed.
         const RavetPluginAuxiliaryBusV1 longest[] = {{"0123456789012345678901234567890123456789012345678901234567890123", 1, 0}};
@@ -621,7 +646,9 @@ int main() {
         stereo(*collection.effects[1].second);
         stemNames();
         auxiliary();
-        sixteenStems();
+        repeatedOutputs();
+        stems(ravet_mock_stems44_v1(), 44, "org.ravet.mock.stems44");
+        stems(ravet_mock_stems_v1(), 64, "org.ravet.mock.stems");
         std::cout << "PASS\n";
         return 0;
     } catch (const std::exception &error) {

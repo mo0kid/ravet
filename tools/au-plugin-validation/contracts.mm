@@ -227,14 +227,16 @@ static void sidechainContracts(AudioComponent component, void (*stats)(uint32_t 
     okay(AudioComponentInstanceDispose(unit), "aux dispose");
     std::cout << "PASS AUv2 auxiliary buses: element map/names, fixed formats, shared rate, silent/connected/failing sidechain, one process per cycle\n";
 }
-// Sixteen stereo output-only buses (mock "stems", see mock.cpp): output
-// elements 1..16 named after the buses with fixed stereo formats, and one
-// process per cycle serving every element, whatever order the host pulls.
-static void stemsContracts(AudioComponent component, void (*stats)(uint32_t *)) {
+// `count` stereo output-only buses (mocks "stems" with 64 and "stems44", see
+// mock.cpp): output elements 1..count named after the buses with fixed stereo
+// formats, and one process per cycle serving every element, whatever order the
+// host pulls.
+static void stemsContracts(AudioComponent component, void (*stats)(uint32_t *), UInt32 count) {
     AudioUnit unit = nullptr; okay(AudioComponentInstanceNew(component, &unit), "stems create");
-    require(elementCount(unit, kAudioUnitScope_Input) == 0 && elementCount(unit, kAudioUnitScope_Output) == 17,
-        "main output plus sixteen stem elements");
-    for (UInt32 k = 1; k <= 16; ++k) {
+    const UInt32 elements = count + 1;
+    require(elementCount(unit, kAudioUnitScope_Input) == 0 && elementCount(unit, kAudioUnitScope_Output) == elements,
+        "main output plus one element per stem");
+    for (UInt32 k = 1; k <= count; ++k) {
         CFStringRef name = nullptr; UInt32 size = sizeof(name);
         okay(AudioUnitGetProperty(unit, kAudioUnitProperty_ElementName, kAudioUnitScope_Output, k, &name, &size), "stem name");
         const auto expected = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("Out %u"), unsigned(k));
@@ -249,30 +251,30 @@ static void stemsContracts(AudioComponent component, void (*stats)(uint32_t *)) 
     okay(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, sizeof(format)), "stems main format");
     UInt32 maximum = 64;
     okay(AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maximum, sizeof(maximum)), "stems maximum frames");
-    okay(AudioUnitInitialize(unit), "stems prepare (seventeen buses)");
-    std::array<std::array<float, 65>, 34> samples{};
+    okay(AudioUnitInitialize(unit), "stems prepare (every bus)");
+    std::vector<std::array<float, 65>> samples(2 * elements);
     struct Stereo { UInt32 count; AudioBuffer buffers[2]; };
-    std::array<Stereo, 17> lists{};
-    for (UInt32 k = 0; k < 17; ++k) lists[k] = {2, {{1, 256, samples[2 * k].data()}, {1, 256, samples[2 * k + 1].data()}}};
+    std::vector<Stereo> lists(elements);
+    for (UInt32 k = 0; k < elements; ++k) lists[k] = {2, {{1, 256, samples[2 * k].data()}, {1, 256, samples[2 * k + 1].data()}}};
     AudioTimeStamp time{}; time.mFlags = kAudioTimeStampSampleTimeValid;
     uint32_t counts[8]{}; stats(counts); const auto before = counts[6];
     for (int cycle = 0; cycle < 2; ++cycle) {
         for (auto &channel : samples) channel.fill(99.f);
-        for (UInt32 i = 0; i < 17; ++i) {
-            const UInt32 k = cycle ? 16 - i : i;  // forward, then stems first
+        for (UInt32 i = 0; i < elements; ++i) {
+            const UInt32 k = cycle ? count - i : i;  // forward, then stems first
             AudioUnitRenderActionFlags flags = 0;
             okay(AudioUnitRender(unit, &flags, &time, k, 64, reinterpret_cast<AudioBufferList *>(&lists[k])), "stems render");
         }
-        stats(counts); require(counts[6] == before + uint32_t(cycle) + 1, "one process call serves all seventeen elements");
+        stats(counts); require(counts[6] == before + uint32_t(cycle) + 1, "one process call serves every element");
         require(samples[0][0] == .25f && samples[1][63] == .25f && samples[0][64] == 99.f, "main output");
-        for (UInt32 k = 1; k <= 16; ++k)
+        for (UInt32 k = 1; k <= count; ++k)
             require(samples[2 * k][0] == float(k) / 32.f && samples[2 * k + 1][63] == float(k) / 32.f && samples[2 * k][64] == 99.f,
                 "each stem element renders its bus");
         time.mSampleTime += 64;
     }
     okay(AudioUnitUninitialize(unit), "stems uninitialize");
     okay(AudioComponentInstanceDispose(unit), "stems dispose");
-    std::cout << "PASS AUv2 sixteen stereo output buses: element names/formats, one process per cycle in any pull order\n";
+    std::cout << "PASS AUv2 " << count << " stereo output buses: element names/formats, one process per cycle in any pull order\n";
 }
 // MIDI 2.0 mock (see mock.cpp): MPE and the MIDI 2.0 protocol are announced,
 // and event lists reach the table as UMP at the call's offset.
@@ -626,7 +628,8 @@ int main(int argc, char **argv) {
             if (description.componentSubType == 0x52764331 || description.componentSubType == 0x52764e31)
                 inputlessContracts(component, stats, true);
             if (description.componentSubType == 0x52764731) inputlessContracts(component, stats, false);
-            if (description.componentSubType == 0x52764f31) stemsContracts(component, stats);
+            if (description.componentSubType == 0x52764f31) stemsContracts(component, stats, 64);
+            if (description.componentSubType == 0x52764f34) stemsContracts(component, stats, 44);
             if (description.componentSubType == 0x52763231) {
                 const auto umps = reinterpret_cast<uint32_t (*)(RavetNativeEventV1 *)>(dlsym(library, "ravet_au_mock_umps"));
                 require(umps, "mock UMP evidence");

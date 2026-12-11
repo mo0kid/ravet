@@ -30,8 +30,15 @@ const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
 constexpr const char *name = "RAVET AU TEST MIDI 2", *id = "org.ravet.test.auv2.midi2";
 constexpr uint32_t subtype = 0x52763231;
 constexpr uint32_t noteModel = RAVET_PLUGIN_NOTE_MODEL_MIDI2;
+#elif RAVET_MOCK_STEMS == 44
+// An instrument with 44 stereo output-only buses (output elements 1..44).
+constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
+const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
+constexpr const char *name = "RAVET AU TEST Stems 44", *id = "org.ravet.test.auv2.stems44";
+constexpr uint32_t subtype = 0x52764f34;
 #elif RAVET_MOCK_STEMS
-// An instrument with sixteen stereo output-only buses (output elements 1..16).
+// An instrument with 64 stereo output-only buses (output elements 1..64), the
+// most a product may declare.
 constexpr uint32_t type = 0x61756d75, category = RAVET_PLUGIN_INSTRUMENT;
 const RavetPluginLayoutV1 layouts[]{{0, 2, 0, 0}, {0, 1, 0, 0}};
 constexpr const char *name = "RAVET AU TEST Stems", *id = "org.ravet.test.auv2.stems";
@@ -74,11 +81,20 @@ constexpr const char *name = "RAVET AU TEST Gain", *id = "org.ravet.test.auv2.ga
 constexpr uint32_t subtype = 0x52765431;
 #endif
 #if RAVET_MOCK_STEMS
-// Stem b (1..16) renders b / 32 on both channels.
-const RavetPluginAuxiliaryBusV1 auxiliaries[]{{"Out 1", 0, 2}, {"Out 2", 0, 2}, {"Out 3", 0, 2}, {"Out 4", 0, 2},
-    {"Out 5", 0, 2}, {"Out 6", 0, 2}, {"Out 7", 0, 2}, {"Out 8", 0, 2}, {"Out 9", 0, 2}, {"Out 10", 0, 2},
-    {"Out 11", 0, 2}, {"Out 12", 0, 2}, {"Out 13", 0, 2}, {"Out 14", 0, 2}, {"Out 15", 0, 2}, {"Out 16", 0, 2}};
-constexpr uint32_t auxiliaryCount = 16;
+// Stem b ("Out b") renders b / 32 on both channels.
+constexpr uint32_t auxiliaryCount = RAVET_MOCK_STEMS == 44 ? 44 : 64;
+struct StemBuses {
+    char names[auxiliaryCount][8]{};
+    RavetPluginAuxiliaryBusV1 buses[auxiliaryCount]{};
+    StemBuses() {
+        for (uint32_t b = 0; b < auxiliaryCount; ++b) {
+            std::snprintf(names[b], sizeof names[b], "Out %u", unsigned(b + 1));
+            buses[b] = {names[b], 0, 2};
+        }
+    }
+};
+const StemBuses stems;
+const RavetPluginAuxiliaryBusV1 *const auxiliaries = stems.buses;
 #elif RAVET_MOCK_SIDECHAIN
 // Input elements: main, "Sidechain" (mono), "Duplex"; output elements: main,
 // "Aux Out" (stereo), "Duplex". The processor reports what each bus received.

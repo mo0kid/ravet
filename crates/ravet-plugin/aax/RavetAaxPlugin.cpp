@@ -292,6 +292,14 @@ BusPlan busPlan(const RavetPluginEntryV1 &table, const RavetPluginLayoutV1 &layo
     return plan;
 }
 
+bool repeatsEarlierOutput(float *const *outputs, uint32_t channel) {
+    const float *host = outputs[channel];
+    if (!host) return false;
+    for (uint32_t earlier = 0; earlier < channel; ++earlier)
+        if (outputs[earlier] == host) return true;
+    return false;
+}
+
 FieldLayout fieldLayout(const RavetPluginEntryV1 &table, const RavetPluginLayoutV1 &layout) {
     FieldLayout fields{};
     int32_t next = 3; // 0 owner, 1 frames, 2 outputs (main, then auxiliary stems)
@@ -723,7 +731,11 @@ void AAX_CALLBACK Parameters::process(void *const instances[], const void *end) 
                     for (uint32_t c = 0; c < route.inputs; ++c) owner->auxiliaryInputs[input + c] = key;
                 if (route.route == AuxiliaryRoute::Output)
                     for (uint32_t c = 0; c < route.outputs; ++c) {
-                        float *host = outputs ? outputs[route.hostChannel + c] : nullptr;
+                        const uint32_t channel = route.hostChannel + c;
+                        // Pro Tools may give stems routed nowhere one shared
+                        // buffer; the processor needs disjoint outputs, so a
+                        // repeat writes to scratch (an unrouted stem is unheard).
+                        float *host = outputs && !repeatsEarlierOutput(outputs, channel) ? outputs[channel] : nullptr;
                         owner->auxiliaryOutputs[output + c] =
                             host ? host : owner->scratch.data() + size_t(output + c) * kMaximumFrames;
                     }
