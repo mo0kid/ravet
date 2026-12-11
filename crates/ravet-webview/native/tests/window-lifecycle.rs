@@ -6,7 +6,7 @@ mod content_constraints;
 pub use content_constraints::ContentConstraints;
 #[path = "../../src/native.rs"]
 mod native;
-pub use native::{Callbacks, WebView, is_main_thread};
+pub use native::{Asset, Callbacks, WebView, is_main_thread};
 #[path = "../../src/standalone.rs"]
 mod standalone;
 pub use standalone::{StandaloneOptions, StandaloneWindow, StandaloneWindowState};

@@ -40,16 +40,26 @@
 //! - **State.** The instance's state is loaded at launch and saved when the
 //!   window closes, in the per-user application-data directory
 //!   ([`RunnerOptions::state_path`]).
+//! - **No device.** With [`RunnerOptions::internal_clock`], the popup also lists
+//!   an "Internal clock" output ([`clock::CLOCK_OUTPUT_ID`]): Start then runs the
+//!   engine on a [`clock::ClockStream`] at the chosen rate and block size and
+//!   discards the audio, so MIDI in and out, meters and editor feedback work
+//!   without an audio device ([decision 0310]). Applications without a window
+//!   can drive an [`Engine`] with a [`clock::ClockStream`] themselves.
+//! - **Window size.** Products whose editor is not resizable get a fixed-size
+//!   window ([`RunnerOptions::fixed_size`]) through the window's content
+//!   constraints, on macOS, Windows and Linux.
 //!
 //! Limits: auxiliary buses are not routed; generated MIDI is sent without its
 //! offsets; MIDI outputs are MIDI 1 (a `Midi2` product's output is translated);
 //! Windows has no UMP backend yet (Windows MIDI Services is not used), so it
-//! gets MIDI 1; a fixed-size window is applied on macOS only
-//! ([decision 0309]).
+//! gets MIDI 1 ([decision 0309]). The internal clock and fixed-size windows
+//! are described in [decision 0310].
 //!
 //! [decision 0303]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0303-standalone-runner.md
 //! [decision 0304]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0304-sysex-in-plugin-exports.md
 //! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
+//! [decision 0310]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0310-standalone-headless.md
 //! [`Product::with_sysex`]: crate::Product::with_sysex
 mod midi;
 
@@ -85,6 +95,11 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
+};
+
+pub mod clock;
+use clock::{
+    CLOCK_BUFFERS, CLOCK_DEFAULT_BUFFER, CLOCK_OUTPUT_ID, CLOCK_RATES, ClockConfig, ClockStream,
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -172,6 +187,20 @@ impl DeviceSummary {
             default_rate,
             nominal_rate,
             buffers,
+        }
+    }
+    /// The internal clock as a popup output ([`clock::CLOCK_OUTPUT_ID`]):
+    /// `channels` (1..=64) for the product's main outputs, the
+    /// [`clock::CLOCK_RATES`] and [`clock::CLOCK_BUFFERS`], 48 kHz by default.
+    pub fn internal_clock(channels: u16) -> Self {
+        Self {
+            id: CLOCK_OUTPUT_ID.into(),
+            name: "Internal clock (no audio output)".into(),
+            channels: channels.clamp(1, 64),
+            rates: CLOCK_RATES.to_vec(),
+            default_rate: 48000,
+            nominal_rate: 48000,
+            buffers: CLOCK_BUFFERS.to_vec(),
         }
     }
     fn to_json(&self) -> Value {
@@ -354,6 +383,48 @@ impl StartRequest {
             midi_outputs,
         })
     }
+}
+
+/// The internal clock's configuration for a start request, or `None` when the
+/// request names a device output. `enabled` is
+/// [`RunnerOptions::internal_clock`]; `channels` the clock's channel count
+/// ([`DeviceSummary::internal_clock`]). The clock has no audio input, takes
+/// one of [`clock::CLOCK_RATES`] and one of [`clock::CLOCK_BUFFERS`] (0 means
+/// [`clock::CLOCK_DEFAULT_BUFFER`]), and needs at least one output pair, as a
+/// device does.
+pub fn clock_request(
+    request: &StartRequest,
+    enabled: bool,
+    channels: usize,
+) -> Result<Option<ClockConfig>, Error> {
+    if request.output != CLOCK_OUTPUT_ID {
+        return Ok(None);
+    }
+    if !enabled {
+        return Err("The internal clock is not enabled for this application".into());
+    }
+    if !request.input.is_empty() {
+        return Err(
+            "The internal clock has no audio input; choose an audio output device to use an input"
+                .into(),
+        );
+    }
+    if !CLOCK_RATES.contains(&request.sample_rate) {
+        return Err("The internal clock runs at 44.1, 48, 88.2 or 96 kHz".into());
+    }
+    let frames = match request.buffer_size {
+        0 => CLOCK_DEFAULT_BUFFER,
+        frames if CLOCK_BUFFERS.contains(&frames) => frames,
+        _ => {
+            return Err(
+                "The internal clock needs a power-of-two buffer size from 32 to 4096".into(),
+            );
+        }
+    };
+    if selected_channels(&request.output_pairs, channels).is_empty() {
+        return Err("Select at least one output channel pair".into());
+    }
+    ClockConfig::new(request.sample_rate, frames, channels).map(Some)
 }
 
 /// Device channels selected by pairs, in order: each pair contributes its
@@ -926,6 +997,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engi
 enum Stream {
     Output(OutputStream),
     Duplex(ClockedDuplexStream),
+    /// The internal clock; dropping it stops its thread.
+    Clock(ClockStream),
 }
 
 impl Stream {
@@ -933,6 +1006,7 @@ impl Stream {
         let _ = match self {
             Self::Output(stream) => stream.pause(),
             Self::Duplex(stream) => stream.pause(),
+            Self::Clock(_) => Ok(()),
         };
     }
 }
@@ -947,13 +1021,15 @@ struct Session<P: PluginExport, K> {
     midi: Vec<MidiInputStream>,
     ump: Vec<UmpConnection>,
     sender: Option<MidiSender>,
+    /// Offer the internal clock ([`RunnerOptions::internal_clock`]).
+    clock: bool,
     /// The popup needs a fresh `io` snapshot.
     dirty: bool,
     kernel: std::marker::PhantomData<fn() -> K>,
 }
 
 impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
-    fn new(shared: Arc<RunnerShared<P>>) -> Self {
+    fn new(shared: Arc<RunnerShared<P>>, clock: bool) -> Self {
         let mut session = Self {
             shared,
             inventory: IoInventory::default(),
@@ -963,23 +1039,38 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             midi: Vec::new(),
             ump: Vec::new(),
             sender: None,
+            clock,
             dirty: true,
             kernel: std::marker::PhantomData,
         };
         session.refresh();
         session
     }
+    /// Channels of the internal clock: the product's main outputs, at least two.
+    fn clock_channels(&self) -> u16 {
+        let outputs = self.shared.product.product().layouts()[0].output_channels();
+        u16::try_from(outputs.clamp(2, 64)).unwrap_or(2)
+    }
     fn refresh(&mut self) {
         match IoInventory::scan() {
             Ok(inventory) => {
-                self.status = if inventory.outputs.is_empty() {
-                    "No audio output available · the editor still works".into()
-                } else {
-                    "Ready · choose an output and press Start".into()
+                self.status = match (inventory.outputs.is_empty(), self.clock) {
+                    (true, false) => "No audio output available · the editor still works".into(),
+                    (true, true) => {
+                        "No audio output available · choose the internal clock to process without one".into()
+                    }
+                    (false, _) => "Ready · choose an output and press Start".into(),
                 };
                 self.inventory = inventory;
             }
-            Err(error) => self.status = error.to_string(),
+            Err(error) => {
+                self.status = error.to_string();
+                self.inventory = IoInventory::default();
+            }
+        }
+        if self.clock {
+            let clock = DeviceSummary::internal_clock(self.clock_channels());
+            self.inventory.outputs.push(clock);
         }
         self.dirty = true;
     }
@@ -1003,6 +1094,14 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         };
         match self.open(&request) {
             Ok(stream) => {
+                self.status = match &stream {
+                    Stream::Clock(clock) => format!(
+                        "Running · {} Hz · {} frames · internal clock, no audio output",
+                        request.sample_rate,
+                        clock.config().frames()
+                    ),
+                    _ => format!("Running · {} Hz", request.sample_rate),
+                };
                 self.stream = Some(stream);
                 let midi = match (self.ump.is_empty(), self.midi.is_empty()) {
                     (false, true) => " · MIDI 2.0 input",
@@ -1010,7 +1109,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
                     (true, false) => " · MIDI 1 input",
                     (true, true) => "",
                 };
-                self.status = format!("Running · {} Hz{midi}", request.sample_rate);
+                self.status.push_str(midi);
             }
             Err(error) => {
                 self.close_midi();
@@ -1051,6 +1150,21 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         Ok((receivers, packets))
     }
     fn open(&mut self, request: &StartRequest) -> Result<Stream, Error> {
+        let clock_channels = usize::from(self.clock_channels());
+        if let Some(config) = clock_request(request, self.clock, clock_channels)? {
+            let (receivers, packets) = self.open_midi(&request.midis)?;
+            let midi_out = self.open_midi_outputs(request)?;
+            let outputs = selected_channels(&request.output_pairs, clock_channels);
+            let engine = Engine::<P, K>::with_kernel(
+                self.shared.clone(),
+                outputs,
+                Vec::new(),
+                receivers,
+                midi_out,
+            )?
+            .with_ump_inputs(packets);
+            return Ok(Stream::Clock(ClockStream::start(engine, config)?));
+        }
         let output = ravet_device::output_device(Some(&request.output))?
             .ok_or("The selected output is unavailable")?;
         let default = output.default_output_config()?;
@@ -1084,18 +1198,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             .as_ref()
             .map(|c| selected_channels(&request.input_pairs, usize::from(c.channels())))
             .unwrap_or_default();
-        let midi_out =
-            if self.shared.product.product().notes().output && !request.midi_outputs.is_empty() {
-                let mut ports = Vec::new();
-                for id in &request.midi_outputs {
-                    ports.push(ravet_midi_device::open_output(id)?);
-                }
-                let (producer, receiver) = PreparedMidiInput::new(1024)?;
-                self.sender = Some(MidiSender::start(ports, receiver));
-                Some(producer)
-            } else {
-                None
-            };
+        let midi_out = self.open_midi_outputs(request)?;
         let engine =
             Engine::<P, K>::with_kernel(self.shared.clone(), outputs, inputs, receivers, midi_out)?
                 .with_ump_inputs(packets);
@@ -1130,6 +1233,23 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             }
         };
         Ok(stream)
+    }
+    /// Open the selected MIDI outputs and their sender thread, when the
+    /// product has a note output; the engine's end of the queue.
+    fn open_midi_outputs(
+        &mut self,
+        request: &StartRequest,
+    ) -> Result<Option<PreparedMidiInput>, Error> {
+        if !self.shared.product.product().notes().output || request.midi_outputs.is_empty() {
+            return Ok(None);
+        }
+        let mut ports = Vec::new();
+        for id in &request.midi_outputs {
+            ports.push(ravet_midi_device::open_output(id)?);
+        }
+        let (producer, receiver) = PreparedMidiInput::new(1024)?;
+        self.sender = Some(MidiSender::start(ports, receiver));
+        Ok(Some(producer))
     }
     fn snapshot(&mut self) -> Option<String> {
         if !self.dirty {
@@ -1269,11 +1389,18 @@ pub struct RunnerOptions {
     /// persistence.
     pub state_path: Option<PathBuf>,
     /// Keep the window at the editor's size. `None` follows the product: fixed
-    /// unless its editor is resizable. Applied on macOS only.
+    /// unless its editor is resizable. Applied through the window's content
+    /// constraints on macOS, Windows and Linux.
     pub fixed_size: Option<bool>,
     /// Create the window hidden (fixtures); a hidden runner returns after one
     /// pump instead of waiting for the window to close.
     pub hidden: bool,
+    /// List an "Internal clock (no audio output)" output in the settings popup
+    /// ([`clock::CLOCK_OUTPUT_ID`]). Starting it runs the product on a
+    /// [`clock::ClockStream`] at the chosen rate and block size and discards
+    /// the audio, so MIDI, meters and editor feedback work without an audio
+    /// device. Off by default: without it, Start needs an audio output.
+    pub internal_clock: bool,
 }
 
 /// Run product `P` hidden, without opening devices or saved state, until every
@@ -1288,7 +1415,21 @@ pub fn check_hidden<P: PluginExport>(
 where
     Wrapped<P::Processor>: Processor<f32>,
 {
-    check_hidden_kernel::<P, Kernel<0>>(checks, timeout)
+    check_hidden_with::<P>(RunnerOptions::default(), checks, timeout)
+}
+
+/// [`check_hidden`] with other options (such as
+/// [`RunnerOptions::internal_clock`]); the window is always hidden and saved
+/// state always disabled.
+pub fn check_hidden_with<P: PluginExport>(
+    options: RunnerOptions,
+    checks: &[&str],
+    timeout: std::time::Duration,
+) -> Result<(), Error>
+where
+    Wrapped<P::Processor>: Processor<f32>,
+{
+    check_hidden_kernel_with::<P, Kernel<0>>(options, checks, timeout)
 }
 
 /// [`check_hidden`] at precision `K`, normally `kernel_of!(P)` (the product's
@@ -1297,10 +1438,19 @@ pub fn check_hidden_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     checks: &[&str],
     timeout: std::time::Duration,
 ) -> Result<(), Error> {
+    check_hidden_kernel_with::<P, K>(RunnerOptions::default(), checks, timeout)
+}
+
+/// [`check_hidden_with`] at precision `K`.
+pub fn check_hidden_kernel_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
+    options: RunnerOptions,
+    checks: &[&str],
+    timeout: std::time::Duration,
+) -> Result<(), Error> {
     let options = RunnerOptions {
         hidden: true,
         state_path: Some(PathBuf::new()),
-        fixed_size: None,
+        ..options
     };
     let deadline = Instant::now() + timeout;
     let mut next = 0;
@@ -1471,12 +1621,12 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     let fixed = options
         .fixed_size
         .unwrap_or(editor.is_none_or(|e| !e.resizable));
-    #[cfg(target_os = "macos")]
     if fixed {
         let (w, h) = (width.clamp(320.0, 4096.0), height.clamp(240.0, 4096.0));
-        window.set_content_constraints(ravet_webview::ContentConstraints::new(w, h, w, h));
+        if !window.set_content_constraints(ravet_webview::ContentConstraints::new(w, h, w, h)) {
+            eprintln!("{}: could not fix the window size", description.name());
+        }
     }
-    let _ = fixed;
     let html = crate::editor::page(&match editor {
         Some(editor) => editor.html.to_owned(),
         None => generic_page(&shared.product),
@@ -1492,6 +1642,7 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
         .collect();
     let session = std::rc::Rc::new(std::cell::RefCell::new(Session::<P, K>::new(
         shared.clone(),
+        options.internal_clock,
     )));
     let callbacks = RunnerCallbacks {
         session: session.clone(),

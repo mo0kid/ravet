@@ -2,7 +2,7 @@
 pub mod accessibility;
 #[path = "../../src/native.rs"]
 mod native;
-pub use native::{Callbacks, WebView, WebViewError, is_main_thread, pump};
+pub use native::{Asset, Callbacks, WebView, WebViewError, is_main_thread, pump};
 #[path = "../../src/content_constraints.rs"]
 mod content_constraints;
 pub use content_constraints::ContentConstraints;

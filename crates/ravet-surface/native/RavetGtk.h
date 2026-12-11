@@ -42,8 +42,8 @@
     X(gtk_widget_set_vexpand) X(gtk_widget_show) X(gtk_widget_show_all) \
     X(gtk_window_close) X(gtk_window_get_titlebar) X(gtk_window_get_type) X(gtk_window_is_active) \
     X(gtk_window_new) X(gtk_window_resize) X(gtk_window_set_default_size) \
-    X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_title) \
-    X(gtk_window_set_titlebar)
+    X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_resizable) \
+    X(gtk_window_set_title) X(gtk_window_set_titlebar)
 
 // WebKitGTK 4.1 (2.40+) and JavaScriptCore, resolved through libwebkit2gtk-4.1.so.0.
 #define RAVET_WEBKIT_FUNCTIONS(X) \
@@ -247,6 +247,8 @@ __attribute__((visibility("hidden"))) bool load(Part part) noexcept;
 #define gtk_window_set_geometry_hints (ravet_gtk::api.gtk_window_set_geometry_hints)
 #undef gtk_window_set_position
 #define gtk_window_set_position (ravet_gtk::api.gtk_window_set_position)
+#undef gtk_window_set_resizable
+#define gtk_window_set_resizable (ravet_gtk::api.gtk_window_set_resizable)
 #undef gtk_window_set_title
 #define gtk_window_set_title (ravet_gtk::api.gtk_window_set_title)
 #undef gtk_window_set_titlebar

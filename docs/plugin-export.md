@@ -604,8 +604,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Window.** A `StandaloneWindow` named after the product (so the macOS menu
   reads "Quit <product>") shows the product's editor, with its assets, or a
   generated page with a slider per visible parameter. Products whose editor is
-  not resizable get a fixed-size window on macOS (`RunnerOptions::fixed_size`
-  overrides this).
+  not resizable get a fixed-size window (`RunnerOptions::fixed_size` overrides
+  this): equal content constraints, which also remove the resize border and
+  maximize button on Windows and make the GTK window non-resizable on Linux
+  ([decision 0310](decisions/0310-standalone-headless.md)).
 - **Settings popup.** The runner lists devices with `IoInventory::scan` (also
   usable on its own) and answers the popup's actions. Start opens the selected
   output, or a clocked duplex stream with an input, at the chosen rate and
@@ -644,20 +646,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Engine ownership.** The product instance outlives streams; each Start
   prepares a fresh processor from it, and Stop drops it with the stream. The
   callback takes no locks and allocates nothing.
+- **No device.** With `RunnerOptions::internal_clock`, the popup also lists
+  "Internal clock (no audio output)" (`clock::CLOCK_OUTPUT_ID`). Start runs
+  the engine on a `clock::ClockStream` thread at the chosen rate (44.1 to
+  96 kHz) and buffer (32 to 4,096 frames; 512 by default) and discards the
+  audio, so MIDI in and out, meters and editor feedback work without an audio
+  device. Blocks are scheduled from the block count, so the clock does not
+  drift, but the thread sleeps between blocks and has no real-time priority.
+  The clock has no audio input; `clock_request` validates its start action.
+  Off by default. Without a window, an application can run
+  `Engine::new(...)` on `ClockStream::start(...)` itself
+  ([decision 0310](decisions/0310-standalone-headless.md)).
 - **State.** Loaded at launch and saved on quit at
   `<data directory>/RAVET/<plugin ID>/state.ravet` (`default_state_path`;
   `RunnerOptions::state_path` changes or, when empty, disables it).
 - **Fixtures.** `check_hidden::<P>(scripts, timeout)` runs the window hidden,
-  without devices or saved state, until each script evaluates truthy.
+  without devices or saved state, until each script evaluates truthy;
+  `check_hidden_with` takes other options (such as the internal clock).
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
 input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
-have not been run, and the Linux UMP input has only been compile-checked
-([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
+have not been built or run, including the Linux UMP input (only
+compile-checked), the internal clock and fixed windows
+([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
+[work status](WORK_STATUS.md#standalone-headless)).
 `examples/mpe-synth-plugin` has a `standalone` feature and binary
-(`ravet-mpe-synth`, with `--check`, `--check-audio` and, on macOS,
-`--check-ump` fixtures; the last selects a CoreMIDI virtual source and checks
-that it is connected as MIDI 2.0 input).
+(`ravet-mpe-synth`, with `--check`, `--check-audio`, `--check-clock` and, on
+macOS, `--check-ump` fixtures; the last selects a CoreMIDI virtual source and
+checks that it is connected as MIDI 2.0 input; `--internal-clock` offers the
+clock).
 
 ## Robustness at the host boundary
 

@@ -366,6 +366,8 @@ See [Getting started](getting-started.md) for commands,
 | [Configurable processing precision in generic exports](#generic-configurable-precision) | Prototype | Products choose f32 (default), f64 or both; export_plugin! checks the processor at compile time, and f64 processing runs behind f32 or f64 host buffers with conversion while copying. |
 | [Generic standalone runner](#generic-standalone-runner) | Prototype | ravet_plugin::standalone::run runs any PluginExport product as a desktop application: a StandaloneWindow named after the product with its editor (or a generated parameter page) and the settings popup, a reusable IoInventory for the popup, audio through ravet-device with the exports' processor wrapper, editor edits per block, MIDI inputs at arrival offsets (MidiBlockClock), generated MIDI to selected MIDI outputs, a fresh processor per stream from a runner-owned instance, and state loaded at launch and saved on quit. |
 | [Standalone runner: MIDI 2.0 input, SysEx and f64 processing](#standalone-midi2-sysex-precision) | Prototype | The generic standalone runner gives Expressive and Midi2 products MIDI 2.0 protocol UMP input (CoreMIDI on macOS, the ALSA sequencer on Linux) through the exports' note model conversion with arrival-time placement, falling back to MIDI 1; carries SysEx as SysEx7 packets in and whole messages out for products declaring it; and processes Precision::F64 products in f64 behind the f32 device buffers (run_standalone!, run_kernel, kernel_of!). |
+| [Standalone processing without an audio device](#standalone-internal-clock) | Prototype | An opt-in internal clock for the standalone runner (RunnerOptions::internal_clock): the settings popup lists an Internal clock output, and Start runs the product's engine on a ClockStream thread at 44.1 to 96 kHz and 32 to 4,096 frames per block, discarding the audio, so MIDI in and out, meters and editor feedback work without an audio device. ClockStream and Engine are public for windowless applications. |
+| [Fixed-size standalone windows on macOS, Windows and Linux](#standalone-fixed-size-windows) | Prototype | Equal minimum and maximum content constraints make a StandaloneWindow fixed-size on every platform: Windows also removes the sizing border and maximize button and caps the maximized size, GTK makes the window non-resizable; clearing the policy restores them. Installation works before a GTK window is first laid out. The standalone runner fixes the window of products whose editor is not resizable. |
 | [ARA plug-in extension](#ara-extension) | Planned | Support Celemony ARA document controllers alongside real-time processing in the formats that carry ARA. |
 
 ## Implemented capabilities
@@ -5208,7 +5210,7 @@ Products choose f32 (default), f64 or both; export_plugin! checks the processor 
 
 ravet_plugin::standalone::run runs any PluginExport product as a desktop application: a StandaloneWindow named after the product with its editor (or a generated parameter page) and the settings popup, a reusable IoInventory for the popup, audio through ravet-device with the exports' processor wrapper, editor edits per block, MIDI inputs at arrival offsets (MidiBlockClock), generated MIDI to selected MIDI outputs, a fresh processor per stream from a runner-owned instance, and state loaded at launch and saved on quit.
 
-**Limits:** macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. run::<P> processes in f32 (Processor<f32> bound); run_standalone! follows the declared precision (record standalone-midi2-sysex-precision); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; fixed-size window on macOS only; no file dialogs; no processing without a device (the window and state still work). The macOS bold application name comes from the bundle or executable, not the runner.
+**Limits:** macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. run::<P> processes in f32 (Processor<f32> bound); run_standalone! follows the declared precision (record standalone-midi2-sysex-precision); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; no file dialogs. Processing without a device and fixed windows on Windows/Linux are separate records (standalone-internal-clock, standalone-fixed-size-windows). The macOS bold application name comes from the bundle or executable, not the runner.
 
 **Source:** [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs), [`crates/ravet-plugin/src/editor_host.rs`](../crates/ravet-plugin/src/editor_host.rs), [`crates/ravet-midi-device/src/lib.rs`](../crates/ravet-midi-device/src/lib.rs), [`crates/ravet-webview/src/standalone.rs`](../crates/ravet-webview/src/standalone.rs), [`crates/ravet-webview/web/io-settings.html`](../crates/ravet-webview/web/io-settings.html), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
 
@@ -5229,6 +5231,34 @@ The generic standalone runner gives Expressive and Midi2 products MIDI 2.0 proto
 **Tests:** [`crates/ravet-plugin/src/standalone/tests.rs`](../crates/ravet-plugin/src/standalone/tests.rs), [`crates/ravet-midi-device/tests/ump.rs`](../crates/ravet-midi-device/tests/ump.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
 
 **Documentation:** [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/midi.md`](../docs/midi.md), [`docs/core-midi-ump.md`](../docs/core-midi-ump.md), [`docs/decisions/0309-standalone-midi2-sysex-precision.md`](../docs/decisions/0309-standalone-midi2-sysex-precision.md), [`docs/releases/0.2.0.md`](../docs/releases/0.2.0.md).
+
+<a id="standalone-internal-clock"></a>
+
+### Standalone processing without an audio device
+
+An opt-in internal clock for the standalone runner (RunnerOptions::internal_clock): the settings popup lists an Internal clock output, and Start runs the product's engine on a ClockStream thread at 44.1 to 96 kHz and 32 to 4,096 frames per block, discarding the audio, so MIDI in and out, meters and editor feedback work without an audio device. ClockStream and Engine are public for windowless applications.
+
+**Limits:** Off by default. Not a real-time thread: blocks are scheduled from the block count (no drift) but start within the OS sleep granularity; after a stall of more than eight blocks the schedule restarts. No audio input on the clock. MIDI keeps the device path's timing (one block late; generated MIDI without offsets). No windowless run entry point; windowless use composes RunnerShared, Engine and ClockStream. Evidence: macOS arm64 only (unit tests, a hidden-window start and stop from the popup); Windows and Linux not run; no MIDI hardware was used.
+
+**Source:** [`crates/ravet-plugin/src/standalone/clock.rs`](../crates/ravet-plugin/src/standalone/clock.rs), [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Tests:** [`crates/ravet-plugin/src/standalone/tests.rs`](../crates/ravet-plugin/src/standalone/tests.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Documentation:** [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/decisions/0310-standalone-headless.md`](../docs/decisions/0310-standalone-headless.md), [`docs/releases/0.2.0.md`](../docs/releases/0.2.0.md).
+
+<a id="standalone-fixed-size-windows"></a>
+
+### Fixed-size standalone windows on macOS, Windows and Linux
+
+Equal minimum and maximum content constraints make a StandaloneWindow fixed-size on every platform: Windows also removes the sizing border and maximize button and caps the maximized size, GTK makes the window non-resizable; clearing the policy restores them. Installation works before a GTK window is first laid out. The standalone runner fixes the window of products whose editor is not resizable.
+
+**Limits:** Programmatic evidence only (content size after set_size), no human drag. Linux needs X11 or XWayland, and tiling window managers may tile a window regardless of its hints. Evidence: macOS arm64 window test only; the Windows and Linux native changes have not been compiled or run (build machine unreachable).
+
+**Source:** [`crates/ravet-webview/src/standalone.rs`](../crates/ravet-webview/src/standalone.rs), [`crates/ravet-webview/native/StandaloneWindowWindows.cpp`](../crates/ravet-webview/native/StandaloneWindowWindows.cpp), [`crates/ravet-webview/native/StandaloneWindowLinux.cpp`](../crates/ravet-webview/native/StandaloneWindowLinux.cpp), [`crates/ravet-surface/native/RavetGtk.h`](../crates/ravet-surface/native/RavetGtk.h), [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs).
+
+**Tests:** [`crates/ravet-webview/tests/fixed_size_window.rs`](../crates/ravet-webview/tests/fixed_size_window.rs).
+
+**Documentation:** [`docs/window-constraints.md`](../docs/window-constraints.md), [`docs/native-editor.md`](../docs/native-editor.md), [`docs/decisions/0310-standalone-headless.md`](../docs/decisions/0310-standalone-headless.md).
 
 ## Planned capabilities
 

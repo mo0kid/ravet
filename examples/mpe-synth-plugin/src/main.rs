@@ -5,9 +5,11 @@
 //! `--check-audio` also starts and stops the first audio output. `--check-ump`
 //! (macOS) does that with a CoreMIDI virtual source selected as MIDI input and
 //! checks that the runner connected it as MIDI 2.0 (UMP) input, as it does for
-//! this `Expressive` product.
+//! this `Expressive` product. `--check-clock` starts and stops the internal
+//! clock (no audio device). `--internal-clock` runs the application with the
+//! internal clock offered in the popup.
 use ravet_mpe_synth_plugin::MpeSynthPlugin;
-use ravet_plugin::standalone::{RunnerOptions, check_hidden, run};
+use ravet_plugin::standalone::{RunnerOptions, check_hidden, check_hidden_with, clock, run};
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -79,5 +81,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("PASS standalone runner: CoreMIDI source connected as MIDI 2.0 input (hidden)");
         return Ok(());
     }
-    run::<MpeSynthPlugin>(RunnerOptions::default())
+    if std::env::args().any(|argument| argument == "--check-clock") {
+        // Starts the internal clock (no audio device) and stops it again.
+        let options = RunnerOptions {
+            internal_clock: true,
+            ..RunnerOptions::default()
+        };
+        check_hidden_with::<MpeSynthPlugin>(
+            options,
+            &[
+                &format!(
+                    "Array.from(document.getElementById('audio-output').options).some(o => o.value === '{}')",
+                    clock::CLOCK_OUTPUT_ID
+                ),
+                &format!(
+                    "(() => {{ const o = document.getElementById('audio-output'); o.value = '{}'; \
+                      o.dispatchEvent(new Event('change')); return true; }})()",
+                    clock::CLOCK_OUTPUT_ID
+                ),
+                "document.getElementById('output-channels').querySelectorAll('input:checked').length >= 1",
+                "(document.getElementById('start').click(), true)",
+                "document.getElementById('settings-status').textContent.includes('internal clock')",
+                "(document.getElementById('stop').click(), true)",
+                "document.getElementById('settings-status').textContent === 'Stopped'",
+            ],
+            Duration::from_secs(20),
+        )?;
+        println!(
+            "PASS standalone runner: started and stopped the internal clock (hidden, no device)"
+        );
+        return Ok(());
+    }
+    // `--internal-clock` offers processing without an audio device.
+    run::<MpeSynthPlugin>(RunnerOptions {
+        internal_clock: std::env::args().any(|argument| argument == "--internal-clock"),
+        ..RunnerOptions::default()
+    })
 }

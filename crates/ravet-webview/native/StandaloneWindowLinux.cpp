@@ -34,6 +34,13 @@ void hints(Host& w) {
         geometry.max_height = int(std::lround(w.maximumHeight)) + w.titlebar;
     }
     gtk_window_set_geometry_hints(GTK_WINDOW(w.window), nullptr, &geometry, GdkWindowHints(mask));
+    // Equal minimum and maximum: a fixed-size window. GTK sizes a non-resizable
+    // window to its content's request (and hides the maximize button), so the
+    // socket requests the fixed size; otherwise it requests nothing.
+    bool fixed = w.maximumWidth > 0 && w.minimumWidth == w.maximumWidth && w.minimumHeight == w.maximumHeight;
+    gtk_widget_set_size_request(w.socket, fixed ? int(std::lround(w.minimumWidth)) : 1,
+                                fixed ? int(std::lround(w.minimumHeight)) : 1);
+    gtk_window_set_resizable(GTK_WINDOW(w.window), !fixed);
 }
 void openSettings(Host& w) {
     if (w.view && !w.closed)

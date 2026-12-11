@@ -1,8 +1,10 @@
 # Explicit standalone content constraints
 
 `ravet_webview::ContentConstraints` is a portable, dependency-free value and size
-resolver. On macOS, `StandaloneWindow::set_content_constraints` installs that
-policy on the existing main-thread window owner. The policy is opt-in; window
+resolver. `StandaloneWindow::set_content_constraints` installs that policy on
+the existing main-thread window owner (Cocoa on macOS, Win32 on Windows, GTK on
+Linux; see [Windows and Linux](#windows-and-linux) and
+[fixed-size windows](#fixed-size-windows)). The policy is opt-in; window
 creation and the standard title-bar Audio/MIDI popup keep their existing defaults.
 
 ```rust
@@ -64,6 +66,38 @@ points: measured content may differ from policy bounds or the compatible aspect
 projection by up to one point. Read `content_size()` after pumping and lay out
 the measured viewport; do not treat the requested size as an exact result.
 These checks do not establish human drag behavior or another native backend.
+
+## Windows and Linux
+
+The Win32 and GTK windows take the same policy through the same call. Windows
+applies it as the window's minimum and maximum tracking sizes (converted at the
+window's DPI); GTK as minimum and maximum geometry hints, which include a
+client-side header bar's height. A live window that has not been laid out yet
+(a GTK window before it is first shown) has no `content_size()`; installation
+then fits the window's creation size instead of failing. Closed windows still
+reject.
+
+## Fixed-size windows
+
+Equal minimum and maximum bounds make a fixed-size window. On macOS the content
+size stays fixed through the native content minimum and maximum. Windows also
+removes the sizing border and maximize button and caps the maximized size, so
+dragging, snapping and maximizing leave the window alone. GTK also makes the
+window non-resizable, which hides its maximize button; the embedded content
+requests the fixed size, which GTK uses for a non-resizable window. Replacing
+the policy with unequal bounds, or clearing it, restores the border, button
+and resizability (Windows keeps the content size while doing so). The
+standalone runner fixes the window of products whose editor is not resizable
+this way ([decision 0310](decisions/0310-standalone-headless.md)). Tiling
+window managers on Linux may tile a window regardless of its hints.
+
+`crates/ravet-webview/tests/fixed_size_window.rs` (`cargo test -p
+ravet-webview --test fixed_size_window`) installs a fixed policy before the
+first pump, checks the measured content size before and after a larger
+`set_size`, and checks that clearing the policy lets the window resize. It
+runs hidden by default; `RAVET_WINDOW_TESTS=visible` shows the window, which a
+GTK window needs before it has a measured size. Without a display it reports a
+skip.
 
 ## Complete consumer and validation
 
