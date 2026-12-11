@@ -1806,11 +1806,21 @@ docs = ["docs/midi.md", "docs/decisions/0082-mpe-program-requests.md"]
 id = "prepared-ump-device-handoff"
 title = "Prepared UMP device packet handoff"
 status = "implemented"
-summary = "Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery."
-limits = "1..4096 packets, 4096 words per batch; malformed whole batches publish nothing, full/abandoned suffix discarded. Protocol/clock semantics belong to native producers. Construction/drop outside callbacks; no native device connection or deadline claim. A framing failure after preflight, which cannot occur, refuses the suffix as Malformed rather than panicking on a MIDI callback thread (decision 0295)."
+summary = "Unique SPSC endpoints preserve framed numeric words, explicit protocol labels and opaque timestamps with whole-batch framing preflight and bounded prefix delivery; each packet also records its monotonic arrival time (pop_received) for MidiBlockClock placement."
+limits = "1..4096 packets, 4096 words per batch; malformed whole batches publish nothing, full/abandoned suffix discarded. Protocol/clock semantics belong to native producers; arrival times include the native callback's scheduling delay. Construction/drop outside callbacks; no native device connection or deadline claim. A framing failure after preflight, which cannot occur, refuses the suffix as Malformed rather than panicking on a MIDI callback thread (decision 0295)."
 sources = ["crates/ravet-midi-device/src/ump.rs", "crates/ravet-midi-device/Cargo.toml"]
 tests = ["crates/ravet-midi-device/tests/ump.rs"]
-docs = ["docs/midi.md", "docs/decisions/0060-prepared-ump-handoff.md", "docs/decisions/0295-device-crate-robustness.md"]
+docs = ["docs/midi.md", "docs/decisions/0060-prepared-ump-handoff.md", "docs/decisions/0295-device-crate-robustness.md", "docs/decisions/0309-standalone-midi2-sysex-precision.md"]
+
+[[feature]]
+id = "alsa-ump-input"
+title = "ALSA sequencer UMP input"
+status = "prototype"
+summary = "On Linux, AlsaUmpInput subscribes to a sequencer port as a MIDI 2.0 UMP client, so the kernel translates MIDI 1 clients into MIDI 2.0 protocol UMP (SysEx as SysEx7), and hands packets with arrival times to a prepared UMP queue; alsa-lib's UMP functions are loaded at run time so older systems fall back to MIDI 1."
+limits = "Needs Linux 6.5+ with CONFIG_SND_SEQ_UMP and alsa-lib 1.2.10+. Compile-checked for x86_64 Linux only; not run on any Linux machine, no hardware or UMP-native device. Input only; 20 ms poll timeout for closing; ALSA event times unused. The crate's only unsafe code (lint deny with the module allowed)."
+sources = ["crates/ravet-midi-device/src/alsa_ump.rs", "crates/ravet-midi-device/Cargo.toml"]
+tests = ["crates/ravet-midi-device/src/alsa_ump.rs"]
+docs = ["docs/midi.md", "docs/decisions/0309-standalone-midi2-sysex-precision.md"]
 
 [[feature]]
 id = "midi-device-packets"
@@ -3558,10 +3568,20 @@ id = "generic-standalone-runner"
 title = "Generic standalone runner"
 status = "prototype"
 summary = "ravet_plugin::standalone::run runs any PluginExport product as a desktop application: a StandaloneWindow named after the product with its editor (or a generated parameter page) and the settings popup, a reusable IoInventory for the popup, audio through ravet-device with the exports' processor wrapper, editor edits per block, MIDI inputs at arrival offsets (MidiBlockClock), generated MIDI to selected MIDI outputs, a fresh processor per stream from a runner-owned instance, and state loaded at launch and saved on quit."
-limits = "macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. f32 processing only (Processor<f32> bound); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; fixed-size window on macOS only; no file dialogs; no processing without a device (the window and state still work). The macOS bold application name comes from the bundle or executable, not the runner."
+limits = "macOS arm64 evidence only: unit tests (start parsing, channel selection, inventory schema, state file round trip, offline engine renders with parameter delivery, MIDI offsets and MIDI output), the popup's DOM-fake test with MIDI outputs, and the MPE synth example's hidden window checks (editor info, generated controls, popup inventory) and a start/stop of the first audio output. Windows and Linux not built or run. run::<P> processes in f32 (Processor<f32> bound); run_standalone! follows the declared precision (record standalone-midi2-sysex-precision); auxiliary buses refused; generated MIDI sent without offsets by a sender thread; fixed-size window on macOS only; no file dialogs; no processing without a device (the window and state still work). The macOS bold application name comes from the bundle or executable, not the runner."
 sources = ["crates/ravet-plugin/src/standalone.rs", "crates/ravet-plugin/src/editor_host.rs", "crates/ravet-midi-device/src/lib.rs", "crates/ravet-webview/src/standalone.rs", "crates/ravet-webview/web/io-settings.html", "examples/mpe-synth-plugin/src/main.rs"]
 tests = ["crates/ravet-plugin/src/standalone/tests.rs", "crates/ravet-midi-device/tests/packets.rs", "crates/ravet-webview/web/io-settings.test.js", "examples/mpe-synth-plugin/src/main.rs"]
 docs = ["docs/plugin-export.md", "docs/native-editor.md", "docs/midi.md", "docs/decisions/0303-standalone-runner.md", "docs/releases/0.2.0.md"]
+
+[[feature]]
+id = "standalone-midi2-sysex-precision"
+title = "Standalone runner: MIDI 2.0 input, SysEx and f64 processing"
+status = "prototype"
+summary = "The generic standalone runner gives Expressive and Midi2 products MIDI 2.0 protocol UMP input (CoreMIDI on macOS, the ALSA sequencer on Linux) through the exports' note model conversion with arrival-time placement, falling back to MIDI 1; carries SysEx as SysEx7 packets in and whole messages out for products declaring it; and processes Precision::F64 products in f64 behind the f32 device buffers (run_standalone!, run_kernel, kernel_of!)."
+limits = "Evidence macOS arm64 only: unit tests (UMP routing, SysEx7 splitting and reassembly, UMP and SysEx arrival offsets, Expressive notes from UMP, f64 conversion and processing, no allocation while processing MIDI, UMP, SysEx and f64), an ignored CoreMIDI test with a midir virtual source (MIDI 1 note and SysEx translated to MIDI 2.0 UMP), and the MPE synth --check-ump hidden run (source connected as MIDI 2.0 input, real output started and stopped). Linux ALSA UMP compile-checked only. No Windows MIDI Services (WinMM MIDI 1 stays) and no Android. MIDI outputs are MIDI 1; MIDI 1 SysEx up to 1,024 bytes each way; UMP SysEx7 group 0 only; SysEx8, flex data and stream messages dropped. Both products process in f32. No hardware MIDI device or deadline claim."
+sources = ["crates/ravet-plugin/src/standalone.rs", "crates/ravet-plugin/src/standalone/midi.rs", "crates/ravet-plugin/src/lib.rs", "crates/ravet-plugin/Cargo.toml", "crates/ravet-midi-device/src/ump.rs", "crates/ravet-midi-device/src/alsa_ump.rs", "examples/mpe-synth-plugin/src/main.rs"]
+tests = ["crates/ravet-plugin/src/standalone/tests.rs", "crates/ravet-midi-device/tests/ump.rs", "examples/mpe-synth-plugin/src/main.rs"]
+docs = ["docs/plugin-export.md", "docs/midi.md", "docs/core-midi-ump.md", "docs/decisions/0309-standalone-midi2-sysex-precision.md", "docs/releases/0.2.0.md"]
 
 [[feature]]
 id = "ara-extension"

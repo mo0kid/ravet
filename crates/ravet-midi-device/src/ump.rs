@@ -5,6 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::Instant;
 /// Explicit transport protocol label; framing alone does not prove semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UmpProtocol {
@@ -48,17 +49,24 @@ pub struct UmpDelivery {
     pub discarded: usize,
     pub reason: Option<UmpInputError>,
 }
+/// A queued packet and its arrival on the process's monotonic clock, stored as
+/// signed nanoseconds from the crate's epoch (as for [`crate::MidiPacket`]).
+#[derive(Clone, Copy)]
+struct Entry {
+    record: TimedUmp,
+    arrival: u64,
+}
 /// Unique prepared producer. Construction/drop belong outside callbacks.
 /// Capacity is 1..4096 packets. No allocation/locks/I/O on push; its native
 /// producer callback must obey single-producer ownership. No deadline guarantee.
 pub struct PreparedUmpInput {
-    producer: rtrb::Producer<TimedUmp>,
+    producer: rtrb::Producer<Entry>,
     statistics: Arc<Statistics>,
 }
 /// Unique consumer; pop is nonblocking and allocates nothing. Its endpoint and
 /// queued storage must be destroyed outside callbacks, as with the producer.
 pub struct UmpReceiver {
-    consumer: rtrb::Consumer<TimedUmp>,
+    consumer: rtrb::Consumer<Entry>,
     statistics: Arc<Statistics>,
 }
 impl PreparedUmpInput {
@@ -85,11 +93,25 @@ impl PreparedUmpInput {
     /// Copies one framed packet. Accepted counts publication, not consumption;
     /// receiver abandonment can race the initial check. Rejected records remain
     /// caller-owned because TimedUmp is Copy. Counters wrap/coalesce relaxedly.
+    /// The arrival time ([`UmpReceiver::pop_received`]) is the current [`Instant`].
     pub fn try_push(&mut self, record: TimedUmp) -> Result<(), UmpInputError> {
+        self.try_push_received(record, Instant::now())
+    }
+    /// [`PreparedUmpInput::try_push`] with an explicit arrival time, for
+    /// producers that read the clock once per batch and for tests.
+    pub fn try_push_received(
+        &mut self,
+        record: TimedUmp,
+        received: Instant,
+    ) -> Result<(), UmpInputError> {
         if self.producer.is_abandoned() {
             return Err(UmpInputError::ReceiverGone);
         }
-        match self.producer.push(record) {
+        let entry = Entry {
+            record,
+            arrival: crate::since_epoch(received),
+        };
+        match self.producer.push(entry) {
             Ok(()) => {
                 self.statistics.accepted.fetch_add(1, Ordering::Relaxed);
                 Ok(())
@@ -106,11 +128,22 @@ impl PreparedUmpInput {
     /// semantic/protocol conformance belongs to the native producer/consumer.
     /// Full/abandoned queues retain the accepted prefix and discard the suffix;
     /// dropped_full counts packets refused because full, invalid counts batches.
+    /// Every packet of the batch arrives at the current [`Instant`].
     pub fn push_words(
         &mut self,
         timestamp: u64,
         protocol: UmpProtocol,
         words: &[u32],
+    ) -> Result<UmpDelivery, UmpInputError> {
+        self.push_words_received(timestamp, protocol, words, Instant::now())
+    }
+    /// [`PreparedUmpInput::push_words`] with an explicit arrival time.
+    pub fn push_words_received(
+        &mut self,
+        timestamp: u64,
+        protocol: UmpProtocol,
+        words: &[u32],
+        received: Instant,
     ) -> Result<UmpDelivery, UmpInputError> {
         let validation = (|| {
             if words.len() > 4096 {
@@ -148,11 +181,14 @@ impl PreparedUmpInput {
                     reason: Some(UmpInputError::Malformed),
                 });
             };
-            match self.try_push(TimedUmp {
-                timestamp,
-                protocol,
-                packet,
-            }) {
+            match self.try_push_received(
+                TimedUmp {
+                    timestamp,
+                    protocol,
+                    packet,
+                },
+                received,
+            ) {
                 Ok(()) => {
                     accepted += 1;
                     remaining = &remaining[size..];
@@ -181,7 +217,17 @@ impl PreparedUmpInput {
 }
 impl UmpReceiver {
     pub fn pop(&mut self) -> Option<TimedUmp> {
-        self.consumer.pop().ok()
+        self.consumer.pop().ok().map(|entry| entry.record)
+    }
+    /// [`UmpReceiver::pop`] with the packet's arrival on the monotonic clock
+    /// that audio callbacks read with [`Instant::now`], for
+    /// [`MidiBlockClock`](crate::MidiBlockClock). The arrival includes the
+    /// native callback's scheduling delay; the producer's timestamp is unused.
+    pub fn pop_received(&mut self) -> Option<(TimedUmp, Instant)> {
+        self.consumer
+            .pop()
+            .ok()
+            .map(|entry| (entry.record, crate::from_epoch(entry.arrival)))
     }
     pub fn statistics(&self) -> MidiInputStatistics {
         self.statistics.snapshot()

@@ -1660,6 +1660,7 @@ name = "ravet-midi-device"
 version = "0.1.0"
 dependencies = [
  "allocation-counter",
+ "libloading 0.8.9",
  "midir",
  "ravet-foundation",
  "rtrb",
@@ -1719,6 +1720,7 @@ dependencies = [
  "clack-plugin",
  "ravet-clap",
  "ravet-clap-smoke",
+ "ravet-core-midi",
  "ravet-device",
  "ravet-foundation",
  "ravet-midi-device",

@@ -140,3 +140,32 @@ fn separate_thread_packets_remain_complete_ordered_and_heap_free() {
     assert_eq!(receiver.statistics().accepted, 10_000);
     assert!(receiver.producer_gone());
 }
+#[test]
+fn packets_carry_arrival_times_for_block_clocks() {
+    use ravet_midi_device::MidiBlockClock;
+    use std::time::{Duration, Instant};
+    let (mut input, mut receiver) = PreparedUmpInput::new(4).unwrap();
+    let callback = Instant::now();
+    let early = callback - Duration::from_millis(9);
+    let late = callback - Duration::from_millis(1);
+    input
+        .push_words_received(5, UmpProtocol::Midi2, &[0x40903c00, 0xffff_0000], early)
+        .unwrap();
+    let record = TimedUmp {
+        timestamp: 6,
+        protocol: UmpProtocol::Midi2,
+        packet: UmpPacket::from_words(&[0x40803c00, 0]).unwrap(),
+    };
+    input.try_push_received(record, late).unwrap();
+    input.try_push(record).unwrap();
+    // A 10 ms block at 48 kHz: arrivals map to frames 48 and 432; one pushed
+    // after the callback began maps to the last frame.
+    let clock = MidiBlockClock::new(callback, 480, 48000.0);
+    let (first, received) = receiver.pop_received().unwrap();
+    assert_eq!((first.timestamp, clock.offset(received)), (5, 48));
+    let (second, received) = receiver.pop_received().unwrap();
+    assert_eq!((second, clock.offset(received)), (record, 432));
+    let (_, received) = receiver.pop_received().unwrap();
+    assert_eq!(clock.offset(received), 479);
+    assert_eq!(receiver.pop_received(), None);
+}

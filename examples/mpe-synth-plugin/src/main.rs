@@ -2,6 +2,10 @@
 //!
 //! `--check` runs hidden, without devices or saved state, until the page shows
 //! the product's controls and the settings popup has received the device list.
+//! `--check-audio` also starts and stops the first audio output. `--check-ump`
+//! (macOS) does that with a CoreMIDI virtual source selected as MIDI input and
+//! checks that the runner connected it as MIDI 2.0 (UMP) input, as it does for
+//! this `Expressive` product.
 use ravet_mpe_synth_plugin::MpeSynthPlugin;
 use ravet_plugin::standalone::{RunnerOptions, check_hidden, run};
 use std::time::Duration;
@@ -40,6 +44,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_secs(20),
         )?;
         println!("PASS standalone runner: started and stopped the first audio output (hidden)");
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|argument| argument == "--check-ump") {
+        use ravet_plugin::standalone::midi_device::midir::{self, os::unix::VirtualOutput};
+        let name = format!("RAVET MPE Synth check source {}", std::process::id());
+        let source = midir::MidiOutput::new(&name)?.create_virtual(&name)?;
+        let id = ravet_plugin::standalone::midi_device::input_ports()?
+            .into_iter()
+            .find(|port| port.name.contains(&name))
+            .ok_or("the virtual source is not listed")?
+            .id;
+        let select = format!(
+            "(() => {{ const c = [...document.querySelectorAll('#midi-inputs input')].find(i => i.value === {id:?}); \
+              if (!c) return false; c.checked = true; c.dispatchEvent(new Event('change')); return true; }})()"
+        );
+        check_hidden::<MpeSynthPlugin>(
+            &[
+                "document.getElementById('audio-output').options.length >= 2",
+                "(() => { const o = document.getElementById('audio-output'); o.value = o.options[1].value; \
+                  o.dispatchEvent(new Event('change')); return true; })()",
+                "document.getElementById('output-channels').querySelectorAll('input:checked').length >= 1",
+                &select,
+                "(document.getElementById('start').click(), true)",
+                "document.getElementById('settings-status').textContent.startsWith('Running') && \
+                 document.getElementById('settings-status').textContent.endsWith('MIDI 2.0 input')",
+                "(document.getElementById('stop').click(), true)",
+                "document.getElementById('settings-status').textContent === 'Stopped'",
+            ],
+            Duration::from_secs(20),
+        )?;
+        drop(source);
+        println!("PASS standalone runner: CoreMIDI source connected as MIDI 2.0 input (hidden)");
         return Ok(());
     }
     run::<MpeSynthPlugin>(RunnerOptions::default())

@@ -74,5 +74,7 @@ confined to the CLAP export (11 December 2026).
   arrives at offset 0, and its output follows the block's short messages.
 - AUv2 delivers SysEx split across MIDI packets as separate messages (AUBase
   passes each packet from `F0` to its end).
-- The standalone runner still drops SysEx from MIDI devices.
+- The standalone runner still drops SysEx from MIDI devices. (Changed by
+  [decision 0309](0309-standalone-midi2-sysex-precision.md): it now carries
+  SysEx in both directions for products that declare it.)
 - No host, DAW or hardware run has exercised any of it yet.

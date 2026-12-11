@@ -83,6 +83,37 @@ pub struct Kernel<const PRECISION: u8>;
 pub const fn precision_code(product: &Product<'_>) -> u8 {
     product.precision() as u8
 }
+/// The [`Kernel`] type for a product's declared [`Precision`]: the processing
+/// path `export_plugin!` selects, for naming it elsewhere (for example
+/// `standalone::run_kernel::<MyPlugin, ravet_plugin::kernel_of!(MyPlugin)>`).
+/// The product type must be concrete.
+#[macro_export]
+macro_rules! kernel_of {
+    ($plugin:ty) => {
+        $crate::Kernel<{ $crate::precision_code(&<$plugin as $crate::PluginExport>::PRODUCT) }>
+    };
+}
+
+/// Run a product with the generic standalone runner at its declared
+/// [`Precision`] (feature `standalone`): `run_standalone!(MyPlugin)` with
+/// default options, or `run_standalone!(MyPlugin, options)`. Evaluates to
+/// `Result<(), Box<dyn std::error::Error>>`. `Precision::F64` products process
+/// in f64 behind the f32 device buffers; `F32` and `Both` process in f32.
+///
+/// ```ignore
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     ravet_plugin::run_standalone!(MyPlugin)
+/// }
+/// ```
+#[macro_export]
+macro_rules! run_standalone {
+    ($plugin:ty) => {
+        $crate::run_standalone!($plugin, ::core::default::Default::default())
+    };
+    ($plugin:ty, $options:expr) => {
+        $crate::standalone::run_kernel::<$plugin, $crate::kernel_of!($plugin)>($options)
+    };
+}
 pub use identity::{Identities, IdentityOverrides};
 pub use policy::{AutomationPolicy, BypassPolicy, PolicyProcessor};
 pub use product::{

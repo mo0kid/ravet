@@ -100,6 +100,21 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 - `ravet-midi-device`: `MidiPacket::received` (arrival on the monotonic clock),
   `PreparedMidiInput::capture_received` and `MidiBlockClock`, which maps arrival
   times to sample offsets one block late.
+- Standalone runner: MIDI 2.0 (UMP) input for `Expressive` and `Midi2`
+  products through CoreMIDI on macOS and the ALSA sequencer on Linux 6.5 or
+  later, with MIDI 1 fallback (and MIDI 1 on Windows); SysEx in and out for
+  products declaring `with_sysex`; and f64 processing behind the f32 device
+  buffers for `Precision::F64` products through the new `run_standalone!`
+  macro, `standalone::run_kernel`, `check_hidden_kernel` and `kernel_of!`.
+  `standalone::run` still processes in f32. See
+  [standalone runner](docs/plugin-export.md#standalone-runner) and
+  [decision 0309](docs/decisions/0309-standalone-midi2-sysex-precision.md).
+- `ravet-midi-device`: UMP packets record their arrival time
+  (`UmpReceiver::pop_received`, `try_push_received`, `push_words_received`),
+  and on Linux `AlsaUmpInput` connects an ALSA sequencer port as a MIDI 2.0
+  UMP client, with alsa-lib's UMP functions loaded at run time. The crate's
+  `unsafe_code` lint is now `deny` (was the workspace `forbid`) so that module
+  can use `unsafe`.
 - `ravet-webview`: `StandaloneWindow::embed_with_assets`; the settings popup
   lists MIDI outputs (`io.midi_outputs`) and sends `midi_outputs` with Start.
 
