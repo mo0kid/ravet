@@ -276,3 +276,7 @@ extern "C" bool ravet_web_eval(void* view,const char* script,void* context,Ravet
     });
     auto hr=owner->web->ExecuteScript(code.c_str(),handler); handler->Release(); return SUCCEEDED(hr);
 }
+extern "C" void* ravet_web_dialog_parent(void* view) {
+    if(!view) return nullptr; auto& s=**static_cast<Owner*>(view); if(!s.window||!GetParent(s.window)) return nullptr;
+    return GetAncestor(s.window,GA_ROOT);
+}

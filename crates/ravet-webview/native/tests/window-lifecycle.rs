@@ -4,9 +4,13 @@ pub mod accessibility;
 #[path = "../../src/content_constraints.rs"]
 mod content_constraints;
 pub use content_constraints::ContentConstraints;
+#[allow(dead_code)]
+#[path = "../../src/file_dialog.rs"]
+pub mod file_dialog;
+pub use file_dialog::{FileDialog, FileDialogError, FileDialogResult};
 #[path = "../../src/native.rs"]
 mod native;
-pub use native::{Callbacks, WebView, is_main_thread};
+pub use native::{Asset, Callbacks, WebView, is_main_thread};
 #[path = "../../src/standalone.rs"]
 mod standalone;
 pub use standalone::{StandaloneOptions, StandaloneWindow, StandaloneWindowState};
@@ -33,6 +37,7 @@ unsafe extern "C" {
     fn ravet_lifecycle_children(raw: *mut c_void) -> i64;
     fn ravet_lifecycle_child_hidden(raw: *mut c_void) -> i32;
     fn ravet_lifecycle_query(raw: *mut c_void, script: *const c_char) -> bool;
+    fn ravet_lifecycle_sheet(raw: *mut c_void, end: i32) -> i32;
 }
 struct Native<'a> {
     raw: NonNull<c_void>,
@@ -48,6 +53,9 @@ impl<'a> Native<'a> {
             raw,
             _window: PhantomData,
         }
+    }
+    fn sheet(&self, end: i32) -> i32 {
+        unsafe { ravet_lifecycle_sheet(self.raw.as_ptr(), end) }
     }
     fn action(&self, action: u32) -> bool {
         unsafe { ravet_lifecycle_action(self.raw.as_ptr(), action) }
@@ -385,6 +393,104 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(window);
     println!(
         "unavailable native content rejects embedding without panic, leaked child or callback context PASS"
+    );
+    file_dialogs()
+}
+
+/// Parented dialogs end programmatically: completions run once, later, from the
+/// run loop; a closed owner refuses; a user close is refused while a sheet is
+/// attached, and dropping the owner with a sheet open completes once, cancelled.
+fn file_dialogs() -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+    let title = "RAVET file dialog fixture";
+    let window = StandaloneWindow::new(StandaloneOptions {
+        title: title.into(),
+        hidden: true,
+        ..StandaloneOptions::default()
+    })?;
+    let native = Native::new(&window, title);
+    let results: Rc<RefCell<Vec<FileDialogResult>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = |results: &Rc<RefCell<Vec<FileDialogResult>>>| {
+        let results = results.clone();
+        move |result| results.borrow_mut().push(result)
+    };
+    let wait_sheet = |kind: i32| {
+        for _ in 0..150 {
+            if native.sheet(-1) == kind {
+                return true;
+            }
+            window.pump(0.02);
+        }
+        false
+    };
+    let wait_results = |count: usize| {
+        for _ in 0..150 {
+            if results.borrow().len() >= count {
+                return true;
+            }
+            window.pump(0.02);
+        }
+        false
+    };
+    let directory = std::env::temp_dir().canonicalize()?;
+    window.show_file_dialog(
+        file_dialog::FileDialog::save()
+            .title("Export")
+            .suggested_name("Take 1.wav")
+            .directory(&directory)
+            .filter(file_dialog::FileFilter::new("WAV", ["wav"])),
+        sink(&results),
+    )?;
+    assert!(results.borrow().is_empty(), "completion ran inside show");
+    assert!(wait_sheet(2), "save sheet");
+    assert_eq!(native.sheet(1), 2);
+    assert!(wait_results(1));
+    let chosen = results.borrow()[0].path().map(|p| p.to_path_buf());
+    let chosen = chosen.ok_or("save selection")?;
+    assert_eq!(
+        chosen.file_name().and_then(|n| n.to_str()),
+        Some("Take 1.wav")
+    );
+    window.show_file_dialog(file_dialog::FileDialog::open_multiple(), sink(&results))?;
+    assert!(wait_sheet(1), "open sheet");
+    assert_eq!(native.sheet(0), 1);
+    assert!(wait_results(2));
+    assert_eq!(results.borrow()[1], FileDialogResult::Cancelled);
+    assert_eq!(
+        window.show_file_dialog(
+            file_dialog::FileDialog::folder().filter(file_dialog::FileFilter::new("", ["x"])),
+            sink(&results),
+        ),
+        Err(FileDialogError::InvalidInput)
+    );
+    window.show_file_dialog(file_dialog::FileDialog::folder(), sink(&results))?;
+    assert!(wait_sheet(1), "folder sheet");
+    // AppKit refuses a user-style close while a sheet is attached.
+    assert!(!window.request_close());
+    assert!(!window.state().unwrap().closed);
+    // Owner destruction closes the window with the sheet still attached.
+    drop(native);
+    drop(window);
+    let pump = StandaloneWindow::new(StandaloneOptions {
+        title: "RAVET file dialog pump".into(),
+        hidden: true,
+        ..StandaloneOptions::default()
+    })?;
+    for _ in 0..50 {
+        pump.pump(0.02);
+    }
+    // The parent's will-close ends the sheet, so the completion runs once.
+    assert_eq!(results.borrow().len(), 3, "sheet completion on owner drop");
+    assert_eq!(results.borrow()[2], FileDialogResult::Cancelled);
+    assert!(pump.request_close());
+    pump.pump(0.05);
+    assert_eq!(
+        pump.show_file_dialog(file_dialog::FileDialog::open(), sink(&results)),
+        Err(FileDialogError::Unavailable)
+    );
+    drop(pump);
+    println!(
+        "parented save accept, open-multiple cancel, invalid and closed-owner refusals, owner dropped with a sheet open completes once as cancelled PASS"
     );
     Ok(())
 }

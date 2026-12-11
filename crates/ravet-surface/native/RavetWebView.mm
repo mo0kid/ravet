@@ -344,3 +344,7 @@ extern "C" void ravet_web_destroy(void* view) {
     container.web.navigationDelegate = nil; [container.web stopLoading]; container.bridge.web = nil;
     [container removeFromSuperview]; container.web = nil; container.bridge = nil;
 }
+extern "C" void* ravet_web_dialog_parent(void* view) {
+    if (!NSThread.isMainThread || !view) return nullptr;
+    return (__bridge void*)((__bridge NSView*)view).window;
+}

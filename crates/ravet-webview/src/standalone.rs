@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn ravet_standalone_eval(handle: *mut c_void, script: *const c_char) -> bool;
     fn ravet_standalone_snapshot(handle: *mut c_void, path: *const c_char) -> bool;
     fn ravet_standalone_destroy(handle: *mut c_void);
+    fn ravet_standalone_dialog_parent(handle: *mut c_void) -> *mut c_void;
     fn ravet_standalone_open_settings(handle: *mut c_void) -> bool;
     fn ravet_standalone_set_size(handle: *mut c_void, width: f64, height: f64) -> bool;
     fn ravet_standalone_request_close(handle: *mut c_void) -> bool;
@@ -253,6 +254,27 @@ impl StandaloneWindow {
         }
         // SAFETY: live main-thread handle; event dispatch does not transfer ownership.
         unsafe { ravet_standalone_pump(self.handle.as_ptr(), seconds) }
+    }
+    /// Show a file dialog attached to this window: a sheet on macOS, an owned
+    /// modal dialog on Windows and a transient modal GTK dialog on Linux.
+    /// Fails with [`crate::FileDialogError::Unavailable`] once the window is
+    /// closed. Keep pumping the window until the completion runs; see
+    /// [`crate::file_dialog`] for threading.
+    pub fn show_file_dialog(
+        &self,
+        dialog: crate::FileDialog,
+        completion: impl FnOnce(crate::FileDialogResult) + 'static,
+    ) -> Result<(), crate::FileDialogError> {
+        if !crate::is_main_thread() {
+            return Err(crate::FileDialogError::WrongThread);
+        }
+        // SAFETY: live main-thread handle; the window it returns (null once
+        // closed) is borrowed and used immediately below.
+        let parent = unsafe { ravet_standalone_dialog_parent(self.handle.as_ptr()) };
+        if parent.is_null() {
+            return Err(crate::FileDialogError::Unavailable);
+        }
+        crate::file_dialog::native::show(dialog, parent, Box::new(completion))
     }
     /// Evaluate trusted local fixture JavaScript; waits at most three seconds.
     /// Returns true only for a truthy result without a JavaScript error.

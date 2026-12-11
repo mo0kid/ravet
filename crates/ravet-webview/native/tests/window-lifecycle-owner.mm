@@ -82,3 +82,13 @@ extern "C" void ravet_lifecycle_fixture_destroy(void* raw) {
     ravet_lifecycle_stop_observing(raw);ravet_lifecycle_veto(raw,false);
     delete static_cast<Fixture*>(raw);
 }
+// Sheet state of the exact owned window: 0 none, 1 open panel, 2 save panel.
+// With end >= 0, ends the attached sheet with OK (1) or Cancel (0).
+extern "C" int ravet_lifecycle_sheet(void* raw,int end) {
+    if(!raw||![NSThread isMainThread])return -1;
+    auto* fixture=static_cast<Fixture*>(raw);NSWindow* sheet=fixture->window.attachedSheet;
+    if(!sheet)return 0;
+    int kind=[sheet isKindOfClass:NSOpenPanel.class]?1:[sheet isKindOfClass:NSSavePanel.class]?2:3;
+    if(end>=0)[fixture->window endSheet:sheet returnCode:end?NSModalResponseOK:NSModalResponseCancel];
+    return kind;
+}

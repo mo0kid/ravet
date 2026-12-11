@@ -235,3 +235,8 @@ extern "C" bool ravet_standalone_request_close(void* handle) {
     if(window.ravetIsClosed)return true;
     [window performClose:nil];return window.ravetIsClosed&&!window.ravetIsClosing;
 }
+extern "C" void* ravet_standalone_dialog_parent(void* handle) {
+    if(!handle||![NSThread isMainThread])return nullptr;
+    auto* host=static_cast<Window*>(handle);
+    return host->window.ravetIsClosed?nullptr:(__bridge void*)host->window;
+}

@@ -20,6 +20,15 @@ fn main() {
     println!("cargo:rerun-if-changed=../ravet-surface/native/RavetWebViewLinux.cpp");
     println!("cargo:rerun-if-changed=../ravet-surface/native/RavetGtk.h");
     println!("cargo:rerun-if-changed=../ravet-surface/native/RavetGtk.cpp");
+    for file in [
+        "RavetFileDialog.h",
+        "RavetFileDialog.mm",
+        "RavetFileDialogAbi.cpp",
+        "RavetFileDialogWindows.cpp",
+        "RavetFileDialogLinux.cpp",
+    ] {
+        println!("cargo:rerun-if-changed=../ravet-surface/native/{file}");
+    }
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {}
         Ok("windows") => return windows(),
@@ -73,11 +82,36 @@ fn main() {
             "-o",
         ])
         .arg(out.join("window.o")));
+    for (source, object) in [
+        ("../ravet-surface/native/RavetFileDialog.mm", "dialog.o"),
+        (
+            "../ravet-surface/native/RavetFileDialogAbi.cpp",
+            "dialog-abi.o",
+        ),
+    ] {
+        run(Command::new("xcrun")
+            .args([
+                "--sdk",
+                "macosx",
+                "clang++",
+                "-std=c++17",
+                "-fobjc-arc",
+                "-mmacosx-version-min=12.0",
+                "-arch",
+                arch,
+                "-c",
+                source,
+                "-o",
+            ])
+            .arg(out.join(object)));
+    }
     run(Command::new("xcrun")
         .args(["ar", "rcs"])
         .arg(out.join("libravet_webview.a"))
         .arg(out.join("webview.o"))
-        .arg(out.join("window.o")));
+        .arg(out.join("window.o"))
+        .arg(out.join("dialog.o"))
+        .arg(out.join("dialog-abi.o")));
     if env::var_os("CARGO_FEATURE_SYSTEM_FONTS").is_some() {
         println!("cargo:rerun-if-changed=native/SystemFonts.mm");
         println!("cargo:rerun-if-changed=native/SystemFonts.h");
@@ -113,6 +147,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=ravet_webview");
     println!("cargo:rustc-link-lib=framework=Cocoa");
     println!("cargo:rustc-link-lib=framework=WebKit");
+    println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
     println!("cargo:rustc-link-lib=c++");
 }
 
@@ -141,7 +176,9 @@ fn windows() {
         .define("UNICODE", None)
         .define("_UNICODE", None)
         .file("../ravet-surface/native/RavetWebViewWindows.cpp")
-        .file("native/StandaloneWindowWindows.cpp");
+        .file("native/StandaloneWindowWindows.cpp")
+        .file("../ravet-surface/native/RavetFileDialogWindows.cpp")
+        .file("../ravet-surface/native/RavetFileDialogAbi.cpp");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu");
     if msvc {
         build
@@ -205,6 +242,8 @@ fn linux() {
         .file("../ravet-surface/native/RavetGtk.cpp")
         .file("../ravet-surface/native/RavetWebViewLinux.cpp")
         .file("native/StandaloneWindowLinux.cpp")
+        .file("../ravet-surface/native/RavetFileDialogLinux.cpp")
+        .file("../ravet-surface/native/RavetFileDialogAbi.cpp")
         .compile("ravet_webview");
     println!("cargo:rustc-link-lib=dl");
     check_unlinked_gtk();

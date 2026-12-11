@@ -302,3 +302,6 @@ extern "C" bool ravet_web_eval(void* view,const char* script,void* context,Ravet
         },new Pending{owner,context,done});
     return true;
 }
+// Embedded Linux editors live in a GtkPlug inside a foreign X11 window; GTK
+// cannot make a dialog transient for that window, so dialogs are unparented.
+extern "C" void* ravet_web_dialog_parent(void*) { return nullptr; }

@@ -43,7 +43,11 @@
     X(gtk_window_close) X(gtk_window_get_titlebar) X(gtk_window_get_type) X(gtk_window_is_active) \
     X(gtk_window_new) X(gtk_window_resize) X(gtk_window_set_default_size) \
     X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_title) \
-    X(gtk_window_set_titlebar)
+    X(gtk_window_set_titlebar) \
+    X(g_slist_free) X(gtk_file_chooser_get_filenames) X(gtk_file_chooser_set_create_folders) \
+    X(gtk_file_chooser_set_current_folder) X(gtk_file_chooser_set_current_name) \
+    X(gtk_file_chooser_set_do_overwrite_confirmation) X(gtk_file_chooser_set_filter) \
+    X(gtk_file_chooser_set_select_multiple) X(gtk_file_filter_set_name) X(gtk_window_set_modal)
 
 // WebKitGTK 4.1 (2.40+) and JavaScriptCore, resolved through libwebkit2gtk-4.1.so.0.
 #define RAVET_WEBKIT_FUNCTIONS(X) \
@@ -297,6 +301,26 @@ __attribute__((visibility("hidden"))) bool load(Part part) noexcept;
 #define webkit_user_content_manager_unregister_script_message_handler (ravet_gtk::api.webkit_user_content_manager_unregister_script_message_handler)
 #undef webkit_user_script_new
 #define webkit_user_script_new (ravet_gtk::api.webkit_user_script_new)
+#undef gtk_file_chooser_set_select_multiple
+#define gtk_file_chooser_set_select_multiple (ravet_gtk::api.gtk_file_chooser_set_select_multiple)
+#undef gtk_file_chooser_set_create_folders
+#define gtk_file_chooser_set_create_folders (ravet_gtk::api.gtk_file_chooser_set_create_folders)
+#undef gtk_file_chooser_set_do_overwrite_confirmation
+#define gtk_file_chooser_set_do_overwrite_confirmation (ravet_gtk::api.gtk_file_chooser_set_do_overwrite_confirmation)
+#undef gtk_file_chooser_set_current_name
+#define gtk_file_chooser_set_current_name (ravet_gtk::api.gtk_file_chooser_set_current_name)
+#undef gtk_file_chooser_set_current_folder
+#define gtk_file_chooser_set_current_folder (ravet_gtk::api.gtk_file_chooser_set_current_folder)
+#undef gtk_file_filter_set_name
+#define gtk_file_filter_set_name (ravet_gtk::api.gtk_file_filter_set_name)
+#undef gtk_file_chooser_set_filter
+#define gtk_file_chooser_set_filter (ravet_gtk::api.gtk_file_chooser_set_filter)
+#undef gtk_window_set_modal
+#define gtk_window_set_modal (ravet_gtk::api.gtk_window_set_modal)
+#undef gtk_file_chooser_get_filenames
+#define gtk_file_chooser_get_filenames (ravet_gtk::api.gtk_file_chooser_get_filenames)
+#undef g_slist_free
+#define g_slist_free (ravet_gtk::api.g_slist_free)
 #undef webkit_user_script_unref
 #define webkit_user_script_unref (ravet_gtk::api.webkit_user_script_unref)
 #undef webkit_web_context_get_default

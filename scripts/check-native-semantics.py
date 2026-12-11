@@ -21,6 +21,8 @@ def main():
     sources = [
         (root / "crates/ravet-surface/native/RavetWebView.mm", "webview"),
         (root / "crates/ravet-webview/native/StandaloneWindow.mm", "window"),
+        (root / "crates/ravet-surface/native/RavetFileDialog.mm", "dialog"),
+        (root / "crates/ravet-surface/native/RavetFileDialogAbi.cpp", "dialog-abi"),
         (root / "crates/ravet-webview/native/tests/native-semantics-consumer.mm", "consumer"),
     ]
     compiler = ["xcrun", "--sdk", "macosx", "clang++", "-std=c++17", "-fobjc-arc",
@@ -41,7 +43,8 @@ def main():
     source = root / "crates/ravet-webview/native/tests/native-semantics-owner.rs"
     common = ["rustc", "--edition", "2024", "-D", "warnings", str(source),
               "-L", "native=" + str(output), "-l", "static=ravet_webview",
-              "-l", "framework=Cocoa", "-l", "framework=WebKit", "-l", "c++"]
+              "-l", "framework=Cocoa", "-l", "framework=WebKit",
+              "-l", "framework=UniformTypeIdentifiers", "-l", "c++"]
     units = output / "semantic-units"
     subprocess.run([*common, "--test", "-o", str(units)], check=True)
     subprocess.run([*runner, str(units)], check=True)
