@@ -984,3 +984,78 @@ fn a_clock_stream_runs_midi_through_the_product_without_a_device() {
     assert_eq!(after.frames, after.blocks * 64);
     stream.stop();
 }
+
+// ---- MIDI changes while running -------------------------------------------
+
+#[test]
+fn midi_inputs_change_while_the_engine_runs_without_allocating() {
+    let shared = RunnerShared::<SysExMidi1>::new().unwrap();
+    let (queue, mut sent) = PreparedMidiInput::new(64).unwrap();
+    let mut engine = Engine::new(shared, vec![0, 1], Vec::new(), Vec::new(), Some(queue)).unwrap();
+    let mut control = engine.input_control();
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 480).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 480];
+    output.render(&mut buffer);
+    // Add an input while running: the next block reads it, allocating nothing.
+    let (mut keys, receiver) = PreparedMidiInput::new(8).unwrap();
+    let key = live_midi::FIRST_LIVE_KEY;
+    assert!(
+        control
+            .send(live_midi::InputChange::Add(
+                key,
+                live_midi::Input::Midi(receiver)
+            ))
+            .is_ok()
+    );
+    keys.capture_received(0, &[0x90, 60, 100], Instant::now());
+    let counts = allocation_counter::measure(|| output.render(&mut buffer));
+    assert_eq!(counts.count_total, 0, "applying an addition allocated");
+    assert_eq!(
+        sent.pop().map(|p| p.as_bytes().to_vec()),
+        Some(vec![0x90, 60, 100])
+    );
+    // Remove it: later messages are not read, and the receiver comes back to
+    // be freed off the audio thread.
+    assert!(control.send(live_midi::InputChange::Remove(key)).is_ok());
+    let counts = allocation_counter::measure(|| output.render(&mut buffer));
+    assert_eq!(counts.count_total, 0, "applying a removal allocated");
+    keys.capture_received(0, &[0x80, 60, 0], Instant::now());
+    output.render(&mut buffer);
+    assert!(sent.pop().is_none(), "a removed input is still read");
+    control.collect();
+    // Removing an unknown key does nothing.
+    assert!(
+        control
+            .send(live_midi::InputChange::Remove(key + 1))
+            .is_ok()
+    );
+    output.render(&mut buffer);
+}
+
+#[test]
+fn live_input_slots_are_bounded_and_hand_back_what_does_not_fit() {
+    let mut inputs = live_midi::EngineInputs::new(Vec::new());
+    let mut control = inputs.control();
+    let mut producers = Vec::new();
+    for key in 0..=MAXIMUM_MIDI_INPUTS as u32 {
+        let (producer, receiver) = PreparedMidiInput::new(4).unwrap();
+        producers.push(producer);
+        assert!(
+            control
+                .send(live_midi::InputChange::Add(
+                    key,
+                    live_midi::Input::Midi(receiver)
+                ))
+                .is_ok()
+        );
+    }
+    inputs.apply();
+    // One more than the slots: it is handed back, not grown into.
+    assert_eq!(inputs.midi.len(), MAXIMUM_MIDI_INPUTS);
+    assert_eq!(inputs.midi.capacity(), MAXIMUM_MIDI_INPUTS);
+    assert!(control.send(live_midi::InputChange::Remove(3)).is_ok());
+    inputs.apply();
+    assert_eq!(inputs.midi.len(), MAXIMUM_MIDI_INPUTS - 1);
+    assert!(inputs.midi.iter().all(|(key, _)| *key != 3));
+    control.collect();
+}

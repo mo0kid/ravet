@@ -619,6 +619,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   the processor at the next block. MIDI inputs are placed at the offsets their
   arrival times map to, one block late (`MidiBlockClock`). Generated MIDI goes
   to the selected MIDI outputs through a sender thread, without its offsets.
+- **MIDI changes while running.** MIDI inputs and outputs can be changed in the
+  popup without stopping audio; device, rate, buffer and channel changes still
+  need Stop. The engine reserves 16 slots for each kind of input and picks up
+  additions and removals at its next block through a wait-free queue, without
+  allocating; removed inputs are freed on the main thread. Inputs that stay
+  selected keep their connections. New outputs replace the old set on the
+  sender thread, and the sender runs whenever the product has a note output,
+  even with no output selected at Start. A port that fails to open is named in
+  the status and stays unconnected.
 - **MIDI 2.0 input.** `Expressive` and `Midi2` products get MIDI 2.0 protocol
   UMP input where the platform has a UMP backend: CoreMIDI on macOS (which
   translates MIDI 1 sources) and the ALSA sequencer on Linux 6.5 or later with

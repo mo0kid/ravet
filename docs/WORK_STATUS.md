@@ -6,6 +6,36 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="standalone-live-midi"></a>
+
+## Standalone runner: MIDI changes while audio runs — 11 December 2026
+
+Owner request: changing MIDI inputs or outputs no longer needs Stop. The
+popup keeps its MIDI lists enabled while running when the consumer's state has
+`live_midi`, and sends a `midi` action with the new selection; the runner
+connects added inputs, disconnects removed ones and swaps the output set
+without touching the stream ([guide](plugin-export.md#standalone-runner)).
+Evidence, macOS arm64 only:
+
+- `cargo test -p ravet-plugin --features standalone`: an engine rendering
+  through `PreparedOutput` gains an input between blocks and delivers its note,
+  then loses it and no longer reads it; applying the addition and the removal
+  allocates nothing (allocation counter); the 16 slots per kind are never
+  grown, an addition beyond them is handed back, and removed receivers return
+  to the main thread to be freed.
+- Popup DOM-fake test (`node crates/ravet-webview/web/io-settings.test.js`):
+  MIDI lists stay locked while running without `live_midi`, stay editable with
+  it while device, rate and channel controls stay locked, each change sends one
+  `midi` action with the whole selection and is still saved, and nothing is
+  sent when stopped.
+- `ravet-mpe-synth --check-live-midi` (hidden window): starts the internal
+  clock with no MIDI input, connects a CoreMIDI virtual source while it runs
+  (status reports MIDI 2.0 input, Start stays disabled), disconnects it, then
+  stops. `--check`, `--check-clock` and `--check-ump` still pass.
+- Not done: changing outputs while running has no end-to-end test with a real
+  port (the swap happens on the sender thread); no hardware MIDI device; no
+  Windows or Linux build or run.
+
 <a id="standalone-midi2"></a>
 
 ## Standalone runner: MIDI 2.0 input, SysEx and f64 processing — 11 December 2026

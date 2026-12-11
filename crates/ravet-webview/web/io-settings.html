@@ -23,11 +23,11 @@
 </dialog>
 <script>
 (()=>{
- 'use strict';const get=id=>document.getElementById(id),dialog=get('io-settings');let io={},running=false,inventory='',starting=false,restored=false,acceptedMismatch='';
+ 'use strict';const get=id=>document.getElementById(id),dialog=get('io-settings');let io={},running=false,liveMidi=false,inventory='',starting=false,restored=false,acceptedMismatch='';
  const send=(action,extra={})=>{try{window.webkit.messageHandlers.ravet.postMessage({type:'action',action,...extra});return true}catch{get('settings-status').textContent='Native settings bridge unavailable';return false}};
  const chosen=id=>Array.from(get(id).querySelectorAll('input:checked'),n=>n.value);
  const select=(id,items,first)=>{const node=get(id),old=node.value;node.replaceChildren();if(first)node.add(new Option(first[1],first[0]));for(const item of items)node.add(new Option(item.name,String(item.id)));if(Array.from(node.options).some(o=>o.value===old))node.value=old;};
- function checks(id,items,selected){const root=get(id),old=new Set(chosen(id));root.replaceChildren();for(const [index,item] of items.entries()){const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.value=item.id;check.checked=old.size?old.has(String(item.id)):selected(index);check.disabled=running;label.append(check,document.createTextNode(item.name));root.append(label);}}
+ function checks(id,items,selected){const root=get(id),old=new Set(chosen(id));root.replaceChildren();for(const [index,item] of items.entries()){const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.value=item.id;check.checked=old.size?old.has(String(item.id)):selected(index);check.disabled=running&&!(liveMidi&&(id==='midi-inputs'||id==='midi-outputs'));label.append(check,document.createTextNode(item.name));root.append(label);}}
  const device=(direction)=>io[direction]?.find(d=>d.id===get(direction==='outputs'?'audio-output':'audio-input').value);
  function channels(id,count,prefix){const items=[];for(let n=0;n<count;n+=2)items.push({id:n,name:`${prefix} ${n+1}${n+1<count?' + '+(n+2):''}`});checks(id,items,i=>i===0);if(!items.length)get(id).textContent='No active device.';}
  function buffers(){const out=device('outputs'),rate=Number(get('sample-rate').value),old=get('buffer-size').value;get('buffer-size').replaceChildren();get('buffer-size').add(new Option('Device default','0'));for(const frames of out?.buffers||[])get('buffer-size').add(new Option(`${frames} samples (${(1000*frames/rate).toFixed(1)} ms)`,String(frames)));if(Array.from(get('buffer-size').options).some(o=>o.value===old))get('buffer-size').value=old;}
@@ -43,16 +43,17 @@
  window.ravetRestoreSettings=saved=>{window.ravetSavedSettings=saved;restore(saved)};
  get('audio-output').onchange=()=>{get('output-channels').replaceChildren();configuration(true);save()};get('audio-input').onchange=()=>{get('input-channels').replaceChildren();configuration();save()};get('sample-rate').onchange=()=>{buffers();save()};
  for(const id of ['buffer-size','output-channels','input-channels','midi-inputs','midi-outputs'])get(id).addEventListener('change',save);
+ for(const id of ['midi-inputs','midi-outputs'])get(id).addEventListener('change',()=>{if(running&&liveMidi)send('midi',{midis:chosen('midi-inputs'),midi_outputs:chosen('midi-outputs')})});
  window.ravetOpenSettings=()=>{if(typeof window.ravetSettingsWillOpen==='function')window.ravetSettingsWillOpen();if(!dialog.open)dialog.showModal();return true};
  get('close-settings').onclick=()=>dialog.close();dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()}});
  window.ravetStartAudio=()=>{if(!get('audio-output').value){window.ravetOpenSettings();return true}save();starting=send('start',selection());return starting};get('start').onclick=window.ravetStartAudio;
  get('stop').onclick=()=>send('stop');get('refresh').onclick=()=>send('refresh');
  get('use-actual-rate').onclick=()=>{const actual=get('use-actual-rate').dataset.rate;if(running||!actual)return;get('sample-rate').value=actual;buffers();save();acceptedMismatch=get('use-actual-rate').dataset.mismatch;get('use-actual-rate').hidden=true;};
  window.ravetUpdateSettings=state=>{
-  if(!state?.io)return;io=state.io;running=Boolean(state.running);const audio=io.audio!==false,input=io.input!==false,midi=io.midi!==false;
+  if(!state?.io)return;io=state.io;running=Boolean(state.running);liveMidi=Boolean(state.live_midi);const audio=io.audio!==false,input=io.input!==false,midi=io.midi!==false;
   get('io-audio-fields').hidden=!audio;get('input-device-row').hidden=!audio||!input||!io.inputs?.length;get('midi-inputs-row').hidden=!midi||!io.midis?.length;get('midi-outputs-row').hidden=!midi||!io.midi_outputs?.length;get('io-unavailable').hidden=audio||midi;get('start').hidden=!audio;get('stop').hidden=!audio;
   const key=JSON.stringify(io);if(key!==inventory){inventory=key;select('audio-output',io.outputs||[],['','Choose an output…']);select('audio-input',io.inputs||[],['','No input']);checks('midi-inputs',io.midis||[],()=>false);checks('midi-outputs',io.midi_outputs||[],()=>false);configuration();restore(window.ravetSavedSettings);}
-  for(const node of dialog.querySelectorAll('select,input'))node.disabled=running;get('start').disabled=running;get('stop').disabled=!running;get('refresh').disabled=running;
+  for(const node of dialog.querySelectorAll('select,input'))node.disabled=running;if(running&&liveMidi)for(const id of ['midi-inputs','midi-outputs'])for(const node of get(id).querySelectorAll('input'))node.disabled=false;get('start').disabled=running;get('stop').disabled=!running;get('refresh').disabled=running;
   const mismatch=state.sample_rate_mismatch,actual=Number(mismatch?.actual),requested=Number(mismatch?.requested),retry=get('use-actual-rate');retry.hidden=true;retry.dataset.rate='';retry.dataset.mismatch='';
   const valid=mismatch&&Number.isInteger(actual)&&actual>0&&Number.isInteger(requested)&&requested>0&&(mismatch.direction==='input'||mismatch.direction==='output')&&mismatch.device===get(mismatch.direction==='input'?'audio-input':'audio-output').value;
   if(valid&&!running){const appliesToOutput=mismatch.device===get('audio-output').value;const mismatchKey=JSON.stringify(mismatch);retry.hidden=!appliesToOutput||mismatchKey===acceptedMismatch;retry.dataset.mismatch=mismatchKey;retry.disabled=!Array.from(get('sample-rate').options).some(o=>o.value===String(actual));retry.textContent=`Use device rate (${actual} Hz)`;retry.dataset.rate=String(actual);}

@@ -1727,6 +1727,7 @@ dependencies = [
  "ravet-native",
  "ravet-native-dsp",
  "ravet-webview",
+ "rtrb",
  "serde_json",
  "sha2",
 ]

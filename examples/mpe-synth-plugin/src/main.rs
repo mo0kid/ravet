@@ -6,8 +6,9 @@
 //! (macOS) does that with a CoreMIDI virtual source selected as MIDI input and
 //! checks that the runner connected it as MIDI 2.0 (UMP) input, as it does for
 //! this `Expressive` product. `--check-clock` starts and stops the internal
-//! clock (no audio device). `--internal-clock` runs the application with the
-//! internal clock offered in the popup.
+//! clock (no audio device). `--check-live-midi` (macOS) connects and
+//! disconnects a CoreMIDI virtual source while the clock runs. `--internal-clock`
+//! runs the application with the internal clock offered in the popup.
 use ravet_mpe_synth_plugin::MpeSynthPlugin;
 use ravet_plugin::standalone::{RunnerOptions, check_hidden, check_hidden_with, clock, run};
 use std::time::Duration;
@@ -109,6 +110,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         println!(
             "PASS standalone runner: started and stopped the internal clock (hidden, no device)"
+        );
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|argument| argument == "--check-live-midi") {
+        // Starts the internal clock without MIDI input, then connects and
+        // disconnects a CoreMIDI virtual source while it keeps running.
+        use ravet_plugin::standalone::midi_device::midir::{self, os::unix::VirtualOutput};
+        let name = format!("RAVET MPE Synth live source {}", std::process::id());
+        let source = midir::MidiOutput::new(&name)?.create_virtual(&name)?;
+        let id = ravet_plugin::standalone::midi_device::input_ports()?
+            .into_iter()
+            .find(|port| port.name.contains(&name))
+            .ok_or("the virtual source is not listed")?
+            .id;
+        let toggle = |checked: bool| {
+            format!(
+                "(() => {{ const c = [...document.querySelectorAll('#midi-inputs input')].find(i => i.value === {id:?}); \
+                  if (!c || c.disabled) return false; c.checked = {checked}; \
+                  c.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()"
+            )
+        };
+        let (connect, disconnect) = (toggle(true), toggle(false));
+        let options = RunnerOptions {
+            internal_clock: true,
+            ..RunnerOptions::default()
+        };
+        check_hidden_with::<MpeSynthPlugin>(
+            options,
+            &[
+                &format!(
+                    "Array.from(document.getElementById('audio-output').options).some(o => o.value === '{}')",
+                    clock::CLOCK_OUTPUT_ID
+                ),
+                &format!(
+                    "(() => {{ const o = document.getElementById('audio-output'); o.value = '{}'; \
+                      o.dispatchEvent(new Event('change')); return true; }})()",
+                    clock::CLOCK_OUTPUT_ID
+                ),
+                "document.getElementById('output-channels').querySelectorAll('input:checked').length >= 1",
+                "(document.getElementById('start').click(), true)",
+                "document.getElementById('settings-status').textContent.includes('internal clock') && \
+                 !document.getElementById('settings-status').textContent.includes('MIDI')",
+                &connect,
+                "document.getElementById('settings-status').textContent.endsWith('MIDI 2.0 input') && \
+                 document.getElementById('start').disabled",
+                &disconnect,
+                "document.getElementById('settings-status').textContent.endsWith('no audio output')",
+                "(document.getElementById('stop').click(), true)",
+                "document.getElementById('settings-status').textContent === 'Stopped'",
+            ],
+            Duration::from_secs(20),
+        )?;
+        drop(source);
+        println!(
+            "PASS standalone runner: MIDI input connected and disconnected while running (hidden)"
         );
         return Ok(());
     }

@@ -98,6 +98,7 @@ use std::{
 };
 
 pub mod clock;
+mod live_midi;
 use clock::{
     CLOCK_BUFFERS, CLOCK_DEFAULT_BUFFER, CLOCK_OUTPUT_ID, CLOCK_RATES, ClockConfig, ClockStream,
 };
@@ -357,21 +358,8 @@ impl StartRequest {
                 Some(_) => Err("Too many channel pairs".into()),
             }
         };
-        let ports = |key: &str| -> Result<Vec<String>, Error> {
-            let mut ids = Vec::new();
-            for id in message[key].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                let id = id.as_str().ok_or("Invalid MIDI port ID")?;
-                if !ids.iter().any(|known: &String| known == id) {
-                    ids.push(id.to_owned());
-                }
-            }
-            if ids.len() > MAXIMUM_MIDI_INPUTS {
-                return Err("Select at most 16 MIDI ports in each direction".into());
-            }
-            Ok(ids)
-        };
-        let midis = ports("midis")?;
-        let midi_outputs = ports("midi_outputs")?;
+        let midis = midi_port_ids(message, "midis")?;
+        let midi_outputs = midi_port_ids(message, "midi_outputs")?;
         Ok(Self {
             output,
             input,
@@ -383,6 +371,21 @@ impl StartRequest {
             midi_outputs,
         })
     }
+}
+
+/// The distinct MIDI port IDs under `key` of a `start` or `midi` action.
+fn midi_port_ids(message: &Value, key: &str) -> Result<Vec<String>, Error> {
+    let mut ids = Vec::new();
+    for id in message[key].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let id = id.as_str().ok_or("Invalid MIDI port ID")?;
+        if !ids.iter().any(|known: &String| known == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.len() > MAXIMUM_MIDI_INPUTS {
+        return Err("Select at most 16 MIDI ports in each direction".into());
+    }
+    Ok(ids)
 }
 
 /// The internal clock's configuration for a start request, or `None` when the
@@ -612,9 +615,9 @@ impl<P: PluginExport> EditorTarget for Arc<RunnerShared<P>> {
 pub struct Engine<P: PluginExport, K: StandaloneKernel<P::Processor> = Kernel<0>> {
     shared: Arc<RunnerShared<P>>,
     processor: Wrapped<P::Processor>,
-    midi: Vec<MidiReceiver>,
-    /// MIDI 2.0 protocol inputs from native UMP backends.
-    ump: Vec<UmpReceiver>,
+    /// MIDI 1 and MIDI 2.0 (UMP) inputs, which the session may change while
+    /// the stream runs.
+    midi_inputs: live_midi::EngineInputs,
     /// The product declares SysEx ([`crate::Product::with_sysex`]).
     sysex: bool,
     model: NoteModel,
@@ -683,8 +686,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
         Ok(Self {
             shared,
             processor,
-            midi,
-            ump: Vec::new(),
+            midi_inputs: live_midi::EngineInputs::new(midi),
             sysex,
             model,
             midi_out,
@@ -705,8 +707,13 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
     /// Their packets go through [`midi::route_ump`] and the product's note
     /// model conversion, placed at their arrival offsets like MIDI 1 input.
     pub fn with_ump_inputs(mut self, ump: Vec<UmpReceiver>) -> Self {
-        self.ump = ump;
+        self.midi_inputs.set_ump(ump);
         self
+    }
+    /// The session's handle for adding and removing inputs while the stream
+    /// runs; taken before the engine moves to its stream.
+    fn input_control(&mut self) -> live_midi::InputControl {
+        self.midi_inputs.control()
     }
     /// MIDI input that could not be delivered: packets that are neither short
     /// messages nor (for products declaring SysEx) SysEx, UMP the product
@@ -760,7 +767,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
             }
         };
         let mut count = start;
-        for receiver in &mut self.midi {
+        self.midi_inputs.apply();
+        for (_, receiver) in &mut self.midi_inputs.midi {
             while let Some(packet) = receiver.pop() {
                 let offset = offset_of(packet.received());
                 let bytes = packet.as_bytes();
@@ -804,7 +812,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
                 );
             }
         }
-        for receiver in &mut self.ump {
+        for (_, receiver) in &mut self.midi_inputs.ump {
             while let Some((record, received)) = receiver.pop_received() {
                 match midi::route_ump(record.packet, self.model, self.sysex) {
                     UmpRoute::Deliver(data) if count < self.events.len() => {
@@ -1018,8 +1026,15 @@ struct Session<P: PluginExport, K> {
     status: String,
     mismatch: Option<Value>,
     stream: Option<Stream>,
-    midi: Vec<MidiInputStream>,
-    ump: Vec<UmpConnection>,
+    /// Open MIDI inputs, by port ID, with the engine's key for each.
+    midi_inputs: Vec<OpenInput>,
+    /// The running engine's input queues, for changes while it runs.
+    input_control: Option<live_midi::InputControl>,
+    next_input_key: u32,
+    /// The selected MIDI outputs, while running.
+    midi_outputs: Vec<String>,
+    /// Status of the running stream, before the MIDI summary.
+    running_status: String,
     sender: Option<MidiSender>,
     /// Offer the internal clock ([`RunnerOptions::internal_clock`]).
     clock: bool,
@@ -1036,8 +1051,11 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             status: String::new(),
             mismatch: None,
             stream: None,
-            midi: Vec::new(),
-            ump: Vec::new(),
+            midi_inputs: Vec::new(),
+            input_control: None,
+            next_input_key: live_midi::FIRST_LIVE_KEY,
+            midi_outputs: Vec::new(),
+            running_status: String::new(),
             sender: None,
             clock,
             dirty: true,
@@ -1094,7 +1112,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         };
         match self.open(&request) {
             Ok(stream) => {
-                self.status = match &stream {
+                self.running_status = match &stream {
                     Stream::Clock(clock) => format!(
                         "Running · {} Hz · {} frames · internal clock, no audio output",
                         request.sample_rate,
@@ -1103,13 +1121,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
                     _ => format!("Running · {} Hz", request.sample_rate),
                 };
                 self.stream = Some(stream);
-                let midi = match (self.ump.is_empty(), self.midi.is_empty()) {
-                    (false, true) => " · MIDI 2.0 input",
-                    (false, false) => " · MIDI 2.0 and MIDI 1 input",
-                    (true, false) => " · MIDI 1 input",
-                    (true, true) => "",
-                };
-                self.status.push_str(midi);
+                self.midi_outputs = request.midi_outputs.clone();
+                self.status = self.running_status();
             }
             Err(error) => {
                 self.close_midi();
@@ -1121,33 +1134,162 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
     }
     /// Disconnect MIDI inputs and stop the sender, after the stream stopped.
     fn close_midi(&mut self) {
-        for midi in self.midi.drain(..) {
-            drop(midi.close());
+        for input in self.midi_inputs.drain(..) {
+            input.close();
         }
-        self.ump.clear();
+        self.input_control = None;
+        self.next_input_key = live_midi::FIRST_LIVE_KEY;
+        self.midi_outputs.clear();
         if let Some(sender) = self.sender.take() {
             sender.stop();
         }
     }
     /// Connect the selected MIDI inputs: as MIDI 2.0 UMP where the product's
     /// note model asks for it and the platform has a UMP backend, else MIDI 1.
+    /// The engine's keys follow [`live_midi::EngineInputs`]: MIDI 1 inputs in
+    /// order from 0, UMP inputs from [`live_midi::UMP_KEYS`].
     fn open_midi(
         &mut self,
         ids: &[String],
     ) -> Result<(Vec<MidiReceiver>, Vec<UmpReceiver>), Error> {
-        let ump = midi::wants_ump(self.shared.product.product().note_model());
         let (mut receivers, mut packets) = (Vec::new(), Vec::new());
         for id in ids {
-            if ump && let Ok((connection, receiver)) = midi::open_ump_input(id) {
-                self.ump.push(connection);
-                packets.push(receiver);
-                continue;
-            }
-            let (stream, receiver) = ravet_midi_device::open_input(id, MIDI_CAPACITY)?;
-            self.midi.push(stream);
-            receivers.push(receiver);
+            let (connection, input) = self.open_midi_input(id)?;
+            let key = match input {
+                live_midi::Input::Midi(receiver) => {
+                    receivers.push(receiver);
+                    receivers.len() as u32 - 1
+                }
+                live_midi::Input::Ump(receiver) => {
+                    packets.push(receiver);
+                    live_midi::UMP_KEYS + packets.len() as u32 - 1
+                }
+            };
+            self.midi_inputs.push(OpenInput {
+                id: id.clone(),
+                key,
+                connection,
+            });
         }
         Ok((receivers, packets))
+    }
+    /// Connect one MIDI input, as UMP where the product wants it and the
+    /// platform allows, else MIDI 1.
+    fn open_midi_input(&self, id: &str) -> Result<(InputConnection, live_midi::Input), Error> {
+        if midi::wants_ump(self.shared.product.product().note_model())
+            && let Ok((connection, receiver)) = midi::open_ump_input(id)
+        {
+            return Ok((
+                InputConnection::Ump(connection),
+                live_midi::Input::Ump(receiver),
+            ));
+        }
+        let (stream, receiver) = ravet_midi_device::open_input(id, MIDI_CAPACITY)?;
+        Ok((
+            InputConnection::Midi(stream),
+            live_midi::Input::Midi(receiver),
+        ))
+    }
+    /// The running status with the MIDI input summary.
+    fn running_status(&self) -> String {
+        let ump = self
+            .midi_inputs
+            .iter()
+            .filter(|input| matches!(input.connection, InputConnection::Ump(_)))
+            .count();
+        let midi = match (ump > 0, self.midi_inputs.len() > ump) {
+            (true, false) => " · MIDI 2.0 input",
+            (true, true) => " · MIDI 2.0 and MIDI 1 input",
+            (false, true) => " · MIDI 1 input",
+            (false, false) => "",
+        };
+        format!("{}{midi}", self.running_status)
+    }
+    /// The popup's `midi` action: change the MIDI inputs and outputs while the
+    /// stream runs, without stopping it. Inputs that stay selected keep their
+    /// connections; the engine picks up additions and removals at its next
+    /// block. A port that fails to open is reported and left unselected.
+    fn set_midi(&mut self, message: &Value) {
+        if self.stream.is_none() {
+            return;
+        }
+        self.dirty = true;
+        let (inputs, outputs) = match (
+            midi_port_ids(message, "midis"),
+            midi_port_ids(message, "midi_outputs"),
+        ) {
+            (Ok(inputs), Ok(outputs)) => (inputs, outputs),
+            (Err(error), _) | (_, Err(error)) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
+        let mut errors = Vec::new();
+        if let Some(mut control) = self.input_control.take() {
+            control.collect();
+            // Removals first, so their slots are free for additions.
+            let mut index = 0;
+            while index < self.midi_inputs.len() {
+                if inputs.contains(&self.midi_inputs[index].id) {
+                    index += 1;
+                    continue;
+                }
+                let input = self.midi_inputs.remove(index);
+                if control
+                    .send(live_midi::InputChange::Remove(input.key))
+                    .is_err()
+                {
+                    errors.push(format!("{}: busy, try again", input.id));
+                    self.midi_inputs.insert(index, input);
+                    index += 1;
+                    continue;
+                }
+                input.close();
+            }
+            for id in &inputs {
+                if self.midi_inputs.iter().any(|input| &input.id == id) {
+                    continue;
+                }
+                match self.open_midi_input(id) {
+                    Ok((connection, input)) => {
+                        let key = self.next_input_key;
+                        self.next_input_key += 1;
+                        match control.send(live_midi::InputChange::Add(key, input)) {
+                            Ok(()) => self.midi_inputs.push(OpenInput {
+                                id: id.clone(),
+                                key,
+                                connection,
+                            }),
+                            Err(_) => errors.push(format!("{id}: busy, try again")),
+                        }
+                    }
+                    Err(error) => errors.push(format!("{id}: {error}")),
+                }
+            }
+            self.input_control = Some(control);
+        }
+        if self.shared.product.product().notes().output
+            && outputs != self.midi_outputs
+            && let Some(sender) = &self.sender
+        {
+            let mut ports = Vec::new();
+            let mut opened = Vec::new();
+            for id in &outputs {
+                match ravet_midi_device::open_output(id) {
+                    Ok(port) => {
+                        ports.push(port);
+                        opened.push(id.clone());
+                    }
+                    Err(error) => errors.push(format!("{id}: {error}")),
+                }
+            }
+            sender.set_ports(ports);
+            self.midi_outputs = opened;
+        }
+        self.status = self.running_status();
+        if !errors.is_empty() {
+            self.status = format!("{} · could not change {}", self.status, errors.join("; "));
+        }
     }
     fn open(&mut self, request: &StartRequest) -> Result<Stream, Error> {
         let clock_channels = usize::from(self.clock_channels());
@@ -1163,6 +1305,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
                 midi_out,
             )?
             .with_ump_inputs(packets);
+            let mut engine = engine;
+            self.input_control = Some(engine.input_control());
             return Ok(Stream::Clock(ClockStream::start(engine, config)?));
         }
         let output = ravet_device::output_device(Some(&request.output))?
@@ -1199,9 +1343,10 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             .map(|c| selected_channels(&request.input_pairs, usize::from(c.channels())))
             .unwrap_or_default();
         let midi_out = self.open_midi_outputs(request)?;
-        let engine =
+        let mut engine =
             Engine::<P, K>::with_kernel(self.shared.clone(), outputs, inputs, receivers, midi_out)?
                 .with_ump_inputs(packets);
+        self.input_control = Some(engine.input_control());
         let stream = match (input, input_config) {
             (Some(device), Some(input_config)) => {
                 if input_config.sample_format() != cpal::SampleFormat::F32 {
@@ -1235,12 +1380,14 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         Ok(stream)
     }
     /// Open the selected MIDI outputs and their sender thread, when the
-    /// product has a note output; the engine's end of the queue.
+    /// product has a note output; the engine's end of the queue. The sender
+    /// runs even with no outputs selected, so outputs can be chosen while the
+    /// stream runs.
     fn open_midi_outputs(
         &mut self,
         request: &StartRequest,
     ) -> Result<Option<PreparedMidiInput>, Error> {
-        if !self.shared.product.product().notes().output || request.midi_outputs.is_empty() {
+        if !self.shared.product.product().notes().output {
             return Ok(None);
         }
         let mut ports = Vec::new();
@@ -1262,12 +1409,35 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         Some(
             json!({
                 "running": self.stream.is_some(),
+                "live_midi": true,
                 "status": self.status,
                 "sample_rate_mismatch": self.mismatch,
-                "io": self.inventory.to_json(input, notes.input, notes.output, "Stop audio to change settings."),
+                "io": self.inventory.to_json(input, notes.input, notes.output, "Stop audio to change audio settings; MIDI changes apply at once."),
             })
             .to_string(),
         )
+    }
+}
+
+/// An open MIDI input of the session.
+struct OpenInput {
+    id: String,
+    /// The engine's key for its receiver.
+    key: u32,
+    connection: InputConnection,
+}
+
+enum InputConnection {
+    Midi(MidiInputStream),
+    Ump(UmpConnection),
+}
+
+impl OpenInput {
+    fn close(self) {
+        match self.connection {
+            InputConnection::Midi(stream) => drop(stream.close()),
+            InputConnection::Ump(connection) => drop(connection),
+        }
     }
 }
 
@@ -1278,15 +1448,24 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
 struct MidiSender {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+    /// New output sets, swapped in by the sender thread.
+    ports: std::sync::mpsc::Sender<Vec<ravet_midi_device::MidiOutputStream>>,
 }
 
 impl MidiSender {
     fn start(mut ports: Vec<ravet_midi_device::MidiOutputStream>, mut queue: MidiReceiver) -> Self {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
+        let (sets, changes) =
+            std::sync::mpsc::channel::<Vec<ravet_midi_device::MidiOutputStream>>();
         let thread = std::thread::spawn(move || {
             loop {
                 let stopping = flag.load(std::sync::atomic::Ordering::Acquire);
+                while let Ok(set) = changes.try_recv() {
+                    for port in std::mem::replace(&mut ports, set) {
+                        port.close();
+                    }
+                }
                 while let Some(packet) = queue.pop() {
                     for port in &mut ports {
                         let _ = port.send(packet.as_bytes());
@@ -1301,7 +1480,15 @@ impl MidiSender {
                 port.close();
             }
         });
-        Self { stop, thread }
+        Self {
+            stop,
+            thread,
+            ports: sets,
+        }
+    }
+    /// Send generated MIDI to `ports` from now on; the previous ports close.
+    fn set_ports(&self, ports: Vec<ravet_midi_device::MidiOutputStream>) {
+        let _ = self.ports.send(ports);
     }
     fn stop(self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
@@ -1358,6 +1545,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>, E: Callbacks> Callbacks
                 Some("start") => session.start(&value),
                 Some("stop") => session.stop(),
                 Some("refresh") => session.refresh(),
+                Some("midi") => session.set_midi(&value),
                 _ => {}
             }
             return;

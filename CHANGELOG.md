@@ -21,6 +21,11 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- The standalone runner applies MIDI input and output changes from the
+  settings popup while audio runs, instead of requiring Stop. The popup keeps
+  its MIDI lists enabled while running when the consumer reports
+  `live_midi`, and sends a `midi` action. See
+  [plug-in export](docs/plugin-export.md#standalone-runner).
 - Plug-in products can keep per-instance state beside their parameters with
   `PluginExport::create_instance`, which returns an `Instance` (new traits
   `Instance`, `InstanceState` and `EditorSession`):

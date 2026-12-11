@@ -3584,6 +3584,16 @@ tests = ["crates/ravet-plugin/src/standalone/tests.rs", "crates/ravet-midi-devic
 docs = ["docs/plugin-export.md", "docs/midi.md", "docs/core-midi-ump.md", "docs/decisions/0309-standalone-midi2-sysex-precision.md", "docs/releases/0.2.0.md"]
 
 [[feature]]
+id = "standalone-live-midi"
+title = "Standalone MIDI changes while audio runs"
+status = "prototype"
+summary = "The generic standalone runner applies MIDI input and output changes from the settings popup without stopping the stream: the popup keeps its MIDI lists enabled while running when the consumer reports live_midi and sends a midi action with the whole selection; the engine takes input additions and removals at its next block through a wait-free queue into 16 reserved slots per kind (MIDI 1 and UMP), without allocating, and hands removed receivers back to the main thread; the MIDI sender thread swaps to the new output set."
+limits = "macOS arm64 evidence only: engine tests (input added and removed between blocks, allocation-free application, bounded slots), the popup DOM-fake test, and a hidden-window fixture that connects and disconnects a CoreMIDI virtual source while the internal clock runs. Output changes have no end-to-end test with a real port; no hardware MIDI device; Windows and Linux not built or run. Device, rate, buffer and channel changes still need Stop."
+sources = ["crates/ravet-plugin/src/standalone/live_midi.rs", "crates/ravet-plugin/src/standalone.rs", "crates/ravet-webview/web/io-settings.html"]
+tests = ["crates/ravet-plugin/src/standalone/tests.rs", "crates/ravet-webview/web/io-settings.test.js", "examples/mpe-synth-plugin/src/main.rs"]
+docs = ["docs/plugin-export.md", "docs/native-editor.md", "docs/releases/0.2.0.md"]
+
+[[feature]]
 id = "standalone-internal-clock"
 title = "Standalone processing without an audio device"
 status = "prototype"

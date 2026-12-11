@@ -35,7 +35,7 @@ editor = ["dep:ravet-webview"]
 # in a standalone window with the Audio/MIDI settings popup, audio through
 # ravet-device and MIDI through ravet-midi-device. MIDI 2.0 (UMP) input comes from CoreMIDI on macOS (ravet-core-midi) and the
 # ALSA sequencer on Linux (ravet-midi-device), with MIDI 1 elsewhere.
-standalone = ["editor", "dep:ravet-native-dsp", "dep:ravet-device", "dep:ravet-midi-device", "dep:ravet-core-midi"]
+standalone = ["editor", "dep:ravet-native-dsp", "dep:ravet-device", "dep:ravet-midi-device", "dep:ravet-core-midi", "dep:rtrb"]
 
 [dependencies]
 ravet-foundation.workspace = true
@@ -47,6 +47,7 @@ clack-extensions = { workspace = true, optional = true, features = ["clack-plugi
 ravet-webview = { workspace = true, optional = true }
 ravet-device = { workspace = true, optional = true }
 ravet-midi-device = { workspace = true, optional = true }
+rtrb = { version = "=0.4.0", optional = true }
 serde_json = "=1.0.151"
 sha2 = "=0.10.9"
 

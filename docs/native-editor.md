@@ -490,7 +490,7 @@ state (`running` boolean and `status` string):
     "inputs": [{"id":"input-id", "name":"Input", "channels":2}],
     "midis": [{"id":"midi-id", "name":"Keyboard"}],
     "midi_outputs": [{"id":"midi-out-id", "name":"Synth"}],
-    "note": "Stop audio to change settings."
+    "note": "Stop audio to change audio settings; MIDI changes apply at once."
   }
 }
 ```
@@ -514,6 +514,11 @@ The popup sends JSON actions through the ordinary `Callbacks::message` bridge:
 `buffer_size`, `output_pairs`, `input_pairs`, `midis` and `midi_outputs`. Pair arrays contain
 zero-based first-channel indices such as `[0,2]`; MIDI IDs remain strings.
 Device controls disable while running; a successful start closes the popup.
+When the consumer's state also has `"live_midi": true`, the MIDI input and
+output lists stay enabled while running, and each change sends
+`{"type":"action","action":"midi","midis":[...],"midi_outputs":[...]}` (the
+whole new selection) without stopping audio. The generic standalone runner
+sets it; consumers without the field keep MIDI locked while running.
 Failed starts retain it and show the consumer's status.
 A consumer may additionally supply a top-level snapshot field:
 
