@@ -441,7 +441,10 @@ rejects synchronous resize/policy reentry. `None` restores captured native user
 bounds without another size request. The [constraint guide](window-constraints.md)
 distinguishes native property/programmatic measurements from human drag and
 documents the exact-window fixture. The default window policy remains absent;
-the interactive grid workspace opts in.
+the interactive grid workspace opts in. Windows and Linux windows take the same
+policy; equal bounds make a fixed-size window there too, without a resize
+border or maximize button
+([fixed-size windows](window-constraints.md#fixed-size-windows)).
 
 On macOS, copied `StandaloneWindowState` distinguishes a hidden live window from
 monotonic close admission. `request_close()` uses the exact owned native action

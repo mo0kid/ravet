@@ -102,6 +102,18 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   times to sample offsets one block late.
 - `ravet-webview`: `StandaloneWindow::embed_with_assets`; the settings popup
   lists MIDI outputs (`io.midi_outputs`) and sends `midi_outputs` with Start.
+- Standalone runner: an opt-in internal clock (`RunnerOptions::internal_clock`)
+  for processing without an audio device. The popup lists "Internal clock (no
+  audio output)"; Start runs the product on `standalone::clock::ClockStream`,
+  so MIDI, meters and editor feedback work without a device. Also
+  `clock_request`, `DeviceSummary::internal_clock` and `check_hidden_with`. See
+  [decision 0310](docs/decisions/0310-standalone-headless.md).
+- `ravet-webview`: equal minimum and maximum content constraints make a
+  fixed-size window on Windows (no sizing border or maximize button) and Linux
+  (non-resizable GTK window) as on macOS, and a window not yet laid out
+  accepts constraints by fitting its creation size. The standalone runner now
+  fixes non-resizable editors' windows on every platform. See
+  [fixed-size windows](docs/window-constraints.md#fixed-size-windows).
 
 - An example MPE instrument, `examples/mpe-synth-plugin`, for host checks of the
   expressive note model. See [examples](docs/examples.md#mpe-sine-instrument).

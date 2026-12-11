@@ -354,8 +354,15 @@ impl StandaloneWindow {
         self.constraints.get()
     }
     /// Install explicit content min/max bounds and immediately fit current size.
-    /// Aspect incompatibility or unavailable current content rejects before any
-    /// native/Rust policy mutation. `None` restores the native user-resize min/max
+    /// Aspect incompatibility or a closed window rejects before any
+    /// native/Rust policy mutation. A live window not yet laid out (no
+    /// [`Self::content_size`]) fits its creation size instead.
+    ///
+    /// Equal minimum and maximum make a fixed-size window on every platform:
+    /// macOS keeps the content size fixed; Windows also removes the sizing
+    /// border and maximize button; Linux (GTK) also makes the window
+    /// non-resizable, which hides the maximize button. Clearing or widening
+    /// the policy restores them. `None` restores the native user-resize min/max
     /// captured at creation without requesting another content size. With no
     /// policy, the original unconstrained programmatic behavior is preserved.
     ///
@@ -368,7 +375,13 @@ impl StandaloneWindow {
         let Some(_operation) = self.begin_operation() else {
             return false;
         };
-        let Some((width, height)) = self.content_size() else {
+        // Before its first layout (a Linux window not yet shown, for example)
+        // a live window has no measured content; its creation size stands in.
+        let Some((width, height)) = self.content_size().or_else(|| {
+            self.state()
+                .filter(|state| !state.closed)
+                .map(|_| (self.options.width, self.options.height))
+        }) else {
             return false;
         };
         let (minimum_width, minimum_height, maximum_width, maximum_height, width, height) =

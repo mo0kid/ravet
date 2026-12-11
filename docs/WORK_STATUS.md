@@ -6,6 +6,56 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="standalone-headless"></a>
+
+## Standalone runner: internal clock and fixed windows — 11 December 2026
+
+Two standalone-runner items of the 0.2.0 plan
+([decision 0310](decisions/0310-standalone-headless.md),
+[guide](plugin-export.md#standalone-runner),
+[fixed-size windows](window-constraints.md#fixed-size-windows)): an opt-in
+internal clock that runs the product without an audio device, and fixed-size
+windows on Windows and Linux. Evidence, macOS arm64 only:
+
+- `cargo test -p ravet-plugin --features standalone` (57 unit tests pass, 6 of
+  them new runner tests): the clock schedule over 1,000 blocks of exactly
+  10 ms and a million blocks of 512 frames at 48 kHz ends on the exact
+  nanosecond (no drift); a block 8 blocks late catches up and a 5 s stall
+  restarts the schedule; configurations are bounded; 200 clock blocks through
+  the runner's `Engine` with a parameter edit and a MIDI note each allocate
+  nothing (`allocation-counter`); clock start actions are validated without
+  devices (off unless enabled, no audio input, listed rates and buffers only,
+  0 means 512, at least one output pair, device outputs passed through); the
+  clock's popup entry follows the `io.outputs` schema; and a real
+  `ClockStream` at 64 frames echoes a MIDI note in to the MIDI output queue
+  through the product, and runs 30 to 120 blocks in 100 ms (75 expected; loose
+  bounds for a loaded machine).
+- `examples/mpe-synth-plugin`, `ravet-mpe-synth --check-clock`: the real window,
+  hidden, lists the internal clock, starts it from the popup (status "Running ·
+  48000 Hz · 512 frames · internal clock, no audio output") and stops it.
+  `--check` and `--check-audio` (start and stop of this Mac's default output)
+  still pass.
+- `cargo test -p ravet-webview --test fixed_size_window` (new, main thread):
+  a fixed 700 x 500 policy installed before the first pump measures 700 x 500,
+  stays there after `set_size(1000, 800)`, and the window resizes to 900 x 700
+  after clearing the policy; hidden and with `RAVET_WINDOW_TESTS=visible`.
+- The macOS window fixtures still pass after the pre-layout change to
+  `set_content_constraints`: `scripts/check-window-constraints.py`,
+  `scripts/check-window-lifecycle.py` and `scripts/check-native-semantics.py`.
+  They had stopped compiling when `embed_with_assets` was added (their
+  path-included `standalone.rs` needs `crate::Asset`); their re-exports now
+  include it.
+- The popup's DOM-fake test passes unchanged (the clock is an ordinary output
+  entry, so the popup needed no change).
+
+Not done: the Windows (`StandaloneWindowWindows.cpp`: sizing border, maximize
+button and maximized size) and Linux (`StandaloneWindowLinux.cpp`,
+`RavetGtk.h`: non-resizable GTK window) changes have not been compiled or run:
+the Linux build machine did not answer on the network during this work, so
+there is no cargo-xwin or Linux build, and no Linux window run. The clock has
+not run on Windows or Linux, no MIDI hardware was connected, and no human drag
+of a fixed window was tried on any platform.
+
 <a id="plugin-sysex"></a>
 
 ## SysEx in the generic exports, and LV2 layouts — 11 December 2026

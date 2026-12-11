@@ -33,11 +33,25 @@ double scaleOf(HWND hwnd) {
     return (dpi ? dpi : 96) / 96.0;
 }
 DWORD style() { return WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN; }
+// The window's current style: a fixed-size window has no sizing border.
+DWORD styleOf(const Window& w) { return w.hwnd ? DWORD(GetWindowLongW(w.hwnd, GWL_STYLE)) : style(); }
 // Outer window size for a client size in physical pixels.
 SIZE frameFor(const Window& w, int width, int height) {
     RECT rect{0, 0, width, height};
-    AdjustWindowRectEx(&rect, style(), w.settings, 0);
+    AdjustWindowRectEx(&rect, styleOf(w), w.settings, 0);
     return {rect.right - rect.left, rect.bottom - rect.top};
+}
+// Equal minimum and maximum content sizes make a fixed-size window: no sizing
+// border and no maximize button (so neither dragging, snapping nor
+// maximizing changes it). Other policies restore both.
+void applyFixed(Window& w) {
+    bool fixed = w.maximumWidth > 0 && w.minimumWidth == w.maximumWidth && w.minimumHeight == w.maximumHeight;
+    DWORD current = styleOf(w), resizing = WS_THICKFRAME | WS_MAXIMIZEBOX;
+    DWORD wanted = fixed ? current & ~resizing : current | resizing;
+    if (wanted == current) return;
+    if (fixed && IsZoomed(w.hwnd)) ShowWindow(w.hwnd, SW_RESTORE);
+    SetWindowLongW(w.hwnd, GWL_STYLE, LONG(wanted));
+    SetWindowPos(w.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 void fitView(Window& w) {
     if (!w.view) return;
@@ -77,6 +91,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) noexc
         if (w->maximumWidth > 0) {
             SIZE maximum = frameFor(*w, int(std::lround(w->maximumWidth * scale)), int(std::lround(w->maximumHeight * scale)));
             info->ptMaxTrackSize = {maximum.cx, maximum.cy};
+            info->ptMaxSize = {maximum.cx, maximum.cy};
         }
         return 0;
     }
@@ -256,11 +271,17 @@ extern "C" bool ravet_standalone_content_constraints(void* handle, bool enabled,
         w->minimumHeight = minHeight;
         w->maximumWidth = maxWidth;
         w->maximumHeight = maxHeight;
+        applyFixed(*w);
         return ravet_standalone_set_size(handle, width, height);
     }
     w->minimumWidth = w->originalMinimumWidth;
     w->minimumHeight = w->originalMinimumHeight;
     w->maximumWidth = w->maximumHeight = 0;
+    // Restoring the sizing border keeps the content size.
+    double contentWidth = 0, contentHeight = 0;
+    bool measured = ravet_standalone_content_size(handle, &contentWidth, &contentHeight);
+    applyFixed(*w);
+    if (measured) ravet_standalone_set_size(handle, contentWidth, contentHeight);
     return true;
 }
 extern "C" bool ravet_standalone_state(void* handle, bool* closed, bool* visible, bool* key, bool* miniaturized) {

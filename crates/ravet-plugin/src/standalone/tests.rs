@@ -248,3 +248,186 @@ fn generated_midi_reaches_the_output_queue() {
     );
     assert!(sent.pop().is_none());
 }
+
+// ---- The internal clock ----------------------------------------------------
+
+#[test]
+fn the_clock_schedule_does_not_drift_and_resyncs_after_stalls() {
+    use clock::{BlockSchedule, MAXIMUM_LAG_BLOCKS};
+    // 441 frames at 44.1 kHz: exactly 10 ms per block.
+    let config = ClockConfig::new(44100, 441, 2).unwrap();
+    assert_eq!(config.period(), Duration::from_millis(10));
+    let start = Instant::now();
+    let mut schedule = BlockSchedule::new(start, config);
+    assert_eq!(schedule.deadline(), start);
+    for block in 1..=1000u64 {
+        let deadline = schedule.deadline();
+        schedule.advance(deadline);
+        assert_eq!(
+            schedule.deadline() - start,
+            Duration::from_millis(10 * block)
+        );
+    }
+    // 512 frames at 48 kHz is 10.666... ms: deadlines come from the block
+    // count, so rounding does not accumulate (a million blocks, to the ns).
+    let config = ClockConfig::new(48000, 512, 2).unwrap();
+    let mut schedule = BlockSchedule::new(start, config);
+    for _ in 0..1_000_000 {
+        let deadline = schedule.deadline();
+        schedule.advance(deadline);
+    }
+    assert_eq!(
+        schedule.deadline() - start,
+        Duration::from_nanos(512_000_000 * 1_000_000_000 / 48000)
+    );
+    // A late block within the lag limit catches up; a longer stall restarts.
+    let config = ClockConfig::new(48000, 480, 2).unwrap();
+    let mut schedule = BlockSchedule::new(start, config);
+    schedule.advance(start + Duration::from_millis(10 * MAXIMUM_LAG_BLOCKS));
+    assert_eq!(schedule.deadline(), start + Duration::from_millis(10));
+    assert_eq!(schedule.resyncs(), 0);
+    let stalled = start + Duration::from_secs(5);
+    schedule.advance(stalled);
+    assert_eq!((schedule.deadline(), schedule.resyncs()), (stalled, 1));
+}
+
+#[test]
+fn clock_configurations_are_bounded() {
+    assert!(ClockConfig::new(48000, 512, 2).is_ok());
+    for (rate, frames, channels) in [
+        (4000, 512, 2),
+        (48000, 0, 2),
+        (48000, 8192, 2),
+        (48000, 64, 0),
+    ] {
+        assert!(ClockConfig::new(rate, frames, channels).is_err());
+    }
+}
+
+#[test]
+fn clock_blocks_allocate_nothing() {
+    let shared = RunnerShared::<LevelPlugin>::new().unwrap();
+    let (mut producer, receiver) = PreparedMidiInput::new(64).unwrap();
+    let engine = Engine::new(shared.clone(), vec![0, 1], Vec::new(), vec![receiver], None).unwrap();
+    let config = ClockConfig::new(48000, 256, 2).unwrap();
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 256).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 256];
+    let mut schedule = clock::BlockSchedule::new(Instant::now(), config);
+    // The first block delivers every parameter value.
+    clock::tick(&mut output, &mut buffer, &mut schedule, Instant::now());
+    // The test product records its events; give it room first.
+    SEEN.with_borrow_mut(|seen| {
+        seen.clear();
+        seen.reserve(1024);
+    });
+    let measured = allocation_counter::measure(|| {
+        for block in 0..200u8 {
+            shared.parameters().set(0, f32::from(block) / 255.0);
+            producer.capture_received(0, &[0x90, block & 0x7f, 100], Instant::now());
+            let now = schedule.deadline();
+            clock::tick(&mut output, &mut buffer, &mut schedule, now);
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+    assert_eq!(buffer[0], 199.0 / 255.0);
+}
+
+#[test]
+fn start_requests_for_the_internal_clock_are_validated() {
+    let start = |extra: Value| {
+        let mut message = json!({
+            "type": "action", "action": "start", "output": clock::CLOCK_OUTPUT_ID,
+            "input": "", "sample_rate": 48000, "buffer_size": 0, "output_pairs": [0],
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        StartRequest::parse(&message).unwrap()
+    };
+    let config = clock_request(&start(json!({})), true, 2).unwrap().unwrap();
+    assert_eq!(
+        (config.sample_rate(), config.frames(), config.channels()),
+        (48000, 512, 2)
+    );
+    let config = clock_request(
+        &start(json!({"buffer_size": 64, "sample_rate": 96000})),
+        true,
+        4,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (config.sample_rate(), config.frames(), config.channels()),
+        (96000, 64, 4)
+    );
+    // Off unless the application enables it.
+    assert!(clock_request(&start(json!({})), false, 2).is_err());
+    for bad in [
+        json!({"input": "mic"}),
+        json!({"sample_rate": 32000}),
+        json!({"buffer_size": 100}),
+        json!({"output_pairs": []}),
+    ] {
+        assert!(
+            clock_request(&start(bad.clone()), true, 2).is_err(),
+            "{bad}"
+        );
+    }
+    // A device output is not the clock's business.
+    assert_eq!(
+        clock_request(&start(json!({"output": "speakers"})), true, 2).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn the_internal_clock_is_listed_as_an_output() {
+    let inventory = IoInventory {
+        outputs: vec![DeviceSummary::internal_clock(2)],
+        ..IoInventory::default()
+    };
+    let io = inventory.to_json(false, true, false, "");
+    let clock = &io["outputs"][0];
+    assert_eq!(clock["id"], clock::CLOCK_OUTPUT_ID);
+    assert_eq!(clock["nominal_rate"], 48000);
+    assert_eq!(clock["rates"], json!([44100, 48000, 88200, 96000]));
+    assert_eq!(clock["buffers"].as_array().map(Vec::len), Some(8));
+}
+
+#[test]
+fn a_clock_stream_runs_midi_through_the_product_without_a_device() {
+    struct Echo;
+    impl PluginExport for Echo {
+        type Processor = Level;
+        const PRODUCT: Product<'static> = LevelPlugin::PRODUCT.with_notes(NotePorts {
+            input: true,
+            output: true,
+        });
+        fn create() -> Level {
+            Level::default()
+        }
+    }
+    let shared = RunnerShared::<Echo>::new().unwrap();
+    let (mut input, receiver) = PreparedMidiInput::new(8).unwrap();
+    let (queue, mut sent) = PreparedMidiInput::new(8).unwrap();
+    let engine = Engine::new(shared, vec![0, 1], Vec::new(), vec![receiver], Some(queue)).unwrap();
+    // 64 frames at 48 kHz: a block every 1.33 ms.
+    let stream = ClockStream::start(engine, ClockConfig::new(48000, 64, 2).unwrap()).unwrap();
+    input.capture_received(0, &[0x92, 67, 80], Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut echoed = None;
+    while echoed.is_none() && Instant::now() < deadline {
+        echoed = sent.pop().map(|packet| packet.as_bytes().to_vec());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(echoed, Some(vec![0x92, 67, 80]));
+    // The clock keeps its rate: about 75 blocks in 100 ms (loose bounds for
+    // a loaded test machine).
+    let before = stream.statistics();
+    std::thread::sleep(Duration::from_millis(100));
+    let after = stream.statistics();
+    let blocks = after.blocks - before.blocks;
+    assert!((30..=120).contains(&blocks), "{blocks} blocks in 100 ms");
+    assert_eq!(after.frames, after.blocks * 64);
+    stream.stop();
+}

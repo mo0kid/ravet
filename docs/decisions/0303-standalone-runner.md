@@ -84,3 +84,6 @@ bridge.
 - Auxiliary buses are refused at Start; generated MIDI loses its offsets.
 - File dialogs, headless processing without a window, and Windows/Linux runs
   remain open.
+- Update, 11 December 2026: [decision 0310](0310-standalone-headless.md) adds
+  an opt-in internal clock for processing without an audio device, and fixed
+  windows on Windows and Linux.

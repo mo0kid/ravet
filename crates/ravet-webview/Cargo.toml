@@ -24,3 +24,9 @@ pkg-config = "=0.3.34"
 
 [lints.rust]
 unsafe_code = "deny"
+
+# Main-thread window fixture; see the file for its visible mode.
+[[test]]
+name = "fixed_size_window"
+path = "tests/fixed_size_window.rs"
+harness = false
