@@ -241,3 +241,7 @@ extern "C" bool ravet_standalone_request_close(void* handle) {
     while (!w->closed && g_main_context_iteration(nullptr, FALSE)) {}
     return w->closed;
 }
+extern "C" void* ravet_standalone_dialog_parent(void* handle) {
+    auto* w = live(handle);
+    return w ? w->window : nullptr;
+}

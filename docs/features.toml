@@ -2312,13 +2312,13 @@ docs = ["docs/surface-drawing.md", "docs/decisions/0094-single-line-bidi.md", "L
 
 [[feature]]
 id = "native-file-dialog"
-title = "Generic native open-file chooser"
+title = "Native file dialogs with a Rust binding"
 status = "prototype"
-summary = "An explicit surface open-file API owns its completion callback, supports a native parent and extension filter, and returns cancellation without any product file policy."
-limits = "UI thread after toolkit initialization; Cocoa/GTK asynchronous, Windows modal. macOS owned-window cancellation probe and Linux compile evidence; Windows and actual Linux chooser runtime unvalidated. One file; no save/folder/multi-selection or Rust binding."
-sources = ["crates/ravet-surface/native/RavetFileDialog.h", "crates/ravet-surface/native/RavetFileDialog.mm", "crates/ravet-surface/native/RavetFileDialogWindows.cpp", "crates/ravet-surface/native/RavetFileDialogLinux.cpp", "crates/ravet-surface/native/CMakeLists.txt"]
-tests = ["crates/ravet-surface/native/tests/file-dialog.mm"]
-docs = ["docs/runtime-services.md", "docs/native-editor.md", "docs/decisions/0020-rust-runtime-services.md"]
+summary = "ravet-webview's FileDialog opens native open, multiple-open, save and folder dialogs with extension filters, a suggested save name and an initial folder, unparented or attached to a standalone window or embedded editor, and completes exactly once later on the UI thread; editor pages can request one through a validated message and receive a formatted reply. C++ and C forms share the native code."
+limits = "UI thread only; completion runs from the UI event loop, never inside the call (Windows defers its modal dialog with a thread timer). macOS combines all filters into one allowed set; embedded Linux editors are unparented; no XDG portal, accessory views or Wayland-native parenting. A completion never reached is leaked. Evidence: macOS arm64 programmatic sheet fixtures (open, open-multiple, folder, save accepted, owner dropped with a sheet open); Windows dialog probe run under Wine 10.14 on macOS from a mingw build (save accepted, open-multiple and folder cancelled); Linux dialog type-checked against GTK 3 headers and the Rust crate type-checked for Windows and Linux targets. Not shown on real Windows or Linux, and nobody has used the dialogs by hand."
+sources = ["crates/ravet-webview/src/file_dialog.rs", "crates/ravet-webview/src/native.rs", "crates/ravet-webview/src/standalone.rs", "crates/ravet-webview/build.rs", "crates/ravet-surface/native/RavetFileDialog.h", "crates/ravet-surface/native/RavetFileDialog.mm", "crates/ravet-surface/native/RavetFileDialogAbi.cpp", "crates/ravet-surface/native/RavetFileDialogWindows.cpp", "crates/ravet-surface/native/RavetFileDialogLinux.cpp", "crates/ravet-surface/native/RavetGtk.h", "crates/ravet-surface/native/CMakeLists.txt"]
+tests = ["crates/ravet-webview/src/file_dialog.rs", "crates/ravet-surface/native/tests/file-dialog.mm", "crates/ravet-surface/native/tests/file-dialog-windows.cpp", "crates/ravet-webview/native/tests/window-lifecycle.rs", "crates/ravet-webview/native/tests/window-lifecycle-owner.mm", "scripts/check-window-lifecycle.py"]
+docs = ["docs/native-editor.md", "docs/runtime-services.md", "docs/decisions/0306-file-dialogs.md", "docs/decisions/0020-rust-runtime-services.md"]
 
 [[feature]]
 id = "clap-editor-control"

@@ -1,5 +1,9 @@
 #[path = "../../src/accessibility.rs"]
 pub mod accessibility;
+#[allow(dead_code)]
+#[path = "../../src/file_dialog.rs"]
+pub mod file_dialog;
+pub use file_dialog::{FileDialog, FileDialogError, FileDialogResult};
 #[path = "../../src/native.rs"]
 mod native;
 pub use native::{Asset, Callbacks, WebView, WebViewError, is_main_thread, pump};

@@ -299,3 +299,7 @@ extern "C" bool ravet_standalone_request_close(void* handle) {
     if (!w->closed) SendMessageW(w->hwnd, WM_CLOSE, 0, 0);
     return w->closed;
 }
+extern "C" void* ravet_standalone_dialog_parent(void* handle) {
+    auto* w = live(handle);
+    return w ? w->hwnd : nullptr;
+}

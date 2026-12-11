@@ -24,6 +24,8 @@ def main():
     sources = [
         (root / "crates/ravet-surface/native/RavetWebView.mm", "webview"),
         (root / "crates/ravet-webview/native/StandaloneWindow.mm", "window"),
+        (root / "crates/ravet-surface/native/RavetFileDialog.mm", "dialog"),
+        (root / "crates/ravet-surface/native/RavetFileDialogAbi.cpp", "dialog-abi"),
         (root / "crates/ravet-webview/native/tests/content-constraints-observer.mm", "observer"),
     ]
     objects = []
@@ -42,7 +44,8 @@ def main():
         "rustc", "--edition", "2024", "-D", "warnings",
         str(root / "crates/ravet-webview/native/tests/content-constraints.rs"),
         "-L", "native=" + str(output), "-l", "static=ravet_webview",
-        "-l", "framework=Cocoa", "-l", "framework=WebKit", "-l", "c++",
+        "-l", "framework=Cocoa", "-l", "framework=WebKit",
+              "-l", "framework=UniformTypeIdentifiers", "-l", "c++",
         "-o", str(executable),
     ], check=True)
     subprocess.run([*shlex.split(options.runner), str(executable)], check=True)

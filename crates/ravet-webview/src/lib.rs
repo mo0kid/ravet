@@ -14,7 +14,8 @@
 //! Browser context menus are disabled in all loaded frames. Right-click events
 //! still reach page controls for reset actions and custom menus.
 //! `ContentConstraints` and checked explicit native semantic models are portable;
-//! the native accessibility companion is macOS only. See `docs/native-editor.md`.
+//! the native accessibility companion is macOS only. [`FileDialog`] opens native
+//! open, multiple-open, save and folder dialogs. See `docs/native-editor.md`.
 #![deny(clippy::undocumented_unsafe_blocks)]
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unsafe_code)]
@@ -37,6 +38,12 @@ mod standalone;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use standalone::{
     StandaloneEditor, StandaloneOptions, StandaloneWindow, StandaloneWindowState,
+};
+
+pub mod file_dialog;
+pub use file_dialog::{
+    FileDialog, FileDialogError, FileDialogMode, FileDialogPageRequest, FileDialogResult,
+    FileFilter,
 };
 
 mod content_constraints;

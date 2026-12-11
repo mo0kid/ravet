@@ -336,13 +336,93 @@ stylesheet and an SVG image, fetches an asset and a missing path, and checks
 snapshot delivery, on each platform. Plug-in products declare assets with
 `EditorAsset` ([plug-in editors](plugin-export.md#editor-assets)).
 
-## Native file chooser
+## Native file dialogs
 
-`RavetFileDialog.h` exposes a generic owned-completion open-file chooser. It is
-a native UI shim; files, networking and worker lifetimes are Rust runtime APIs.
-The Cocoa owned-window cancellation probe runs with `RAVET_WEB_EDITOR_TESTS`.
-See [runtime services](runtime-services.md) for threading, platform and Rust-binding
-limits. Product file types, titles and import policy remain consumer-supplied.
+`ravet_webview::FileDialog` opens native open, multiple-open, save and folder
+dialogs ([decision 0306](decisions/0306-file-dialogs.md)). Build a request, then
+show it unparented with `FileDialog::show`, on a standalone window with
+`StandaloneWindow::show_file_dialog`, or on an embedded editor's window with
+`WebView::show_file_dialog`:
+
+```rust,ignore
+use ravet_webview::{FileDialog, FileDialogResult, FileFilter};
+window.show_file_dialog(
+    FileDialog::save()
+        .title("Export audio")
+        .filter(FileFilter::new("WAV audio", ["wav"]))
+        .suggested_name("Take 1.wav"),
+    |result| {
+        if let FileDialogResult::Selected(paths) = result {
+            // write paths[0]
+        }
+    },
+)?;
+```
+
+| Platform | Dialog | Parent |
+|---|---|---|
+| macOS | `NSOpenPanel` / `NSSavePanel` | a sheet on the window; unparented panels are free-standing |
+| Windows | `IFileOpenDialog` / `IFileSaveDialog` | owned modal dialog on the root window |
+| Linux | GTK 3 `GtkFileChooserDialog` | transient modal on a standalone window; embedded editors are unparented |
+
+Threading: UI thread only. `show` never blocks and never calls the completion
+from inside the call. The completion runs exactly once, later, from the UI
+event loop, with `Selected` (one path, or one or more for `OpenMultiple`),
+`Cancelled` or `Failed`. Keep the loop running: a host's run loop, `pump()` for
+Linux plug-in editors, or `StandaloneWindow::pump`. On Windows the modal dialog
+starts from a zero-delay thread timer, so it never nests inside a WebView2
+message handler. On macOS, closing the parent window ends its sheet as
+`Cancelled`; AppKit refuses a user close while a sheet is attached. Refusals
+(`WrongThread`, `InvalidInput`, `Unavailable`) drop the completion unrun.
+
+Requests: titles up to 256 bytes; up to 64 filters of up to 64 extensions,
+written without dots (ASCII letters, digits, `_-+` and inner dots such as
+`tar.gz`); a suggested name only for save dialogs; an absolute UTF-8 initial
+folder; no filters for folder dialogs. macOS has no filter menu, so all
+filters' extensions form one allowed set; Windows and Linux list each filter
+and select the first. Windows save dialogs add the first extension when the
+typed name has none. Linux matches extensions case-insensitively. Paths are
+returned as the platform gives them (non-UTF-8 Linux names are kept).
+
+### From an editor page
+
+A page asks through its normal message bridge, and the consumer's `Callbacks`
+recognise the request with `FileDialogPageRequest::parse` (other messages
+return `None` and pass through):
+
+```json
+{"type":"ravet-file-dialog","id":7,"mode":"save","title":"Export",
+ "suggestedName":"take.wav","directory":"/absolute/folder",
+ "filters":[{"name":"WAV","extensions":["wav"]}]}
+```
+
+`mode` is `open`, `open-multiple`, `save` or `folder`; `id` is an integer the
+page chooses (0 to 2^53 - 1). `FileDialogResult::page_reply(id)` formats the
+answer, which the consumer delivers like any other state, normally in its next
+snapshot:
+
+```json
+{"type":"ravet-file-dialog-result","id":7,"status":"selected","paths":["/absolute/folder/take.wav"]}
+```
+
+`status` is `selected`, `cancelled` or `failed`; a selection containing a path
+that is not UTF-8 is reported as `failed`. A page cannot open a dialog by itself
+and learns only the paths the user chose. The `ravet_webview::file_dialog` Rustdoc
+has a complete `Callbacks` example.
+
+### C++ and C
+
+`RavetFileDialog.h` declares the same dialogs for native code:
+`ravet::surface::showFileDialog` (C++), the original single-file `openFile`,
+and the `ravet_file_dialog_show` C ABI that the Rust binding uses. They are
+built into `ravet-webview` and the CMake `ravet-web-editor` library. Product
+file types, titles and import policy remain consumer-supplied.
+
+Evidence ([work status](WORK_STATUS.md#file-dialogs)): on macOS arm64 the
+`ravet-file-dialog` CMake probe and the standalone-window section of
+`scripts/check-window-lifecycle.py` attach each kind of panel as a sheet and end
+it programmatically, including accepting a save panel. Nobody has clicked
+through the dialogs, and the Windows and Linux dialogs have not been shown.
 
 ## Rust-owned native C ABI
 

@@ -51,6 +51,9 @@ bool ravet_web_set_size(void* view, double width, double height);
 typedef void (*RavetWebEvalDone)(void* context, bool truthy);
 bool ravet_web_eval(void* view, const char* script, void* context, RavetWebEvalDone done) noexcept;
 void ravet_web_set_visible(void* view, bool visible);
+// Window to parent a file dialog on: the NSWindow (macOS) or root HWND
+// (Windows) of an attached view; null when detached and always null on Linux.
+void* ravet_web_dialog_parent(void* view);
 void ravet_web_detach(void* view);
 void ravet_web_destroy(void* view);
 // Linux hosts must call this from their UI run loop (e.g. every 10 ms).

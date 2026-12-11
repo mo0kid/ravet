@@ -39,6 +39,7 @@ unsafe extern "C" {
     fn ravet_web_set_visible(view: *mut c_void, visible: bool);
     fn ravet_web_destroy(view: *mut c_void);
     fn ravet_web_pump();
+    fn ravet_web_dialog_parent(view: *mut c_void) -> *mut c_void;
     #[cfg(target_os = "macos")]
     fn ravet_web_accessibility_set(
         view: *mut c_void,
@@ -571,6 +572,23 @@ impl<'a> WebView<'a> {
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn raw(&self) -> *mut c_void {
         self.view.as_ptr()
+    }
+    /// Show a file dialog attached to the window this view is in: a sheet on
+    /// macOS and an owned modal dialog on Windows. Detached views, and embedded
+    /// Linux editors (whose GtkPlug cannot parent a GTK dialog), show it
+    /// unparented. See [`crate::file_dialog`] for threading and completion.
+    pub fn show_file_dialog(
+        &self,
+        dialog: crate::FileDialog,
+        completion: impl FnOnce(crate::FileDialogResult) + 'static,
+    ) -> Result<(), crate::FileDialogError> {
+        if !is_main_thread() {
+            return Err(crate::FileDialogError::WrongThread);
+        }
+        // SAFETY: self owns a live view on the UI thread; the lookup returns a
+        // borrowed window (or null) that is used immediately below.
+        let parent = unsafe { ravet_web_dialog_parent(self.view.as_ptr()) };
+        crate::file_dialog::native::show(dialog, parent, Box::new(completion))
     }
     pub fn set_visible(&self, visible: bool) {
         // SAFETY: visibility changes do not transfer native ownership.
