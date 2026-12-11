@@ -15,7 +15,7 @@ Its C++ header translates ownership and types, not service behavior.
 | Unix wall-clock milliseconds | `clock::now_milliseconds`, `unix_milliseconds` |
 | User data locations | `paths::home`, `application_data` |
 | Native module and raw hardware queries | `ravet_runtime_ffi::system` |
-| File chooser | Native surface `ravet::surface::openFile` |
+| File dialogs | `ravet_webview::FileDialog` (open, multiple-open, save, folder); C++ `ravet::surface::showFileDialog` |
 
 These services have the limits described below. Observable state and local web
 controls have separate [state](observable-state.md) and [control](web-controls.md)
@@ -81,10 +81,11 @@ clocks separately. Environment-derived user locations create no directories. Mis
 return `None`; Linux ignores relative XDG_CONFIG_HOME. Module lookup takes an
 address inside the consumer module, supporting static or dynamic framework links.
 
-Surface's file chooser owns its callback and returns an empty path on cancellation.
-Cocoa/GTK complete asynchronously; Windows runs its modal loop. Call on the UI
-thread after toolkit initialization, with an optional native window parent.
-Save/folder/multi-selection dialogs and Rust dialog bindings remain pending.
+File dialogs own their completion and run it exactly once, later, from the UI
+event loop (on Windows the modal dialog starts from a thread timer). Call on the
+UI thread after toolkit initialization, with an optional native window parent.
+See [native editor](native-editor.md#native-file-dialogs) for the Rust API, the
+page bridge and platform differences.
 
 ## Validation
 
@@ -99,8 +100,8 @@ Their certificate/key are disposable test identities, not product credentials.
 Files, rejected work, owned captures, self-teardown, timers and ABI ownership have
 separate checks on macOS arm64 and Omarchy x64. The native facade probe links the
 Rust static library in C++17/C++23 on macOS and C++17 on Linux. Native link system
-libraries remain platform-specific; the fixture is `crates/ravet-runtime-ffi/tests/native.cpp`. The Cocoa file-dialog probe runs with native editor tests in
-[native editor](native-editor.md). Offline tests do not establish DAW/platform
+libraries remain platform-specific; the fixture is `crates/ravet-runtime-ffi/tests/native.cpp`. Native file dialogs and their Rust binding are described in
+[native editor](native-editor.md#native-file-dialogs). Offline tests do not establish DAW/platform
 support. See [decision 0020](decisions/0020-rust-runtime-services.md).
 
 

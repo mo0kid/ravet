@@ -21,6 +21,16 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- Native file dialogs in Rust: `ravet_webview::FileDialog` opens open,
+  multiple-open, save and folder dialogs with extension filters, a suggested
+  save name and an initial folder, unparented or with
+  `StandaloneWindow::show_file_dialog` and `WebView::show_file_dialog`. The
+  completion runs once, later, on the UI thread. Editor pages can ask for one
+  with a `ravet-file-dialog` message (`FileDialogPageRequest`,
+  `FileDialogResult::page_reply`). C++ gains `ravet::surface::showFileDialog`
+  and C the `ravet_file_dialog_show` ABI; `openFile` is unchanged for callers.
+  Windows now uses the common item dialogs. Prototype: macOS fixtures and a
+  Windows probe under Wine only ([decision 0306](docs/decisions/0306-file-dialogs.md)).
 - Plug-in products can keep per-instance state beside their parameters with
   `PluginExport::create_instance`, which returns an `Instance` (new traits
   `Instance`, `InstanceState` and `EditorSession`):
@@ -122,6 +132,9 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Changed
 
+- C++ `ravet::surface::openFile` on Windows now opens the common item dialog
+  after the call returns (from a thread timer) and completes then, as on macOS
+  and Linux, instead of running its modal loop inside the call.
 - Product extra state may be up to 256 MiB (`state::MAXIMUM_EXTRA_BYTES`,
   was 16 MiB), and the VST3 and AUv2 adapters accept state up to 257 MiB (was
   16 and 17 MiB), so the largest envelope fits. Instruments that save a whole

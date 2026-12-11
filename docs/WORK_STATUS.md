@@ -6,6 +6,58 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="file-dialogs"></a>
+
+## Native file dialogs with a Rust binding — 11 December 2026
+
+`ravet_webview::FileDialog` opens open, multiple-open, save and folder dialogs,
+unparented or attached to a `StandaloneWindow` or embedded `WebView`, and
+editor pages can request one through `FileDialogPageRequest`
+([decision 0306](decisions/0306-file-dialogs.md),
+[guide](native-editor.md#native-file-dialogs)). The C++ `openFile` is now a
+wrapper over `showFileDialog`; the dialog sources are built into
+`ravet-webview` for the first time. Evidence, all automated, none by hand:
+
+- macOS arm64: `cargo test -p ravet-webview` (filter and request validation,
+  the page-request parser and reply escaping, conversion of native results
+  including non-UTF-8 paths, exactly-once completion, contained completion
+  panics, worker-thread refusal); clippy with `-D warnings`.
+- macOS arm64, `ravet-file-dialog` CMake probe (`tests/file-dialog.mm`): open,
+  open-multiple, folder and save panels attach as sheets to an offscreen window
+  with the requested configuration (title, allowed types, multiple selection,
+  directories only, suggested name, initial folder) and are ended
+  programmatically; a save sheet ended with OK returns the suggested path
+  through the C ABI; invalid requests and a worker thread are refused without a
+  callback.
+- macOS arm64, `scripts/check-window-lifecycle.py`: through the Rust API on a
+  hidden `StandaloneWindow`, a save sheet accepted returns `Take 1.wav`, an
+  open-multiple sheet cancelled returns `Cancelled`, and completions never run
+  inside the call. AppKit refuses `request_close` while a sheet is attached.
+  The first run showed that dropping the owner with a sheet open never
+  completed; the panel now ends as cancelled on the parent's will-close
+  notification, and the fixture requires exactly one `Cancelled`.
+  `check-native-semantics.py` and `check-window-constraints.py` still pass; the
+  three fixtures also needed `Asset` re-exported, which they lacked before this
+  change.
+- Windows: `tests/file-dialog-windows.cpp`, built with mingw-w64 on macOS and
+  run under Wine 10.14, finds each dialog by title and presses its buttons with
+  window messages. Save accepted returns `Take 1.wav` (the default extension
+  added to the suggested `Take 1`); open-multiple and folder cancelled return
+  `Cancelled`; completions run after the call. Pressing OK with nothing
+  selected leaves Wine's folder picker open, so folder acceptance is not
+  automated. The dialog sources and `StandaloneWindowWindows.cpp` compile with
+  mingw-w64; `RavetWebViewWindows.cpp` (needs the WebView2 SDK) was not
+  compiled. Not run on Windows itself.
+- Linux: `RavetFileDialogLinux.cpp` type-checks against GTK 3 headers with the
+  run-time loader stubbed, and every GTK function it calls is listed in
+  `RavetGtk.h`. The Rust crate type-checks for `x86_64-unknown-linux-gnu` and
+  `x86_64-pc-windows-gnu` under clippy. The Linux machine was unreachable over
+  SSH for this work, so nothing was built with Cargo there and no GTK dialog
+  was shown.
+
+Not done: XDG portals, macOS filter menus, Wayland-native parenting, and a
+JavaScript helper for pages.
+
 <a id="plugin-sysex"></a>
 
 ## SysEx in the generic exports, and LV2 layouts — 11 December 2026
