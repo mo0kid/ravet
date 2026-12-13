@@ -592,7 +592,7 @@ How each format offers them:
 
 | Format | Listing | Loading |
 |---|---|---|
-| CLAP | The entry exports `clap.preset-discovery-factory/2` with one provider (`<CLAP ID>.factory-presets`) and one location, the plug-in itself, flagged as factory content. Each preset's load key is its name; its category and then its tags (without repeats) are its features. | `clap.preset-load` from that location and key; the host is told with `loaded`, or `on_error` for an unknown key or a file location. |
+| CLAP | The entry exports `clap.preset-discovery-factory/2` with one provider, whose ID is the plug-in's CLAP ID (REAPER creates only a provider with that ID), and one location, the plug-in itself, flagged as factory content. Each preset's load key is its name; its category and then its tags (without repeats) are its features. | `clap.preset-load` from that location and key; the host is told with `loaded`, or `on_error` for an unknown key or a file location. |
 | VST3 | The controller's `IUnitInfo`: one root unit whose program list "Factory Presets" (ID 1) holds the presets in order. | A program-change parameter (`kIsProgramChange`, `kIsList`, after the other parameters; its ID is the highest free ID below the MIDI controller range). Choosing a program loads it into the controller's mirror, sends it to the component as controller state, and asks the host to reread parameter values. |
 | AUv2 | `kAudioUnitProperty_FactoryPresets`, numbered from 0 in product order. | `kAudioUnitProperty_PresentPreset` with a preset number; the preset becomes the present preset, and saved state carries its name. |
 | LV2 | `presets.ttl` in the bundle, listed in `manifest.ttl`: one `pset:Preset` per preset (URI: the plug-in URI, `#preset-` and the percent-encoded name), with its control-port values and the envelope as the state property. | The host's preset support (for example lilv's state API) sets the ports and restores the envelope. |
@@ -625,8 +625,10 @@ Limits:
   mocks, lilv and `lv2_validate` on LV2 bundles, and clap-validator on the
   Delay. clap-validator 0.4.1 deadlocks in its own metadata receiver when a
   location reports more than one preset (the Delay's crawl and load tests time
-  out; with one preset they pass). No host or DAW has listed or loaded these
-  presets yet. See [work status](WORK_STATUS.md#factory-presets).
+  out; with one preset they pass). REAPER 7.82 lists and loads the Delay's
+  presets in VST3 and LV2 (Linux) and in CLAP (macOS arm64); no other DAW has
+  been tried. See [work status](WORK_STATUS.md#factory-presets) and
+  [CLAP presets in REAPER](WORK_STATUS.md#clap-presets-reaper).
 
 ### CLAP export
 

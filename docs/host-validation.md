@@ -447,7 +447,9 @@ parameters after each load with the values in an `--expect` JSON file
 (`delay-presets.json` describes the Delay). LV2 presets are unordered, so there
 REAPER's name for each index says which preset to expect. Selecting the first
 preset on a fresh instance is recorded as a note: the VST3 export ignores
-reselecting program 0, its starting program.
+reselecting program 0, its starting program. `--ini` passes extra disposable
+`reaper.ini` entries to the runner, as for `delay.py` (on macOS, the
+built-in audio device shown above).
 
 ## Routing, precision and extra state: the host fixture
 

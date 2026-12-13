@@ -1,10 +1,15 @@
 //! Factory presets in the CLAP export: the entry with a preset-discovery
 //! factory, and the plug-in's preset-load extension.
 //!
-//! The factory has one provider (`<CLAP ID>.factory-presets`) with one
+//! The factory has one provider, whose ID is the plug-in's CLAP ID, with one
 //! location, the plug-in itself ([`Location::Plugin`]), flagged as factory
 //! content. Each preset's load key is its name. The category, then the tags,
 //! become the preset's features. Everything here is safe code over clack.
+//!
+//! The provider ID equals the plug-in ID because REAPER 7.82 creates only a
+//! provider whose ID is the ID of the plug-in being instantiated; it lists
+//! nothing from a provider with any other ID. CLAP asks provider IDs only to
+//! be unique, and they are a separate namespace from plug-in IDs.
 use crate::clap::{ClapKernel, ClapMain, ClapPlugin, SampleOf};
 use crate::export::{PluginExport, load_instance};
 use crate::policy::Wrapped;
@@ -82,8 +87,9 @@ impl PresetFactory {
             return None;
         }
         let clap_id = &product.identities().clap_id;
+        // REAPER matches the provider to the plug-in by this ID (module docs).
         let descriptor = ProviderDescriptor::new(
-            &format!("{clap_id}.factory-presets"),
+            clap_id,
             &format!("{} factory presets", product.product().name()),
         )
         .with_vendor(product.product().vendor());

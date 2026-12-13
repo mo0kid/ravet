@@ -3,8 +3,8 @@
 **Date:** 11 December 2026  
 **Status:** Prototype in `ravet-plugin` (product description, CLAP export,
 native table) and the VST3, AUv2 and LV2 adapters, with offline macOS arm64
-evidence only (see [work status](../WORK_STATUS.md#factory-presets)). AAX is
-excluded for now.
+evidence (see [work status](../WORK_STATUS.md#factory-presets)) and REAPER
+7.82 runs (see the amendments). AAX is excluded for now.
 
 ## Context
 
@@ -98,3 +98,18 @@ programs, because it reads `index / stepCount` back with its own conversion
 ([work status](../WORK_STATUS.md#host-evidence-0-2-0-linux)). REAPER 7.82 asks
 the CLAP preset-discovery factory for its provider count and descriptor but
 never creates the provider, so it lists no CLAP factory presets.
+
+## Amendment: CLAP provider ID (13 December 2026)
+
+The CLAP provider's ID is now the plug-in's CLAP ID instead of
+`<CLAP ID>.factory-presets`. REAPER 7.82 starts preset discovery when a CLAP
+plug-in is instantiated and creates only the provider whose descriptor ID
+equals that plug-in's ID (read from its `Clap_Plugin::StartPresetReaders`
+on macOS arm64); it skipped RAVET's provider, which is why it called the
+factory's `count` and `get_descriptor` and never `create`. CLAP asks only that
+provider IDs be unique, and RAVET has one provider per plug-in, so using the
+plug-in ID costs nothing and stays within the specification. With it, REAPER
+lists the Delay's three CLAP presets and loads each
+([work status](../WORK_STATUS.md#clap-presets-reaper)). This supersedes the
+earlier amendment's last sentence. Hosts that index presets by provider ID
+see a new provider; no release carried the old one.

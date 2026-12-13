@@ -280,6 +280,12 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   controller's own state, which the host restores after the component's,
   sent its mirror's whole envelope to the component, whose extra state the
   mirror never saw change; it now sends parameter values only.
+- CLAP: REAPER lists and loads factory presets. Its preset-discovery
+  provider now has the plug-in's CLAP ID (it was `<CLAP ID>.factory-presets`);
+  REAPER 7.82 creates only a provider whose ID equals the plug-in's ID, so it
+  listed none. Hosts that keyed an index by the old provider ID see a new
+  provider. `tools/reaper-validation/presets.py` gains `--ini` for the macOS
+  audio device setting.
 - VST3: a factory program is chosen with the SDK's discrete conversion,
   `min(stepCount, value × (stepCount + 1))`. REAPER's preset menu writes
   `index / count`, which loaded the wrong program (the second of three for the

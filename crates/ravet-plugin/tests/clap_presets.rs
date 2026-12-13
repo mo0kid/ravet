@@ -226,10 +226,8 @@ fn discovery_lists_every_factory_preset_in_the_plugin() {
     let descriptors: Vec<_> = factory.provider_descriptors().collect();
     assert_eq!(descriptors.len(), 1);
     let id = descriptors[0].id().unwrap().to_owned();
-    assert_eq!(
-        id.to_str().unwrap(),
-        "org.ravet.preset-test.factory-presets"
-    );
+    // The plug-in's own ID: REAPER creates only a provider with that ID.
+    assert_eq!(id.to_str().unwrap(), "org.ravet.preset-test");
     assert_eq!(
         descriptors[0].name().unwrap().to_str().unwrap(),
         "Preset Test factory presets"
