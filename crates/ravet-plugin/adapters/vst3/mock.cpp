@@ -87,14 +87,22 @@ int32_t denormalize(uint32_t i, double n, double* p) {
     if (i >= 5 || !p || !std::isfinite(n)) return 1;
     *p = snap(i, parameters[i].minimum + std::clamp(n, 0., 1.) * (parameters[i].maximum - parameters[i].minimum)); return 0;
 }
+// Mode (index 2) names its four values.
+const char* const modeNames[] = {"Clean", "Warm", "Hot", "Fuzz"};
+const RavetPluginValueNamesV1 valueNames[5] = {{0, 0, nullptr}, {0, 0, nullptr}, {4, 0, modeNames},
+                                               {0, 0, nullptr}, {0, 0, nullptr}};
+// The 0.1 rule (one to four times, no aspect ratio); contracts change it.
+RavetPluginEditorSizeV1 editorSize = {400, 240, 1600, 960, 0, 0};
 int32_t text(uint32_t i, double p, char* out, uint32_t cap) {
     if (i >= 5 || !out || cap < 32) return 1;
     if (i == 1) std::snprintf(out, cap, "%s", p >= .5 ? "On" : "Off");
+    else if (i == 2) std::snprintf(out, cap, "%s", modeNames[uint32_t(snap(i, p))]);
     else std::snprintf(out, cap, "%.6g", p); return 0;
 }
 int32_t parse(uint32_t i, const char* text, double* p) {
     if (i >= 5 || !text || !p) return 1;
     if (i == 1 && (!std::strcmp(text, "On") || !std::strcmp(text, "Off"))) { *p = !std::strcmp(text, "On"); return 0; }
+    if (i == 2) for (uint32_t n = 0; n < 4; ++n) if (!std::strcmp(text, modeNames[n])) { *p = n; return 0; }
     char* end = nullptr; auto value = std::strtod(text, &end);
     if (end == text || *end || !std::isfinite(value)) return 1;
     *p = snap(i, value); return 0;
@@ -223,6 +231,6 @@ RavetPluginPresetsV1 presets = {3, 0, presetRecords};
 const RavetPluginEntryV1 table = {1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, text, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits, open, resize, close, idle,
-    preparePrecision, process64, &notes, setNoteOutput, &presets};
+    preparePrecision, process64, &notes, setNoteOutput, &presets, nullptr, valueNames, &editorSize};
 } // namespace ravet_mock
 extern "C" const RavetPluginEntryV1* ravet_plugin_v1() { return &ravet_mock::table; }

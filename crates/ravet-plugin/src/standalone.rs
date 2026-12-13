@@ -48,7 +48,11 @@
 //!   can drive an [`Engine`] with a [`clock::ClockStream`] themselves.
 //! - **Window size.** Products whose editor is not resizable get a fixed-size
 //!   window ([`RunnerOptions::fixed_size`]) through the window's content
-//!   constraints, on macOS, Windows and Linux.
+//!   constraints, on macOS, Windows and Linux. A resizable editor's window
+//!   keeps to the editor's minimum and maximum size (within the window's own
+//!   320 x 240 to 4096 x 4096) and, with
+//!   [`Editor::keep_aspect_ratio`](crate::Editor::keep_aspect_ratio), to its
+//!   aspect ratio ([decision 0313]).
 //!
 //! Limits: auxiliary buses are not routed; generated MIDI is sent without its
 //! offsets; MIDI outputs are MIDI 1 (a `Midi2` product's output is translated);
@@ -57,6 +61,7 @@
 //! are described in [decision 0310].
 //!
 //! [decision 0303]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0303-standalone-runner.md
+//! [decision 0313]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0313-value-labels-and-editor-size.md
 //! [decision 0304]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0304-sysex-in-plugin-exports.md
 //! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
 //! [decision 0310]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0310-standalone-headless.md
@@ -1800,22 +1805,25 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     let (width, height) = editor.map_or((640.0, 420.0), |e| {
         (f64::from(e.width), f64::from(e.height))
     });
-    let window = StandaloneWindow::new(StandaloneOptions {
-        title: description.name().to_owned(),
-        width: width.clamp(320.0, 4096.0),
-        height: height.clamp(240.0, 4096.0),
-        lock_aspect_ratio: false,
-        io_settings: true,
-        hidden: options.hidden,
-    })?;
     let fixed = options
         .fixed_size
         .unwrap_or(editor.is_none_or(|e| !e.resizable));
-    if fixed {
-        let (w, h) = (width.clamp(320.0, 4096.0), height.clamp(240.0, 4096.0));
-        if !window.set_content_constraints(ravet_webview::ContentConstraints::new(w, h, w, h)) {
-            eprintln!("{}: could not fix the window size", description.name());
-        }
+    let (width, height) = (width.clamp(320.0, 4096.0), height.clamp(240.0, 4096.0));
+    let window = StandaloneWindow::new(StandaloneOptions {
+        title: description.name().to_owned(),
+        width,
+        height,
+        lock_aspect_ratio: !fixed && editor.is_some_and(|e| e.resizable && e.keep_aspect_ratio),
+        io_settings: true,
+        hidden: options.hidden,
+    })?;
+    if let Some(constraints) = window_constraints(editor, fixed, width, height)
+        && !window.set_content_constraints(Some(constraints))
+    {
+        eprintln!(
+            "{}: could not constrain the window size",
+            description.name()
+        );
     }
     let html = crate::editor::page(&match editor {
         Some(editor) => editor.html.to_owned(),
@@ -1854,6 +1862,29 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
         save(&shared, path)?;
     }
     Ok(())
+}
+
+/// The standalone window's content limits: fixed at its size, or a resizable
+/// editor's minimum and maximum within the window's 320 x 240 to 4096 x 4096.
+/// `None` leaves the window unconstrained (no editor, not fixed).
+fn window_constraints(
+    editor: Option<crate::Editor<'_>>,
+    fixed: bool,
+    width: f64,
+    height: f64,
+) -> Option<ravet_webview::ContentConstraints> {
+    if fixed {
+        return ravet_webview::ContentConstraints::new(width, height, width, height);
+    }
+    let editor = editor.filter(|editor| editor.resizable)?;
+    let (minimum, maximum) = (editor.minimum(), editor.maximum());
+    let bound = |value: u32, low: f64| f64::from(value).clamp(low, 4096.0);
+    ravet_webview::ContentConstraints::new(
+        bound(minimum.0, 320.0).min(width),
+        bound(minimum.1, 240.0).min(height),
+        bound(maximum.0, 320.0).max(width),
+        bound(maximum.1, 240.0).max(height),
+    )
 }
 
 #[cfg(test)]

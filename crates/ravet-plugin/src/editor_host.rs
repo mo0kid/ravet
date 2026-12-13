@@ -8,15 +8,12 @@
 // A standalone-only build uses the bridge, not the plug-in editor host.
 #![cfg_attr(not(any(feature = "clap", feature = "native")), allow(dead_code))]
 use crate::{
-    Editor, ResolvedProduct,
+    ResolvedProduct,
     editor::{self, EditorMessage, Gestures},
     export::{Edit, EditQueue, EditorSession, ParameterCache},
 };
 use ravet_webview::{Asset, Callbacks, WebView};
 use std::{collections::VecDeque, ffi::c_void, ptr::NonNull};
-
-/// Largest size, as a multiple of the product's editor size, for resizable editors.
-pub(crate) const MAXIMUM_SCALE: u32 = 4;
 
 /// What an editor needs from its export.
 pub(crate) trait EditorTarget {
@@ -27,18 +24,6 @@ pub(crate) trait EditorTarget {
     fn editor_session(&self) -> Option<Box<dyn EditorSession>>;
     /// `edits` were queued and their values written to the cache.
     fn queued(&self, edits: &[Edit]);
-}
-
-/// The size an editor accepts for a requested size: the product's size when
-/// not resizable, otherwise clamped to one to [`MAXIMUM_SCALE`] times it.
-pub(crate) fn adjust_size(editor: Editor<'_>, width: u32, height: u32) -> (u32, u32) {
-    if !editor.resizable {
-        return (editor.width, editor.height);
-    }
-    (
-        width.clamp(editor.width, editor.width * MAXIMUM_SCALE),
-        height.clamp(editor.height, editor.height * MAXIMUM_SCALE),
-    )
 }
 
 /// An open editor: its web view, whether it has a parent, and its size.
@@ -108,7 +93,7 @@ impl<'a> EditorHost<'a> {
     pub(crate) fn size(&self) -> (u32, u32) {
         self.size
     }
-    /// Resize to an accepted size (see [`adjust_size`]).
+    /// Resize to an accepted size (see [`crate::Editor::accepts`]).
     pub(crate) fn set_size(&mut self, width: u32, height: u32) -> bool {
         if !self.view.set_size(f64::from(width), f64::from(height)) {
             return false;

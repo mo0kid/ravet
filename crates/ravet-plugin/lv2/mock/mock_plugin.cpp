@@ -382,6 +382,11 @@ const RavetPluginPresetsV1 presets = {2, 0, presetRecords};
 // The property an "earlier version" of the mock saved its state under.
 const RavetPluginLegacyStateV1 legacyState = {"", "urn:ravet:mock#legacy", 0, 0};
 
+// Mode names its values (as valueToText shows them); the editor keeps its
+// 640 x 360 aspect ratio from half to four times that size (decision 0313).
+const RavetPluginValueNamesV1 valueNames[parameterCount] = {{0, 0, nullptr}, {0, 0, nullptr}, {4, 0, modes}, {0, 0, nullptr}};
+const RavetPluginEditorSizeV1 editorSize = {320, 180, 2560, 1440, 1, 0};
+
 // MIDI 1 notes that carry SysEx.
 const RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
 
@@ -391,7 +396,7 @@ const RavetPluginEntryV1 entry = {
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
-    nullptr, nullptr, &notes, nullptr, &presets, &legacyState,
+    nullptr, nullptr, &notes, nullptr, &presets, &legacyState, valueNames, &editorSize,
 };
 } // namespace
 

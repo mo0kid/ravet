@@ -5,7 +5,7 @@
 use crate::{
     ResolvedProduct,
     clap::{ClapMain, ClapShared},
-    editor_host::{EditorHost, EditorTarget, adjust_size},
+    editor_host::{EditorHost, EditorTarget},
     export::{Edit, EditQueue, ParameterCache},
 };
 use clack_extensions::{gui::*, params::HostParams};
@@ -157,18 +157,35 @@ impl PluginGuiImpl for ClapMain<'_> {
             .is_some_and(|editor| editor.resizable)
     }
     fn get_resize_hints(&self) -> Option<GuiResizeHints> {
+        let editor = self.shared().product().product().editor()?;
         Some(GuiResizeHints {
-            can_resize_horizontally: self.can_resize(),
-            can_resize_vertically: self.can_resize(),
-            strategy: AspectRatioStrategy::Disregard,
+            can_resize_horizontally: editor.resizable,
+            can_resize_vertically: editor.resizable,
+            strategy: if editor.resizable && editor.keep_aspect_ratio {
+                AspectRatioStrategy::Preserve {
+                    width: editor.width,
+                    height: editor.height,
+                }
+            } else {
+                AspectRatioStrategy::Disregard
+            },
         })
     }
     fn adjust_size(&self, size: GuiSize) -> Option<GuiSize> {
         let editor = self.shared().product().product().editor()?;
-        Some(gui_size(adjust_size(editor, size.width, size.height)))
+        Some(gui_size(editor.constrain(size.width, size.height)))
     }
+    /// Accepts any size in the editor's range, also one that does not keep
+    /// its aspect ratio: hosts should call `adjust_size` first, and a host
+    /// that imposes a size still gets a working editor.
     fn set_size(&self, size: GuiSize) -> Result<(), PluginError> {
-        if self.adjust_size(size) != Some(size) {
+        let editor = self
+            .shared()
+            .product()
+            .product()
+            .editor()
+            .ok_or(PluginError::Message("no editor"))?;
+        if !editor.accepts(size.width, size.height) {
             return Err(PluginError::Message("editor size out of range"));
         }
         let mut state = self.gui().borrow_mut();

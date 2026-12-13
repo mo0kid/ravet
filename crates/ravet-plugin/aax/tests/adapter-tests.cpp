@@ -238,6 +238,7 @@ void editor(Instance &mono, fake::Descriptor &descriptor) {
     require(gui->Initialize(&guiHost) == AAX_SUCCESS, "GUI Initialize");
     AAX_Point size(0, 0);
     require(gui->GetViewSize(&size) == AAX_SUCCESS && size.horz == 480 && size.vert == 320, "view size from the product");
+    require(gui->GetMinimumViewSize(&size) == AAX_SUCCESS && size.horz == 480 && size.vert == 320, "fixed editor minimum");
     int parentStorage = 0;
 #if defined(_WIN32)
     fake::ViewContainer view(AAX_eViewContainer_Type_HWND, &parentStorage);
@@ -328,6 +329,25 @@ void sysex(fake::Descriptor &descriptor, const std::string &id) {
     }
     setEntryForTesting(nullptr);
     std::cout << "sysex: ok\n";
+}
+
+// A resizable editor's declared minimum reaches GetMinimumViewSize (decision 0313).
+void editorMinimum(fake::Descriptor &descriptor) {
+    TableCopy copy(*entry());
+    copy.product.editor_resizable = 1;
+    static const RavetPluginEditorSizeV1 limits{240, 160, 1920, 1280, 1, 0};
+    copy.table.editor_size = &limits;
+    setEntryForTesting(&copy.table);
+    {
+        using Create = AAX_IEffectGUI *(AAX_CALLBACK *)();
+        std::unique_ptr<AAX_IEffectGUI> gui(reinterpret_cast<Create>(descriptor.createGui)());
+        AAX_Point size(0, 0);
+        require(gui->GetViewSize(&size) == AAX_SUCCESS && size.horz == 480 && size.vert == 320, "resizable: opens at its size");
+        require(gui->GetMinimumViewSize(&size) == AAX_SUCCESS && size.horz == 240 && size.vert == 160, "declared minimum");
+        require(gui->GetMinimumViewSize(nullptr) == AAX_ERROR_NULL_ARGUMENT, "minimum needs storage");
+    }
+    setEntryForTesting(nullptr);
+    std::cout << "editor minimum: ok\n";
 }
 
 // A product that keeps an earlier version's chunk ID: SetChunk passes that
@@ -676,6 +696,7 @@ int main() {
         }
         sysex(*collection.effects[0].second, collection.effects[0].first);
         legacyChunk(*collection.effects[0].second, collection.effects[0].first);
+        editorMinimum(*collection.effects[0].second);
         stereo(*collection.effects[1].second);
         stemNames();
         auxiliary();

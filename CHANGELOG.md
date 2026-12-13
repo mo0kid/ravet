@@ -23,8 +23,31 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   with `..Default::default()` or
   `[NativeBusLayoutV1::default(); NATIVE_PROCESSOR_MAXIMUM_BUSES]`. C and C++
   callers keep working (see the record versions below).
+- `ravet_plugin::Editor` gains `minimum_size` and `keep_aspect_ratio` fields.
+  Literals naming only `html`, `width`, `height` and `resizable` no longer
+  compile: use `Editor::new(html, width, height)` with `.resizable()`, or end
+  the literal with `..Editor::new(html, width, height)`.
 
 ### Added
+
+- Parameters can name their values (`Parameter::with_value_names`, for
+  parameters with integer steps) or show another scale
+  (`Parameter::with_display_range`, for example a 0–1 knob shown as 0–10).
+  Every format shows and parses the names or display values, and lists named
+  parameters as such: CLAP `IS_ENUM`, VST3 `kIsList`, AU indexed value
+  strings, AAX discrete steps and LV2 enumeration scale points (also for two
+  values). The native table carries the names in `RavetPluginValueNamesV1`
+  (`RavetPluginEntryV1::value_names`). See
+  [plug-in export](docs/plugin-export.md#value-names-and-display-ranges) and
+  [decision 0313](docs/decisions/0313-value-labels-and-editor-size.md).
+- Resizable editors can declare a minimum size (`Editor::with_minimum_size`)
+  and keep their aspect ratio (`Editor::keeping_aspect_ratio`). CLAP, VST3,
+  AUv2, AUv3, LV2 and the standalone window fit host sizes to them, and AAX
+  reports the minimum; the standalone window of a resizable editor is now
+  limited to four times its size. The native table carries the limits in
+  `RavetPluginEditorSizeV1` (`RavetPluginEntryV1::editor_size`), and
+  `RavetPlugin.h` adds `ravet_plugin_editor_constrain` for adapters. See
+  [Editors](docs/plugin-export.md#editors).
 
 - Products replacing an earlier version built with another framework keep
   its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved

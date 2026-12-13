@@ -236,6 +236,23 @@ int main(int argc, char **argv) {
         const std::string expected = "lv2:index " + std::to_string(i) + " ;\n    lv2:symbol \"" + ports[i].symbol + "\"";
         CHECK(turtle.find(expected) != std::string::npos);
     }
+    // Named values make an enumeration, even for two values (decision 0313).
+    {
+        RavetPluginParameterV1 toggle{};
+        toggle.steps = 1; toggle.minimum = 0; toggle.maximum = 1;
+        static const char *const names[] = {"Saw", "Square"};
+        std::vector<RavetPluginValueNamesV1> records(entry->product->parameter_count, RavetPluginValueNamesV1{0, 0, nullptr});
+        records[0] = {2, 0, names};
+        RavetPluginEntryV1 copy = *entry;
+        copy.value_names = records.data();
+        const ValueKind named = valueKind(copy, 0, toggle);
+        CHECK(named.enumeration && named.integral && !named.toggle);
+        copy.value_names = nullptr;
+        CHECK(valueKind(copy, 0, toggle).toggle && !valueKind(copy, 0, toggle).enumeration);
+        copy.value_names = records.data();
+        copy.byte_size = uint32_t(offsetof(RavetPluginEntryV1, value_names));  // an earlier table
+        CHECK(valueKind(copy, 0, toggle).toggle);
+    }
 
     Host host;
     const uint32_t inputs = entry->product->layouts[0].inputs, outputs = entry->product->layouts[0].outputs;
@@ -836,7 +853,14 @@ int main(int argc, char **argv) {
                       !recorder.touches[1].second);
                 CHECK(probe->editor_idle_calls >= 1);
                 const auto *uiResize = static_cast<const LV2UI_Resize *>(ui->extension_data(LV2_UI__resize));
-                CHECK(uiResize && uiResize->ui_resize(handle, 800, 500) == 0 && probe->editor_width == 800);
+                CHECK(uiResize && uiResize->ui_resize(handle, 800, 450) == 0 && probe->editor_width == 800 &&
+                      probe->editor_height == 450);
+                // Off the 640 x 360 aspect ratio or below the minimum: the editor
+                // takes the fitted size and asks the host for it (decision 0313).
+                CHECK(uiResize && uiResize->ui_resize(handle, 800, 500) == 0 && probe->editor_width == 800 &&
+                      probe->editor_height == 450 && recorder.width == 800 && recorder.height == 450);
+                CHECK(uiResize->ui_resize(handle, 10, 10) == 0 && probe->editor_width == 320 &&
+                      probe->editor_height == 180 && recorder.width == 320 && recorder.height == 180);
                 // The DSP side applies the written value as a normal control change.
                 controls[gainPort] = recorder.writes[0].value;
                 run(32);

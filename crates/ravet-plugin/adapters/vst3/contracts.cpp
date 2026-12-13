@@ -26,6 +26,7 @@ extern void* opened;
 extern RavetPluginProductV1 product;
 extern RavetPluginNotesV1 notes;
 extern RavetPluginPresetsV1 presets;
+extern RavetPluginEditorSizeV1 editorSize;
 extern uint32_t noteOutput;
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
 }
@@ -375,6 +376,17 @@ int main() {
     ParameterInfo info{}; CHECK(controller->getParameterInfo(1, info) == kResultOk);
     CHECK(info.id == 102 && info.stepCount == 1 && (info.flags & ParameterInfo::kIsBypass));
     CHECK(controller->getParameterInfo(2, info) == kResultOk && info.stepCount == 3);
+    // Named values: a list parameter whose step names are the value names.
+    CHECK(info.flags & ParameterInfo::kIsList);
+    {
+        String128 name{}; CHECK(controller->getParamStringByValue(103, 1. / 3., name) == kResultOk);
+        CHECK(name[0] == u'W' && name[1] == u'a' && name[2] == u'r' && name[3] == u'm' && name[4] == 0);
+        double step = -1.; CHECK(controller->getParamValueByString(103, name, step) == kResultOk && step == 1. / 3.);
+        const TChar fuzz[] = {u'F', u'u', u'z', u'z', 0};
+        CHECK(controller->getParamValueByString(103, const_cast<TChar*>(fuzz), step) == kResultOk && step == 1.);
+    }
+    CHECK(controller->getParameterInfo(0, info) == kResultOk && !(info.flags & ParameterInfo::kIsList));
+    CHECK(controller->getParameterInfo(1, info) == kResultOk && !(info.flags & ParameterInfo::kIsList));
     CHECK(controller->getParameterInfo(3, info) == kResultOk && (info.flags & ParameterInfo::kIsHidden));
     CHECK(controller->getParameterInfo(4, info) == kResultOk && (info.flags & ParameterInfo::kIsReadOnly));
     CHECK(controller->normalizedParamToPlain(101, .75) == 1.5);
@@ -498,6 +510,19 @@ int main() {
     CHECK(ravet_mock::opened == ravet_mock::created.front());
     ViewRect constraint(0, 0, 1, 9000); CHECK(view->checkSizeConstraint(&constraint) == kResultOk);
     CHECK(constraint.getWidth() == 400 && constraint.getHeight() == 960);
+    // A minimum below the editor size and a kept aspect ratio (decision 0313).
+    ravet_mock::editorSize = {200, 120, 1600, 960, 1, 0};
+    {
+        ViewRect small(0, 0, 10, 10); CHECK(view->checkSizeConstraint(&small) == kResultOk);
+        CHECK(small.getWidth() == 200 && small.getHeight() == 120);
+        ViewRect wide(0, 0, 1000, 300); CHECK(view->checkSizeConstraint(&wide) == kResultOk);
+        CHECK(wide.getWidth() == 500 && wide.getHeight() == 300);
+        ViewRect huge(10, 20, 9000, 9000); CHECK(view->checkSizeConstraint(&huge) == kResultOk);
+        CHECK(huge.left == 10 && huge.getWidth() == 1600 && huge.getHeight() == 960);
+        ViewRect below(0, 0, 199, 120); CHECK(view->onSize(&below) == kResultFalse);
+        ViewRect lower(0, 0, 200, 300); CHECK(view->onSize(&lower) == kResultOk);
+    }
+    ravet_mock::editorSize = {400, 240, 1600, 960, 0, 0};
     ViewRect rect(0, 0, 600, 300); CHECK(view->onSize(&rect) == kResultOk);
     controller->idle(); CHECK(ravet_mock::idled == 1 && handler->edits == std::vector<int>({0, 1, 2}));
     MemoryStream edited; CHECK(component->getState(&edited) == kResultOk);

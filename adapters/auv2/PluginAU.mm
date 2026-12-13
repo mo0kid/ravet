@@ -89,13 +89,12 @@ struct Life : std::enable_shared_from_this<Life> {
     if (!std::isfinite(size.width) || !std::isfinite(size.height)) return;
     const auto token = _life.lock();
     if (_ownsEditor && token && token->instance) {
-        const auto &p = *token->entry->product;
-        if (!p.editor_resizable) size = NSMakeSize(p.editor_width, p.editor_height);
-        else {
-            size.width = std::clamp(size.width, CGFloat(p.editor_width), CGFloat(p.editor_width) * 4);
-            size.height = std::clamp(size.height, CGFloat(p.editor_height), CGFloat(p.editor_height) * 4);
-        }
-        if (token->entry->editor_resize(token->instance, uint32_t(size.width), uint32_t(size.height))) return;
+        // The product's size rule (minimum, maximum, aspect ratio; RavetPlugin.h).
+        uint32_t width = uint32_t(std::clamp(size.width, CGFloat(0), CGFloat(16384)));
+        uint32_t height = uint32_t(std::clamp(size.height, CGFloat(0), CGFloat(16384)));
+        ravet_plugin_editor_constrain(token->entry, &width, &height);
+        size = NSMakeSize(width, height);
+        if (token->entry->editor_resize(token->instance, width, height)) return;
     }
     [super setFrameSize:size];
 }

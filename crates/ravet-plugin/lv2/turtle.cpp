@@ -340,11 +340,8 @@ int main(int argc, char **argv) {
             std::string properties;
             auto add = [&](const char *property) { properties += (properties.empty() ? "" : ", ") + std::string(property); };
             const uint32_t steps = parameter.steps;
-            const bool integral = steps && std::trunc(parameter.minimum) == parameter.minimum &&
-                                  std::trunc(parameter.maximum) == parameter.maximum &&
-                                  parameter.maximum - parameter.minimum == double(steps);
-            const bool toggle = steps == 1 && parameter.minimum == 0 && parameter.maximum == 1;
-            const bool enumeration = steps > 1 && steps <= 64;
+            const ValueKind kind = valueKind(*entry, port.parameter, parameter);
+            const bool integral = kind.integral, toggle = kind.toggle, enumeration = kind.enumeration;
             if (toggle) { add("lv2:toggled"); add("lv2:integer"); }
             else {
                 if (integral) add("lv2:integer");

@@ -99,10 +99,12 @@ properties follow the parameter:
 
 - the bypass parameter becomes the `enabled` port with the `lv2:enabled`
   designation, inverted: enabled 1 is bypass off;
-- one step from 0 to 1 is `lv2:toggled`;
-- 2–64 steps are `lv2:enumeration`, with a scale point per value labelled by the
-  product's `value_to_text`; integer-spaced steps are also `lv2:integer`; more
-  steps become `pprops:rangeSteps`;
+- one step from 0 to 1 is `lv2:toggled`, unless the parameter has
+  [value names](plugin-export.md#value-names-and-display-ranges);
+- parameters with value names, and other parameters with 2–64 steps, are
+  `lv2:enumeration`, with a scale point per value labelled by the product's
+  `value_to_text` (the names, or display-range numbers); integer-spaced steps
+  are also `lv2:integer`; other stepped parameters become `pprops:rangeSteps`;
 - logarithmic scale is `pprops:logarithmic`; non-automatable parameters are
   `pprops:notAutomatic`; hidden ones `pprops:notOnGUI`;
 - read-only parameters are control **outputs**, written after each block;
@@ -200,7 +202,11 @@ The UI is an `X11UI` on Linux and other Unix systems, a `CocoaUI` on macOS and a
 `ui:resize` and `ui:touch` when offered. It opens the product's web editor with
 `editor_open` inside the host's parent view, reports the editor size through
 `ui:resize`, and forwards host resizes to `editor_resize` for resizable
-editors.
+editors, fitted to the product's size rule (`ravet_plugin_editor_constrain`:
+minimum, maximum and aspect ratio). When a host size does not fit, the UI takes
+the fitted size and asks the host for it through the host's `ui:resize`
+feature ([decision 0313](decisions/0313-value-labels-and-editor-size.md)). LV2
+has no way to declare a minimum size or aspect ratio in advance.
 
 The UI never accesses the DSP instance. Hosts may run UIs out of process, and
 `instance-access` is not universal, so the UI creates its own **mirror

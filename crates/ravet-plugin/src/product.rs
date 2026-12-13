@@ -168,7 +168,14 @@ pub struct Parameter<'a> {
     automatable: bool,
     hidden: bool,
     read_only: bool,
+    value_names: &'a [&'a str],
+    display_range: Option<(f32, f32)>,
 }
+
+/// Most names in [`Parameter::with_value_names`].
+pub const MAXIMUM_VALUE_NAMES: usize = 256;
+/// Most bytes in one value name.
+pub const MAXIMUM_VALUE_NAME_BYTES: usize = 64;
 
 const fn range(
     minimum: f32,
@@ -196,6 +203,8 @@ impl<'a> Parameter<'a> {
             automatable: true,
             hidden: false,
             read_only: false,
+            value_names: &[],
+            display_range: None,
         }
     }
     /// A continuous linear parameter.
@@ -292,6 +301,44 @@ impl<'a> Parameter<'a> {
         self.automatable = false;
         self
     }
+    /// Name every value of a stepped parameter, lowest first: hosts show and
+    /// list these names instead of numbers, and accept them as typed text.
+    ///
+    /// The parameter must have integer steps (an integral minimum and
+    /// `maximum - minimum == steps`), and there must be one name per value
+    /// (at most [`MAXIMUM_VALUE_NAMES`]). Names are nonblank, at most
+    /// [`MAXIMUM_VALUE_NAME_BYTES`] bytes, without control characters and
+    /// distinct ignoring case; the unit is not shown after them. Not for the
+    /// bypass parameter, and not together with
+    /// [`with_display_range`](Self::with_display_range). Checked by
+    /// [`Product::resolve`].
+    ///
+    /// ```
+    /// use ravet_plugin::Parameter;
+    /// const WAVEFORM: Parameter = Parameter::toggle("waveform", "Waveform", false)
+    ///     .with_value_names(&["Saw", "Square"]);
+    /// const SYNC: Parameter = Parameter::stepped("sync", "Sync", 0.0, 2.0, 2, 0.0)
+    ///     .with_value_names(&["Internal", "Host", "MIDI clock"]);
+    /// # let _ = (WAVEFORM, SYNC);
+    /// ```
+    pub const fn with_value_names(mut self, names: &'a [&'a str]) -> Self {
+        self.value_names = names;
+        self
+    }
+    /// Show values on another scale: the parameter's range maps linearly onto
+    /// `minimum..=maximum` for display and typed text, while the processor,
+    /// state and automation keep the plain values. A 0 to 1 knob declared with
+    /// `with_display_range(0.0, 10.0)` shows 0.5 as `5.00`, and typing `7`
+    /// sets 0.7.
+    ///
+    /// Both bounds are finite and different (`minimum` may exceed `maximum`
+    /// to reverse the scale). Not for the bypass parameter or parameters with
+    /// [`with_value_names`](Self::with_value_names). Checked by
+    /// [`Product::resolve`].
+    pub const fn with_display_range(mut self, minimum: f32, maximum: f32) -> Self {
+        self.display_range = Some((minimum, maximum));
+        self
+    }
     pub fn key(&self) -> &'a str {
         self.key
     }
@@ -318,6 +365,54 @@ impl<'a> Parameter<'a> {
     }
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+    /// The names of the parameter's values, lowest first; empty when the
+    /// values show as numbers. See [`Parameter::with_value_names`].
+    pub fn value_names(&self) -> &'a [&'a str] {
+        self.value_names
+    }
+    /// The display range, if any. See [`Parameter::with_display_range`].
+    pub fn display_range(&self) -> Option<(f32, f32)> {
+        self.display_range
+    }
+    /// Whether the value names or display range are valid for this parameter.
+    fn value_labels_are_valid(&self) -> bool {
+        let range = self.range;
+        let names = self.value_names;
+        if !names.is_empty() {
+            let integral = range.intervals().is_some_and(|steps| {
+                range.minimum().fract() == 0.0
+                    && range.maximum() - range.minimum() == f32::from(steps)
+                    && usize::from(steps) + 1 == names.len()
+            });
+            if !integral
+                || names.len() > MAXIMUM_VALUE_NAMES
+                || self.role == ParameterRole::Bypass
+                || self.display_range.is_some()
+            {
+                return false;
+            }
+            for (index, name) in names.iter().enumerate() {
+                if name.trim().is_empty()
+                    || name.len() > MAXIMUM_VALUE_NAME_BYTES
+                    || name.chars().any(char::is_control)
+                    || names[..index]
+                        .iter()
+                        .any(|other| other.to_lowercase() == name.to_lowercase())
+                {
+                    return false;
+                }
+            }
+        }
+        if let Some((minimum, maximum)) = self.display_range
+            && (!minimum.is_finite()
+                || !maximum.is_finite()
+                || minimum == maximum
+                || self.role == ParameterRole::Bypass)
+        {
+            return false;
+        }
+        true
     }
     /// The explicit ID, if one was supplied.
     pub fn explicit_id(&self) -> Option<ParameterId> {
@@ -436,13 +531,137 @@ impl<'a> AuxiliaryBus<'a> {
 ///
 /// RAVET injects its editor client into the page, which talks to the plug-in
 /// through the [editor protocol](crate::editor). The page is limited to 1 MiB.
+///
+/// Build it with [`Editor::new`] and the builder methods, or as a literal
+/// ending in `..Editor::new(html, width, height)` (fields may be added).
+///
+/// ```
+/// use ravet_plugin::Editor;
+/// // Resizable from 818 x 393 to four times 1227 x 589, keeping the page's
+/// // width-to-height ratio.
+/// const EDITOR: Editor = Editor::new("<p>editor</p>", 1227, 589)
+///     .resizable()
+///     .with_minimum_size(818, 393)
+///     .keeping_aspect_ratio();
+/// assert_eq!(EDITOR.minimum(), (818, 393));
+/// assert_eq!(EDITOR.maximum(), (4908, 2356));
+/// assert_eq!(EDITOR.constrain(2000, 2000), (2000, 960));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Editor<'a> {
     pub html: &'a str,
+    /// The size the editor opens at.
     pub width: u32,
     pub height: u32,
-    /// Hosts may enlarge the editor up to four times its size in each direction.
+    /// Hosts may resize the editor, from [`minimum_size`](Self::minimum_size)
+    /// up to [`MAXIMUM_EDITOR_SCALE`] times its size in each direction.
     pub resizable: bool,
+    /// The smallest size of a resizable editor, at least 64 in each direction
+    /// and at most `width` x `height`; `None` (the default) is `width` x
+    /// `height`. Only for resizable editors.
+    pub minimum_size: Option<(u32, u32)>,
+    /// Keep the `width` to `height` ratio when the host resizes the editor:
+    /// sizes are fitted inside the host's proposal (see [`Editor::constrain`]),
+    /// so the page never letterboxes. Off by default; no effect on editors
+    /// that are not resizable.
+    pub keep_aspect_ratio: bool,
+}
+
+/// Largest size of a resizable editor, as a multiple of its declared size.
+pub const MAXIMUM_EDITOR_SCALE: u32 = 4;
+
+impl<'a> Editor<'a> {
+    /// A fixed-size editor of `width` x `height` logical pixels.
+    pub const fn new(html: &'a str, width: u32, height: u32) -> Self {
+        Self {
+            html,
+            width,
+            height,
+            resizable: false,
+            minimum_size: None,
+            keep_aspect_ratio: false,
+        }
+    }
+    /// Let hosts resize the editor.
+    pub const fn resizable(mut self) -> Self {
+        self.resizable = true;
+        self
+    }
+    /// The smallest size of a resizable editor; see [`Editor::minimum_size`].
+    pub const fn with_minimum_size(mut self, width: u32, height: u32) -> Self {
+        self.minimum_size = Some((width, height));
+        self
+    }
+    /// Keep the declared width-to-height ratio when resized; see
+    /// [`Editor::keep_aspect_ratio`].
+    pub const fn keeping_aspect_ratio(mut self) -> Self {
+        self.keep_aspect_ratio = true;
+        self
+    }
+    /// The smallest accepted size: the declared size unless resizable.
+    pub fn minimum(&self) -> (u32, u32) {
+        match (self.resizable, self.minimum_size) {
+            (true, Some(size)) => size,
+            _ => (self.width, self.height),
+        }
+    }
+    /// The largest accepted size: [`MAXIMUM_EDITOR_SCALE`] times the declared
+    /// size when resizable, otherwise the declared size.
+    pub fn maximum(&self) -> (u32, u32) {
+        if self.resizable {
+            (
+                self.width.saturating_mul(MAXIMUM_EDITOR_SCALE),
+                self.height.saturating_mul(MAXIMUM_EDITOR_SCALE),
+            )
+        } else {
+            (self.width, self.height)
+        }
+    }
+    /// Whether the editor accepts `width` x `height`: between
+    /// [`minimum`](Self::minimum) and [`maximum`](Self::maximum) in each
+    /// direction. Hosts that impose a size ignore the aspect ratio, so it is
+    /// not required here.
+    pub fn accepts(&self, width: u32, height: u32) -> bool {
+        let (minimum, maximum) = (self.minimum(), self.maximum());
+        (minimum.0..=maximum.0).contains(&width) && (minimum.1..=maximum.1).contains(&height)
+    }
+    /// The size the editor takes for a host's proposal: the declared size when
+    /// not resizable; otherwise each direction clamped to the
+    /// [`minimum`](Self::minimum) and [`maximum`](Self::maximum). With
+    /// [`keep_aspect_ratio`](Self::keep_aspect_ratio), the result is the
+    /// widest size inside the proposal whose height is the declared ratio's
+    /// (rounded half up), then clamped to the range, so it may exceed a
+    /// proposal below the minimum. Constraining a result returns it unchanged.
+    ///
+    /// Every format adapter applies this rule; the native table's C header
+    /// implements the same as `ravet_plugin_editor_constrain`.
+    pub fn constrain(&self, width: u32, height: u32) -> (u32, u32) {
+        if !self.resizable || self.width == 0 || self.height == 0 {
+            return (self.width, self.height);
+        }
+        let (minimum, maximum) = (self.minimum(), self.maximum());
+        if !self.keep_aspect_ratio {
+            return (
+                width.clamp(minimum.0, maximum.0),
+                height.clamp(minimum.1, maximum.1),
+            );
+        }
+        let (w, h) = (u64::from(self.width), u64::from(self.height));
+        // Height for a width, rounded half up.
+        let height_of = |x: u64| (2 * x * h + w) / (2 * w);
+        // Widest width whose height is at most `y`.
+        let widest = |y: u64| (w * (2 * y + 1) - 1) / (2 * h);
+        let lower = u64::from(minimum.0).max(if minimum.1 == 0 {
+            0
+        } else {
+            widest(u64::from(minimum.1) - 1) + 1
+        });
+        let upper = u64::from(maximum.0).min(widest(u64::from(maximum.1)));
+        let chosen = u64::from(width)
+            .min(widest(u64::from(height)))
+            .clamp(lower, upper.max(lower));
+        (chosen as u32, height_of(chosen) as u32)
+    }
 }
 
 /// Largest accepted editor page.
@@ -771,7 +990,12 @@ impl<'a> Product<'a> {
             && (editor.html.is_empty()
                 || editor.html.len() > MAXIMUM_EDITOR_HTML_BYTES
                 || !(64..=4096).contains(&editor.width)
-                || !(64..=4096).contains(&editor.height))
+                || !(64..=4096).contains(&editor.height)
+                || editor.minimum_size.is_some_and(|(width, height)| {
+                    !editor.resizable
+                        || !(64..=editor.width).contains(&width)
+                        || !(64..=editor.height).contains(&height)
+                }))
         {
             return Err(ProductError::InvalidEditor);
         }
@@ -847,6 +1071,9 @@ impl<'a> Product<'a> {
             }
             if parameter.range.canonicalize(parameter.default) != Some(parameter.default) {
                 return Err(ProductError::InvalidDefault(index));
+            }
+            if !parameter.value_labels_are_valid() {
+                return Err(ProductError::InvalidValueLabels(index));
             }
             if self.parameters[..index]
                 .iter()
@@ -987,8 +1214,13 @@ pub enum ProductError {
         second: usize,
     },
     InvalidBypass(usize),
+    /// A parameter's [value names](Parameter::with_value_names) or
+    /// [display range](Parameter::with_display_range) are invalid for it.
+    InvalidValueLabels(usize),
     InvalidIdentity(&'static str),
-    /// The editor page is empty or over 1 MiB, or its size is outside 64 to 4096.
+    /// The editor page is empty or over 1 MiB, its size is outside 64 to 4096,
+    /// or its minimum size is below 64, above its size or declared for an
+    /// editor that is not resizable.
     InvalidEditor,
     /// An editor asset has an invalid path or content type, repeats a path or
     /// exceeds the size limits; or there are assets without an editor, or more

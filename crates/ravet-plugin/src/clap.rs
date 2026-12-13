@@ -655,6 +655,10 @@ impl PluginMainThreadParams for ClapMain<'_> {
         }
         if integer_steps(range) {
             flags |= ParamInfoFlags::IS_STEPPED;
+            // Named values are validated to have integer steps.
+            if !parameter.value_names().is_empty() {
+                flags |= ParamInfoFlags::IS_ENUM;
+            }
         }
         if parameter.role() == ParameterRole::Bypass {
             flags |= ParamInfoFlags::IS_BYPASS | ParamInfoFlags::IS_STEPPED;

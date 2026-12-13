@@ -56,6 +56,8 @@ struct Ui {
     LV2UI_Write_Function write = nullptr;
     LV2UI_Controller controller = nullptr;
     LV2UI_Touch *touch = nullptr;
+    LV2UI_Resize *hostResize = nullptr;  // the host's ui:resize feature, if any
+    bool resizing = false;
     std::vector<Port> ports;
     std::vector<int32_t> portOfParameter;  // -1 when the parameter has no input port
     RavetPluginParameterV1 bypass{};
@@ -145,7 +147,10 @@ LV2UI_Handle instantiate(const LV2UI_Descriptor *, const char *pluginUri, const 
     if (widget) *widget = childView(parentFeature->data);
     if (const auto *resize = findFeature(features, LV2_UI__resize)) {
         auto *host = static_cast<LV2UI_Resize *>(resize->data);
-        if (host && host->ui_resize) host->ui_resize(host->handle, int(product.editor_width), int(product.editor_height));
+        if (host && host->ui_resize) {
+            self->hostResize = host;
+            host->ui_resize(host->handle, int(product.editor_width), int(product.editor_height));
+        }
     }
     return self.release();
 }
@@ -194,10 +199,21 @@ int idle(LV2UI_Handle handle) {
     return 0;
 }
 
+// The host resized the UI: fit its size to the product's size rule (minimum,
+// maximum, aspect ratio; RavetPlugin.h), and when it does not fit, ask the host
+// for the fitted size through its ui:resize feature (decision 0313).
 int resize(LV2UI_Feature_Handle handle, int width, int height) {
     auto *self = static_cast<Ui *>(handle);
     if (width <= 0 || height <= 0 || !self->entry->product->editor_resizable) return 1;
-    return self->entry->editor_resize(self->mirror, uint32_t(width), uint32_t(height)) == 0 ? 0 : 1;
+    uint32_t w = uint32_t(width > 16384 ? 16384 : width), h = uint32_t(height > 16384 ? 16384 : height);
+    ravet_plugin_editor_constrain(self->entry, &w, &h);
+    if (self->entry->editor_resize(self->mirror, w, h) != 0) return 1;
+    if ((w != uint32_t(width) || h != uint32_t(height)) && self->hostResize && !self->resizing) {
+        self->resizing = true;  // a host answering with another resize request
+        self->hostResize->ui_resize(self->hostResize->handle, int(w), int(h));
+        self->resizing = false;
+    }
+    return 0;
 }
 
 const void *extensionData(const char *uri) {

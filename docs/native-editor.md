@@ -503,6 +503,16 @@ enable the lock and
 uniformly scale their entire design canvas, while the standard popup retains
 its own native-size layout.
 
+Products on the generic export layer declare their editor's size rule once, on
+`ravet_plugin::Editor`: resizable or not, a minimum size, and whether resizing
+keeps the declared aspect ratio
+([decision 0313](decisions/0313-value-labels-and-editor-size.md)). The generic
+standalone runner turns it into this window's content constraints (within
+320 × 240 to 4096 × 4096) and `lock_aspect_ratio`; embedded plug-in editors
+apply the same rule through each format's sizing calls, as listed in
+[Editors](plugin-export.md#editors). A page that should fill any size still
+needs a responsive layout: hosts may impose a size the rule would not choose.
+
 `StandaloneWindow::content_size()` measures the owned content view in logical
 points, returning finite positive width/height or `None`. Sample after pumping
 rather than treating a size request as measured extent; native aspect fitting and

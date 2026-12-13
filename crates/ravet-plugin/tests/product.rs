@@ -328,12 +328,7 @@ fn invalid_descriptions_are_rejected() {
 #[test]
 fn editor_assets_are_validated() {
     use ravet_plugin::{Editor, EditorAsset, MAXIMUM_EDITOR_ASSET_BYTES};
-    const EDITOR: Editor = Editor {
-        html: "<p>x</p>",
-        width: 300,
-        height: 200,
-        resizable: false,
-    };
+    const EDITOR: Editor = Editor::new("<p>x</p>", 300, 200);
     const ASSETS: &[EditorAsset] = &[
         EditorAsset::new("app.js", b"ok()"),
         EditorAsset::new("img/knob.png", &[0x89, b'P', b'N', b'G']),

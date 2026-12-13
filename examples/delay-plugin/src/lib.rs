@@ -91,12 +91,7 @@ impl PluginExport for DelayPlugin {
     .with_layouts(&[AudioLayout::STEREO, AudioLayout::MONO])
     .with_parameters(PARAMETERS)
     .with_presets(PRESETS)
-    .with_editor(Editor {
-        html: include_str!("../editor/index.html"),
-        width: 560,
-        height: 340,
-        resizable: true,
-    })
+    .with_editor(Editor::new(include_str!("../editor/index.html"), 560, 340).resizable())
     .with_url("https://djwaudio.co/ravet/");
     fn create() -> SyncedDelay {
         SyncedDelay::default()

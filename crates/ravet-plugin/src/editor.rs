@@ -248,6 +248,8 @@ pub fn info(product: &ResolvedProduct<'_>) -> String {
                 "automatable": parameter.is_automatable(),
                 "hidden": parameter.is_hidden(),
                 "readOnly": parameter.is_read_only(),
+                "valueNames": parameter.value_names(),
+                "displayRange": parameter.display_range().map(|(low, high)| [low, high]),
             })
         })
         .collect();

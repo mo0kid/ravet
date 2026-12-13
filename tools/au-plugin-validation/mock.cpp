@@ -281,11 +281,17 @@ const RavetPluginPresetV1 presetRecords[]{
 const RavetPluginPresetsV1 presets{2, 0, presetRecords};
 // Where the mock's "earlier version" saved state (AUv2 reads au_key).
 const RavetPluginLegacyStateV1 legacyState{"mockState", "urn:ravet:mock#legacy", 0x4d6b5374, 0};
+// The choice parameter names its values; the editor keeps its aspect ratio
+// from half to four times its size (decision 0313).
+const char *const choiceNames[]{"First", "Second", "Third"};
+const RavetPluginValueNamesV1 valueNames[]{{0, 0, nullptr}, {0, 0, nullptr}, {3, 0, choiceNames}};
+const RavetPluginEditorSizeV1 editorSize{160, 90, 1280, 720, 1, 0};
 // No precision functions: adapters treat their null entries as f32 only.
 const RavetPluginEntryV1 entry{1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, format, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits,
-    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets, &legacyState};
+    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets, &legacyState,
+    valueNames, &editorSize};
 }
 extern "C" const RavetPluginEntryV1 *ravet_plugin_v1() { return &entry; }
 // The UMP events received so far (at most 8 kept); returns how many arrived.

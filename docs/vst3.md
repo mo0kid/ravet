@@ -69,7 +69,10 @@ The table supplies denormal handling; the adapter adds no denormal guard.
 Parameter IDs and physical mappings remain the product's IDs and callbacks.
 VST3 IDs must be at most `0x7fffffff`; larger explicit product IDs reject rather
 than changing session identity. Bypass, step counts, hidden and read-only flags
-are registered from metadata. Controller changes call `set_value` immediately
+are registered from metadata; parameters with
+[value names](plugin-export.md#value-names-and-display-ranges) are `kIsList`, and
+`getParamStringByValue`/`getParamValueByString` give and read their names (and
+display-range values) through the table's text functions. Controller changes call `set_value` immediately
 and use main-thread SDK messages to update the component cache, including while
 processing is suspended. Automation points become physical native parameter
 events at their original offsets. Component state is the table's envelope,
@@ -94,8 +97,11 @@ and after processing on its owning thread.
 Latency/tail queries read cached atomics. A latency change is delivered on the
 main loop as `restartComponent(kLatencyChanged)`. Finite tails saturate below
 VST3's infinite sentinel. The editor opens the product through Cocoa, HWND or
-X11 `IPlugView`, constrains resizable views to one through four times the product's
-default size (at most 16,384 pixels per dimension), resizes and idles it at about
+X11 `IPlugView`, constrains resizable views in `checkSizeConstraint` with the
+product's size rule (`ravet_plugin_editor_constrain`: its minimum, by default the
+declared size, to four times the declared size, keeping the declared aspect ratio
+when the product asks; at most 16,384 pixels per dimension), accepts `onSize`
+within those limits, resizes and idles it at about
 30 Hz, and reports queued
 begin/value/end gestures through host edit callbacks. Views keep weak lifetime
 tokens and reject calls after controller termination. macOS/Windows use the SDK

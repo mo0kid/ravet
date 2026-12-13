@@ -49,6 +49,12 @@
 //!   earlier version of the product saved state under
 //!   ([`IdentityOverrides`](crate::IdentityOverrides)); adapters pass state
 //!   found there to `load_state` when RAVET's own key is absent.
+//! - **Value names and editor size.** `value_names` lists the names of each
+//!   parameter's values ([`Parameter::with_value_names`](crate::Parameter::with_value_names)),
+//!   and `editor_size` the editor's size limits and aspect ratio
+//!   ([`Editor`](crate::Editor)); adapters fit host sizes with the header's
+//!   `ravet_plugin_editor_constrain`, the same rule as
+//!   [`Editor::constrain`](crate::Editor::constrain).
 //!
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
@@ -241,6 +247,30 @@ pub struct RavetPluginLegacyStateV1 {
     pub reserved: u32,
 }
 
+/// `RavetPluginValueNamesV1`: the names of one parameter's values.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RavetPluginValueNamesV1 {
+    /// 0, or the parameter's steps + 1.
+    pub name_count: u32,
+    pub reserved: u32,
+    /// `name_count` names, lowest value first; null when there are none.
+    pub names: *const *const c_char,
+}
+
+/// `RavetPluginEditorSizeV1`: the sizes a resizable editor accepts.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RavetPluginEditorSizeV1 {
+    pub minimum_width: u32,
+    pub minimum_height: u32,
+    pub maximum_width: u32,
+    pub maximum_height: u32,
+    /// 1 when resizing keeps the editor's width-to-height ratio.
+    pub keep_aspect_ratio: u32,
+    pub reserved: u32,
+}
+
 /// `RavetPluginNoteOutputV1` codes for `set_note_output`.
 pub mod note_output {
     pub const MIDI1: u32 = 0;
@@ -346,6 +376,11 @@ pub struct RavetPluginEntryV1 {
     pub presets: *const RavetPluginPresetsV1,
     /// Legacy state keys; added in 0.2.0, after `presets`. Never null.
     pub legacy_state: *const RavetPluginLegacyStateV1,
+    /// One record per parameter; added in 0.2.0, after `legacy_state`. Null
+    /// only without parameters.
+    pub value_names: *const RavetPluginValueNamesV1,
+    /// Editor size limits; added in 0.2.0, after `value_names`. Never null.
+    pub editor_size: *const RavetPluginEditorSizeV1,
 }
 
 /// `RavetPluginPrecisionV1`: the product's internal processing precision.
@@ -660,6 +695,9 @@ pub struct NativeStatics {
     _preset_records: Vec<RavetPluginPresetV1>,
     _presets: Box<RavetPluginPresetsV1>,
     _legacy_state: Box<RavetPluginLegacyStateV1>,
+    _value_name_lists: Vec<Vec<*const c_char>>,
+    _value_names: Vec<RavetPluginValueNamesV1>,
+    _editor_size: Box<RavetPluginEditorSizeV1>,
     entry: Box<RavetPluginEntryV1>,
 }
 
@@ -846,11 +884,54 @@ impl NativeStatics {
             aax_chunk_id: identities.legacy_aax_state_chunk.unwrap_or(0),
             reserved: 0,
         });
+        let value_name_lists = description
+            .parameters()
+            .iter()
+            .map(|parameter| {
+                parameter
+                    .value_names()
+                    .iter()
+                    .map(|name| string(name))
+                    .collect()
+            })
+            .collect::<Option<Vec<Vec<_>>>>()?;
+        let value_names: Vec<_> = value_name_lists
+            .iter()
+            .map(|names| RavetPluginValueNamesV1 {
+                name_count: names.len() as u32,
+                reserved: 0,
+                names: if names.is_empty() {
+                    ptr::null()
+                } else {
+                    names.as_ptr()
+                },
+            })
+            .collect();
+        let editor_size = Box::new(editor.map_or_else(
+            RavetPluginEditorSizeV1::default,
+            |editor| {
+                let (minimum, maximum) = (editor.minimum(), editor.maximum());
+                RavetPluginEditorSizeV1 {
+                    minimum_width: minimum.0,
+                    minimum_height: minimum.1,
+                    maximum_width: maximum.0,
+                    maximum_height: maximum.1,
+                    keep_aspect_ratio: u32::from(editor.resizable && editor.keep_aspect_ratio),
+                    reserved: 0,
+                }
+            },
+        ));
         let mut entry = Box::new(Table::<H>::ENTRY);
         entry.product = &*record;
         entry.notes = &*notes;
         entry.presets = &*presets;
         entry.legacy_state = &*legacy_state;
+        entry.value_names = if value_names.is_empty() {
+            ptr::null()
+        } else {
+            value_names.as_ptr()
+        };
+        entry.editor_size = &*editor_size;
         let mut ids: Vec<_> = product
             .parameter_ids()
             .iter()
@@ -872,6 +953,9 @@ impl NativeStatics {
             _preset_records: preset_records,
             _presets: presets,
             _legacy_state: legacy_state,
+            _value_name_lists: value_name_lists,
+            _value_names: value_names,
+            _editor_size: editor_size,
             entry,
         })
     }
@@ -1085,6 +1169,8 @@ impl<H: NativeExport> Table<H> {
         set_note_output: Self::set_note_output,
         presets: ptr::null(),
         legacy_state: ptr::null(),
+        value_names: ptr::null(),
+        editor_size: ptr::null(),
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.
@@ -2048,7 +2134,7 @@ impl<H: NativeExport> Table<H> {
                 any(target_os = "macos", target_os = "windows", target_os = "linux")
             ))]
             {
-                use crate::editor_host::{EditorHost, adjust_size};
+                use crate::editor_host::EditorHost;
                 // SAFETY: editor functions run on MAIN only.
                 let slot = unsafe { &mut *owner.editor.get() };
                 let Some(parent) = ptr::NonNull::new(parent) else {
@@ -2067,7 +2153,7 @@ impl<H: NativeExport> Table<H> {
                 let Some(mut host) = EditorHost::create(target) else {
                     return 1;
                 };
-                let (width, height) = adjust_size(editor, width, height);
+                let (width, height) = editor.constrain(width, height);
                 if host.size() != (width, height) && !host.set_size(width, height) {
                     return 1;
                 }
@@ -2103,7 +2189,7 @@ impl<H: NativeExport> Table<H> {
                 else {
                     return 1;
                 };
-                if crate::editor_host::adjust_size(editor, width, height) != (width, height) {
+                if !editor.accepts(width, height) {
                     return 1;
                 }
                 i32::from(!host.set_size(width, height))

@@ -57,5 +57,5 @@ ravet-core-midi = { workspace = true, optional = true }
 [dev-dependencies]
 allocation-counter = "=0.8.1"
 clack-host = { workspace = true, features = ["clack-plugin"] }
-clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "audio-ports-config", "note-ports", "state", "preset-discovery", "params"] }
+clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "audio-ports-config", "note-ports", "state", "preset-discovery", "params", "gui"] }
 ravet-clap-smoke = { path = "../../tools/clap-smoke" }
