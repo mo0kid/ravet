@@ -208,6 +208,7 @@ class Gui final : public AAX_CEffectGUI {
 public:
     static AAX_IEffectGUI *AAX_CALLBACK create();
     AAX_Result GetViewSize(AAX_Point *size) const AAX_OVERRIDE;
+    AAX_Result GetMinimumViewSize(AAX_Point *size) const AAX_OVERRIDE;
     AAX_Result TimerWakeup() AAX_OVERRIDE;
 protected:
     void CreateViewContents() AAX_OVERRIDE {}

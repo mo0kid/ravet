@@ -603,6 +603,11 @@ int main(int argc, char **argv) {
             require(retained, "open native editor"); pump(.15);
             if (!real) require(events.begin >= uint32_t(cycle + 1) && events.value >= uint32_t(cycle + 1) && events.end >= uint32_t(cycle + 1), "ordered editor gestures reach host");
             [retained setFrameSize:NSMakeSize(400, 200)];
+            // The mock keeps its 320 x 180 aspect ratio from 160 x 90 up.
+            if (!real) require(NSEqualSizes(retained.frame.size, NSMakeSize(356, 200)), "editor keeps its aspect ratio");
+            [retained setFrameSize:NSMakeSize(10, 10)];
+            if (!real) require(NSEqualSizes(retained.frame.size, NSMakeSize(160, 90)), "editor minimum size");
+            [retained setFrameSize:NSMakeSize(400, 200)];
             okay(AUListenerDispose(listener), "listener teardown");
             okay(AudioUnitUninitialize(unit), "deactivate");
             okay(AudioComponentInstanceDispose(unit), "dispose AU with retained view");

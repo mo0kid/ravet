@@ -166,6 +166,24 @@ inline bool isBypassed(const RavetPluginParameterV1 &bypass, double physical) {
 // Fixed symbols (audio, events, latency, enabled, the auxiliary symbols and,
 // for products with auxiliary buses, the port-group symbols) win: a parameter key that is not a valid LV2 symbol or collides with one
 // becomes p<host ID> (then '_' is appended until unique).
+// How the Turtle describes a control parameter's values. Named values
+// (decision 0313) are an enumeration with a scale point per name, also for two
+// values, which would otherwise be a toggle; other stepped parameters are an
+// enumeration from 3 to 65 values.
+struct ValueKind {
+    bool toggle = false, integral = false, enumeration = false;
+};
+inline ValueKind valueKind(const RavetPluginEntryV1 &entry, uint32_t index, const RavetPluginParameterV1 &p) {
+    const bool named = ravet_plugin_value_names(&entry, index) != nullptr;
+    const uint32_t steps = p.steps;
+    ValueKind kind;
+    kind.integral = steps && std::trunc(p.minimum) == p.minimum && std::trunc(p.maximum) == p.maximum &&
+                    p.maximum - p.minimum == double(steps);
+    kind.toggle = !named && steps == 1 && p.minimum == 0 && p.maximum == 1;
+    kind.enumeration = steps && (named || (steps > 1 && steps <= 64));
+    return kind;
+}
+
 inline std::vector<Port> portLayout(const RavetPluginEntryV1 &entry) {
     const auto &product = *entry.product;
     const auto &layout = product.layouts[0];

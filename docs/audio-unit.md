@@ -55,7 +55,10 @@ AU parameters use the product's permanent host IDs and **physical values**.
 Ranges, units, automation/read-only/hidden flags and logarithmic display hints
 come from the table. Integer-spaced stepped ranges expose indexed value strings;
 other stepped ranges retain their physical ranges and snap through the table.
-String conversion properties call the product's text functions.
+String conversion properties call the product's text functions, so
+[value names](plugin-export.md#value-names-and-display-ranges) are the indexed
+value strings (every named parameter has integer steps) and display ranges reach
+`ParameterStringFromValue`/`ParameterValueFromString`.
 
 Main-thread host changes call `set_value`, so a state save before rendering
 includes them. Non-main parameter changes, scheduled immediate/ramped parameters
@@ -153,8 +156,10 @@ host run yet; whether Logic sends MIDI 2.0 event lists to an AUv2 is unknown.
 
 ### Cocoa lifetime and validation
 
-The Cocoa factory calls `editor_open` with `VIEW_COCOA`, resizes within the
-product's bounds, and closes the editor before destroying the product. A 30 Hz
+The Cocoa factory calls `editor_open` with `VIEW_COCOA`, fits every
+`setFrameSize:` to the product's size rule (`ravet_plugin_editor_constrain`: its
+minimum to four times its size, keeping its aspect ratio when the product asks;
+[decision 0313](decisions/0313-value-labels-and-editor-size.md)), and closes the editor before destroying the product. A 30 Hz
 main-run-loop timer calls `editor_idle`, drains `take_edits`, and reports
 begin/value/end gestures through `AUEventListenerNotify`. The NSView and timer
 hold **weak lifetime tokens**. A host may retain the view after disposing the AU;
@@ -254,7 +259,7 @@ container app once also registers the extension, as for any AUv3.
 | Latency, tail | Read from `timing` after allocation and after each block; changes are posted as KVO notifications on `latency` and `tailTime` |
 | Transport | `musicalContextBlock` and `transportStateBlock`, with the AUv2 validation rules and sample-residue canonicalization ([decision 0294](decisions/0294-au-transport-sample-residue.md)) |
 | Precision | f32 host buffers; `F64` products process in f64 inside the table, converting while copying |
-| Editor | Products with an editor get a `com.apple.AudioUnit-UI` extension whose principal class is an `AUViewController`; its view hosts the web editor (`editor_open` with `VIEW_COCOA`) and resizes it in `viewDidLayout`. Editor edits become touch/value/release automation events on the tree. Products without an editor get a `com.apple.AudioUnit` extension, so hosts show their generic view |
+| Editor | Products with an editor get a `com.apple.AudioUnit-UI` extension whose principal class is an `AUViewController`; its view hosts the web editor (`editor_open` with `VIEW_COCOA`) and resizes it in `viewDidLayout`, fitted to the product's size rule (minimum, maximum, aspect ratio); when the host's view size does not fit, the controller sets `preferredContentSize` to the fitted size, which hosts may or may not follow. Editor edits become touch/value/release automation events on the tree. Products without an editor get a `com.apple.AudioUnit` extension, so hosts show their generic view |
 
 Table calls marked MAIN run on the extension's main thread (the adapter
 dispatches there from XPC queues). The render block touches only storage

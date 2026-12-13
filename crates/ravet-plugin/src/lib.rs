@@ -123,9 +123,10 @@ pub use preset::{Preset, PresetData};
 pub use product::{
     AuxiliaryBus, Category, Editor, EditorAsset, MAXIMUM_BUS_NAME_BYTES,
     MAXIMUM_EDITOR_ASSET_BYTES, MAXIMUM_EDITOR_ASSETS, MAXIMUM_EDITOR_ASSETS_TOTAL_BYTES,
-    MAXIMUM_EDITOR_HTML_BYTES, MAXIMUM_KEY_BYTES, MAXIMUM_PARAMETERS, MpeZones, NoteModel,
-    NotePorts, Parameter, ParameterRole, Precision, Product, ProductError, ResolvedProduct,
-    StateFormat, derive_parameter_id,
+    MAXIMUM_EDITOR_HTML_BYTES, MAXIMUM_EDITOR_SCALE, MAXIMUM_KEY_BYTES, MAXIMUM_PARAMETERS,
+    MAXIMUM_VALUE_NAME_BYTES, MAXIMUM_VALUE_NAMES, MpeZones, NoteModel, NotePorts, Parameter,
+    ParameterRole, Precision, Product, ProductError, ResolvedProduct, StateFormat,
+    derive_parameter_id,
 };
 
 #[cfg(feature = "native")]

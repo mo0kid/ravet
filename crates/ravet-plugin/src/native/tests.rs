@@ -134,12 +134,7 @@ impl PluginExport for TestPlugin {
     .with_parameters(PARAMETERS)
     .with_bypass(BypassPolicy::Hard)
     .with_presets(PRESETS)
-    .with_editor(Editor {
-        html: "<p>test</p>",
-        width: 300,
-        height: 200,
-        resizable: true,
-    });
+    .with_editor(Editor::new("<p>test</p>", 300, 200).resizable());
     fn create() -> Recorder {
         Recorder::default()
     }
@@ -882,7 +877,11 @@ fn rust_records_match_the_c_header() {
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
         latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
-        prepare_precision, process64, notes, set_note_output, presets, legacy_state);
+        prepare_precision, process64, notes, set_note_output, presets, legacy_state, value_names,
+        editor_size);
+    check!("RavetPluginValueNamesV1", RavetPluginValueNamesV1; name_count, reserved, names);
+    check!("RavetPluginEditorSizeV1", RavetPluginEditorSizeV1; minimum_width, minimum_height,
+        maximum_width, maximum_height, keep_aspect_ratio, reserved);
     check!("RavetPluginLegacyStateV1", RavetPluginLegacyStateV1; au_key, lv2_key, aax_chunk_id,
         reserved);
     check!("RavetPluginPresetV1", RavetPluginPresetV1; name, category, tag_count, state_length,
@@ -1704,12 +1703,7 @@ impl PluginExport for StatefulPlugin {
         },
     )
     .with_parameters(&[Parameter::linear("gain", "Gain", 0.0, 2.0, 1.0).with_id(GAIN)])
-    .with_editor(Editor {
-        html: "<p>test</p>",
-        width: 300,
-        height: 200,
-        resizable: false,
-    });
+    .with_editor(Editor::new("<p>test</p>", 300, 200));
     fn create() -> Counter {
         Self::create_instance().processor()
     }
@@ -2271,4 +2265,340 @@ mod note_models {
         // SAFETY: created by this table.
         unsafe { (table.destroy)(instance) };
     }
+}
+
+/// A product with value names, a display range and a constrained editor.
+struct LabelledPlugin;
+impl PluginExport for LabelledPlugin {
+    type Processor = Recorder;
+    const PRODUCT: Product<'static> = Product::new(
+        "Labelled Test",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.labelled-test",
+        Category::Effect,
+        StateFormat {
+            tag: *b"RVTLBL01",
+            version: 1,
+        },
+    )
+    .with_parameters(&[
+        Parameter::linear("drive", "Drive", 0.0, 1.0, 0.5).with_display_range(0.0, 10.0),
+        Parameter::toggle("waveform", "Waveform", false).with_value_names(&["Saw", "Square"]),
+        Parameter::stepped("sync", "Sync", 0.0, 2.0, 2, 0.0).with_value_names(&[
+            "Internal",
+            "Host",
+            "MIDI clock",
+        ]),
+    ])
+    .with_editor(
+        Editor::new("<p>test</p>", 1227, 589)
+            .resizable()
+            .with_minimum_size(818, 393)
+            .keeping_aspect_ratio(),
+    );
+    fn create() -> Recorder {
+        Recorder::default()
+    }
+}
+struct LabelledHost;
+impl NativeExport for LabelledHost {
+    type Plugin = LabelledPlugin;
+    type Kernel = crate::Kernel<0>;
+    fn statics() -> Option<&'static NativeStatics> {
+        static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+        STATICS
+            .get_or_init(NativeStatics::new::<LabelledHost>)
+            .as_ref()
+    }
+}
+
+#[test]
+fn value_names_and_display_ranges_reach_the_table() {
+    // SAFETY: a nonnull table lives as long as the library.
+    let table = unsafe { entry::<LabelledHost>().as_ref() }.expect("table");
+    let format = |index: u32, value: f64| {
+        let mut buffer = [0 as c_char; 64];
+        // SAFETY: 64 writable bytes.
+        let status = unsafe { (table.value_to_text)(index, value, buffer.as_mut_ptr(), 64) };
+        assert_eq!(status, 0);
+        // SAFETY: NUL-terminated by value_to_text.
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let parse = |index: u32, text: &CStr| {
+        let mut value = f64::NAN;
+        // SAFETY: a NUL-terminated string and an aligned output.
+        let status = unsafe { (table.text_to_value)(index, text.as_ptr(), &mut value) };
+        (status == 0).then_some(value)
+    };
+    assert_eq!(format(0, 0.5), "5.00");
+    assert_eq!(parse(0, c"7"), Some(f64::from(0.7_f32)));
+    assert_eq!(format(1, 0.0), "Saw");
+    assert_eq!(format(1, 1.0), "Square");
+    assert_eq!(parse(1, c"square"), Some(1.0));
+    assert_eq!(format(2, 2.0), "MIDI clock");
+    assert_eq!(parse(2, c"Host"), Some(1.0));
+    assert_eq!(parse(2, c"Clock"), None);
+
+    // SAFETY: one record per parameter, living as long as the library.
+    let records = unsafe { slice::from_raw_parts(table.value_names, 3) };
+    assert_eq!(records[0].name_count, 0);
+    assert!(records[0].names.is_null());
+    let names = |record: &RavetPluginValueNamesV1| {
+        // SAFETY: name_count strings.
+        unsafe { slice::from_raw_parts(record.names, record.name_count as usize) }
+            .iter()
+            .map(|name| text(*name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&records[1]), ["Saw", "Square"]);
+    assert_eq!(names(&records[2]), ["Internal", "Host", "MIDI clock"]);
+    // The TestPlugin table names nothing but still has a record per parameter.
+    // SAFETY: as above.
+    let plain = unsafe { slice::from_raw_parts(table_records().0, table_records().1) };
+    assert!(plain.iter().all(|record| record.name_count == 0));
+
+    // SAFETY: never null.
+    let size = unsafe { table.editor_size.as_ref() }.expect("editor size");
+    if cfg!(feature = "editor") {
+        assert_eq!(
+            *size,
+            RavetPluginEditorSizeV1 {
+                minimum_width: 818,
+                minimum_height: 393,
+                maximum_width: 4908,
+                maximum_height: 2356,
+                keep_aspect_ratio: 1,
+                reserved: 0,
+            }
+        );
+    } else {
+        assert_eq!(*size, RavetPluginEditorSizeV1::default());
+    }
+    // SAFETY: never null.
+    let fixed = unsafe { table_size().as_ref() }.expect("editor size");
+    if cfg!(feature = "editor") {
+        assert_eq!(
+            (
+                fixed.minimum_width,
+                fixed.maximum_width,
+                fixed.keep_aspect_ratio
+            ),
+            (300, 1200, 0)
+        );
+    }
+}
+
+fn table_records() -> (*const RavetPluginValueNamesV1, usize) {
+    let table = table();
+    // SAFETY: the product record lives as long as the library.
+    let count = unsafe { &*table.product }.parameter_count as usize;
+    (table.value_names, count)
+}
+
+fn table_size() -> *const RavetPluginEditorSizeV1 {
+    table().editor_size
+}
+
+#[test]
+fn product_validation_rejects_bad_value_labels_and_editor_sizes() {
+    use crate::ProductError;
+    const BASE: Product<'static> = Product::new(
+        "Labels",
+        "RAVET",
+        "1.0.0",
+        "org.ravet.labels",
+        Category::Effect,
+        StateFormat {
+            tag: *b"RVTLBL02",
+            version: 1,
+        },
+    );
+    let invalid = |parameter: Parameter<'static>| {
+        let parameters: &'static [Parameter<'static>] = Box::leak(Box::new([parameter]));
+        BASE.with_parameters(parameters).resolve().err()
+    };
+    let bad = Some(ProductError::InvalidValueLabels(0));
+    let toggle = Parameter::toggle("t", "T", false);
+    assert_eq!(invalid(toggle.with_value_names(&["A", "B"])), None);
+    assert_eq!(invalid(toggle.with_value_names(&["A"])), bad, "count");
+    assert_eq!(invalid(toggle.with_value_names(&["A", "a"])), bad, "case");
+    assert_eq!(invalid(toggle.with_value_names(&["A", " "])), bad, "blank");
+    assert_eq!(
+        invalid(toggle.with_value_names(&["A", "B\n"])),
+        bad,
+        "control"
+    );
+    let long: &'static str = Box::leak("x".repeat(65).into_boxed_str());
+    let names: &'static [&'static str] = Box::leak(Box::new(["A", long]));
+    assert_eq!(invalid(toggle.with_value_names(names)), bad, "length");
+    assert_eq!(
+        invalid(Parameter::linear("l", "L", 0.0, 1.0, 0.0).with_value_names(&["A", "B"])),
+        bad,
+        "continuous"
+    );
+    assert_eq!(
+        invalid(Parameter::stepped("s", "S", 0.0, 1.0, 2, 0.0).with_value_names(&["A", "B", "C"])),
+        bad,
+        "fractional steps"
+    );
+    assert_eq!(
+        invalid(Parameter::bypass("b", "B").with_value_names(&["A", "B"])),
+        bad,
+        "bypass"
+    );
+    assert_eq!(
+        invalid(
+            toggle
+                .with_value_names(&["A", "B"])
+                .with_display_range(0.0, 1.0)
+        ),
+        bad,
+        "both"
+    );
+    let knob = Parameter::linear("k", "K", 0.0, 1.0, 0.0);
+    assert_eq!(invalid(knob.with_display_range(0.0, 10.0)), None);
+    assert_eq!(invalid(knob.with_display_range(10.0, -10.0)), None);
+    assert_eq!(invalid(knob.with_display_range(1.0, 1.0)), bad, "empty");
+    assert_eq!(invalid(knob.with_display_range(0.0, f32::INFINITY)), bad);
+    assert_eq!(
+        invalid(Parameter::bypass("b", "B").with_display_range(0.0, 10.0)),
+        bad
+    );
+
+    let editor = |editor: Editor<'static>| BASE.with_editor(editor).resolve().err();
+    let page = Editor::new("<p>x</p>", 300, 200);
+    assert_eq!(editor(page.resizable().with_minimum_size(64, 64)), None);
+    assert_eq!(editor(page.resizable().with_minimum_size(300, 200)), None);
+    assert_eq!(editor(page.keeping_aspect_ratio()), None);
+    for invalid in [
+        page.with_minimum_size(200, 100),
+        page.resizable().with_minimum_size(63, 100),
+        page.resizable().with_minimum_size(301, 100),
+        page.resizable().with_minimum_size(100, 201),
+    ] {
+        assert_eq!(editor(invalid), Some(ProductError::InvalidEditor));
+    }
+}
+
+/// `ravet_plugin_editor_constrain` in the C header agrees with
+/// [`Editor::constrain`], and both keep their own results unchanged. Skipped
+/// when no C compiler is installed.
+#[test]
+fn c_editor_constraint_matches_rust() {
+    use std::process::Command;
+    let editors = [
+        Editor::new("x", 300, 200),
+        Editor::new("x", 300, 200).resizable(),
+        Editor::new("x", 300, 200)
+            .resizable()
+            .keeping_aspect_ratio(),
+        Editor::new("x", 1227, 589)
+            .resizable()
+            .with_minimum_size(818, 393),
+        Editor::new("x", 1227, 589)
+            .resizable()
+            .with_minimum_size(818, 393)
+            .keeping_aspect_ratio(),
+        Editor::new("x", 641, 97)
+            .resizable()
+            .with_minimum_size(64, 64)
+            .keeping_aspect_ratio(),
+        Editor::new("x", 4096, 64)
+            .resizable()
+            .keeping_aspect_ratio(),
+    ];
+    let proposals: Vec<(u32, u32)> = [0, 1, 63, 64, 100, 393, 589, 817, 818, 1000, 1227, 2000]
+        .iter()
+        .flat_map(|w| {
+            [0, 1, 64, 97, 200, 392, 393, 589, 960, 2356, 2357, 20000]
+                .iter()
+                .map(move |h| (*w, *h))
+        })
+        .chain([(u32::MAX, u32::MAX), (4908, 2356), (16384, 16384)])
+        .collect();
+    let mut expected = Vec::new();
+    let mut program = String::from(
+        "#include <stdio.h>\n#include \"RavetPlugin.h\"\nint main(void) {\n\
+         RavetPluginProductV1 p = {0}; RavetPluginEditorSizeV1 s = {0};\n\
+         RavetPluginEntryV1 e = {0}; uint32_t w, h;\n\
+         e.byte_size = sizeof e; e.product = &p; e.editor_size = &s;\n",
+    );
+    for editor in editors {
+        let (minimum, maximum) = (editor.minimum(), editor.maximum());
+        program.push_str(&format!(
+            "p.editor_width = {}; p.editor_height = {}; p.editor_resizable = {};\n\
+             s.minimum_width = {}; s.minimum_height = {}; s.maximum_width = {}; \
+             s.maximum_height = {}; s.keep_aspect_ratio = {};\n",
+            editor.width,
+            editor.height,
+            u32::from(editor.resizable),
+            minimum.0,
+            minimum.1,
+            maximum.0,
+            maximum.1,
+            u32::from(editor.resizable && editor.keep_aspect_ratio),
+        ));
+        for (width, height) in &proposals {
+            let result = editor.constrain(*width, *height);
+            assert_eq!(editor.constrain(result.0, result.1), result, "stable");
+            assert!(editor.accepts(result.0, result.1), "{result:?}");
+            if editor.keep_aspect_ratio && editor.resizable {
+                let exact =
+                    f64::from(result.0) * f64::from(editor.height) / f64::from(editor.width);
+                assert!((f64::from(result.1) - exact).abs() <= 0.5, "{result:?}");
+            }
+            expected.push(result);
+            program.push_str(&format!(
+                "w = {width}u; h = {height}u; ravet_plugin_editor_constrain(&e, &w, &h); \
+                 printf(\"%u %u\\n\", w, h);\n"
+            ));
+        }
+    }
+    // A table without the field keeps the 0.1 rule: one to four times, no aspect.
+    program.push_str(
+        "e.byte_size = offsetof(RavetPluginEntryV1, value_names);\n\
+         p.editor_width = 300; p.editor_height = 200; p.editor_resizable = 1;\n\
+         w = 100; h = 5000; ravet_plugin_editor_constrain(&e, &w, &h); printf(\"%u %u\\n\", w, h);\n\
+         return 0; }\n",
+    );
+    expected.push((300, 800));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory =
+        std::env::temp_dir().join(format!("ravet-plugin-constrain-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("constrain.c");
+    let binary = directory.join("constrain");
+    std::fs::write(&source, program).unwrap();
+    let compiled = Command::new(if cfg!(windows) { "clang" } else { "cc" })
+        .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(root.join("include"))
+        .arg("-I")
+        .arg(root.join("../ravet-native/include"))
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .status();
+    let Ok(status) = compiled else {
+        eprintln!("no C compiler; constraint check skipped");
+        return;
+    };
+    assert!(status.success(), "the header must compile as C99");
+    let output = Command::new(&binary).output().unwrap();
+    let actual: Vec<(u32, u32)> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (w, h) = line.split_once(' ').unwrap();
+            (w.parse().unwrap(), h.parse().unwrap())
+        })
+        .collect();
+    assert_eq!(actual.len(), expected.len());
+    for (index, (c, rust)) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(c, rust, "case {index}");
+    }
+    let _ = std::fs::remove_dir_all(directory);
 }

@@ -946,14 +946,14 @@ public:
     tresult PLUGIN_API canResize() override {
         auto l = life.lock(); return l && l->alive && l->instance.api->product->editor_resizable ? kResultTrue : kResultFalse;
     }
+    // The product's size rule (minimum, maximum, aspect ratio) from RavetPlugin.h.
     tresult PLUGIN_API checkSizeConstraint(ViewRect* size) override {
         auto l = life.lock();
         if (!l || !l->alive || !size) return kResultFalse;
-        const auto& p = *l->instance.api->product;
-        const int64_t width = p.editor_resizable ? std::clamp<int64_t>(int64_t(size->right) - size->left,
-            p.editor_width, std::min<uint32_t>(4 * p.editor_width, 16384)) : p.editor_width;
-        const int64_t height = p.editor_resizable ? std::clamp<int64_t>(int64_t(size->bottom) - size->top,
-            p.editor_height, std::min<uint32_t>(4 * p.editor_height, 16384)) : p.editor_height;
+        const auto proposed = [](int64_t extent) { return uint32_t(std::clamp<int64_t>(extent, 0, 16384)); };
+        uint32_t w = proposed(int64_t(size->right) - size->left), h = proposed(int64_t(size->bottom) - size->top);
+        ravet_plugin_editor_constrain(l->instance.api, &w, &h);
+        const int64_t width = w, height = h;
         if (int64_t(size->left) + width > INT32_MAX || int64_t(size->top) + height > INT32_MAX) return kResultFalse;
         size->right = int32_t(int64_t(size->left) + width);
         size->bottom = int32_t(int64_t(size->top) + height);
@@ -965,10 +965,7 @@ private:
         const int64_t width = int64_t(size->right) - size->left, height = int64_t(size->bottom) - size->top;
         if (width < 1 || height < 1 || width > 16384 || height > 16384) return false;
         auto l = life.lock(); if (!l) return false;
-        auto& p = *l->instance.api->product;
-        return p.editor_resizable ? width >= p.editor_width && width <= 4 * p.editor_width &&
-            height >= p.editor_height && height <= 4 * p.editor_height :
-            width == p.editor_width && height == p.editor_height;
+        return ravet_plugin_editor_accepts(l->instance.api, uint32_t(width), uint32_t(height));
     }
     static const char* platform() {
 #if SMTG_OS_MACOS
@@ -1044,6 +1041,8 @@ public:
             if (meta.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY) info.flags = (info.flags & ~ParameterInfo::kCanAutomate) | ParameterInfo::kIsReadOnly;
             if (meta.flags & RAVET_PLUGIN_PARAMETER_HIDDEN) info.flags |= ParameterInfo::kIsHidden;
             if (int32_t(i) == p.bypass_index) info.flags |= ParameterInfo::kIsBypass;
+            // Named values: hosts list them (getParamStringByValue gives the names).
+            if (ravet_plugin_value_names(instance.api, i)) info.flags |= ParameterInfo::kIsList;
             parameters.addParameter(new TableParameter(i, info));
         }
         if (p.note_input) {

@@ -40,6 +40,47 @@ names, the three-part version, the reverse-domain plug-in ID, layouts (effects
 need audio input), auxiliary buses, at most 1,024 parameters, keys, defaults and
 a single bypass toggle. It then resolves parameter IDs and format identities.
 
+### Value names and display ranges
+
+By default hosts show a parameter's plain value as a number, and unitless 0/1
+toggles as `On`/`Off`. Two declarations change what every format shows
+([decision 0313](decisions/0313-value-labels-and-editor-size.md)):
+
+```rust
+use ravet_plugin::Parameter;
+
+const PARAMETERS: &[Parameter] = &[
+    // Hosts show Saw/Square, and Internal/Host/MIDI clock.
+    Parameter::toggle("waveform", "Waveform", false).with_value_names(&["Saw", "Square"]),
+    Parameter::stepped("sync", "Sync", 0.0, 2.0, 2, 0.0)
+        .with_value_names(&["Internal", "Host", "MIDI clock"]),
+    // Plain 0..1 for the processor, shown and typed as 0..10.
+    Parameter::linear("drive", "Drive", 0.0, 1.0, 0.5).with_display_range(0.0, 10.0),
+];
+```
+
+- `with_value_names` names every value of a parameter with integer steps
+  (integral minimum, `maximum - minimum == steps`), lowest first: one name per
+  value, at most 256, each nonblank, at most 64 bytes and distinct ignoring
+  case. Text is the name (no unit); typed text matches a name ignoring case
+  and surrounding space, or the plain number. Formats that list values get the
+  names: CLAP `CLAP_PARAM_IS_ENUM`, VST3 `kIsList`, AUv2/AUv3 indexed value
+  strings, AAX discrete steps with the names as their text, LV2
+  `lv2:enumeration` with a `lv2:scalePoint` per name (also for two values,
+  which would otherwise be `lv2:toggled`).
+- `with_display_range(minimum, maximum)` maps the plain range linearly onto
+  another for text: values show on the display range with the usual decimals
+  and unit, and typed numbers are read on it. The processor, state,
+  automation and normalized host values keep the plain range. The bounds are
+  finite and differ (a reversed range is allowed).
+- Neither applies to the bypass parameter, and a parameter takes one or the
+  other. `Product::resolve` rejects invalid declarations with
+  `ProductError::InvalidValueLabels(index)`. The editor protocol's `info`
+  message carries them as `valueNames` and `displayRange`.
+- LV2 hosts without a text callback show the plain value of continuous
+  parameters; the display range reaches LV2 only in enumeration scale-point
+  labels.
+
 ### Auxiliary buses and sidechains
 
 Besides the main bus, a product may declare up to sixty-four auxiliary buses: for
@@ -539,8 +580,11 @@ The `clap` feature (`plugin-clap` on the umbrella crate) builds the CLAP side:
 - The descriptor, audio ports, MIDI input/output ports and parameters come from the product.
   Audio ports are the main bus (port 0, flagged main) followed by the
   [auxiliary buses](#auxiliary-buses-and-sidechains).
-  Parameters with integer steps, and the bypass toggle, are marked stepped.
-- Parameter text uses `ravet_plugin::text`, shared with the native table. The
+  Parameters with integer steps, and the bypass toggle, are marked stepped;
+  parameters with [value names](#value-names-and-display-ranges) are also
+  marked `CLAP_PARAM_IS_ENUM`.
+- Parameter text uses `ravet_plugin::text`, shared with the native table.
+  Value names and display ranges apply first. The
   bypass parameter and unitless 0/1 toggles read `On`/`Off`; hosts may type
   either the word or the number. Other values show two decimals below
   100, one from 100 (dropped when zero) and none for logarithmic values from
@@ -608,6 +652,11 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
 - **Parameters.** Text uses the same formatting as CLAP; text that does not fit
   the caller's buffer is truncated at a character boundary and reported with 1.
   `normalize`/`denormalize` honour scale and steps and clamp and snap.
+  `value_names` (after `legacy_state`; read it with
+  `ravet_plugin_value_names(entry, index)`, which returns `NULL` for parameters
+  shown as numbers and for older tables) lists each parameter's
+  [value names](#value-names-and-display-ranges), so adapters can declare list
+  parameters.
 - **Instances** own the parameter cache, the editor edit queue and the
   processor inside its policies and denormal guard. `set_value` (a host-side
   change) and editor edits update the cache at once and mark the parameter;
@@ -653,8 +702,14 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
   editor host as the CLAP GUI extension, to the platform's view kind:
   `RAVET_PLUGIN_VIEW_COCOA` (`NSView`) on macOS, `RAVET_PLUGIN_VIEW_WIN32`
   (`HWND`) on Windows and `RAVET_PLUGIN_VIEW_X11` (X11 Window ID) on Linux;
-  other kinds return 1. Resizable editors accept one to four times the
-  product's size. `take_edits` returns the editor's begin/value/end edits for
+  other kinds return 1. Resizable editors accept their minimum size (the
+  declared size unless the product sets one) to four times their declared
+  size. `editor_size` (after `value_names`) carries these limits and the
+  aspect-ratio flag; adapters fit host sizes with
+  `ravet_plugin_editor_constrain(entry, &width, &height)`, which applies the
+  same rule as `Editor::constrain` and falls back to one to four times without
+  an aspect ratio for older tables. `editor_open` fits its size the same way;
+  `editor_resize` accepts any size within the limits. `take_edits` returns the editor's begin/value/end edits for
   the adapter to report to the host. The web view polls the cache itself;
   `editor_idle` pumps GTK on Linux and does nothing elsewhere.
 
@@ -694,7 +749,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   not resizable get a fixed-size window (`RunnerOptions::fixed_size` overrides
   this): equal content constraints, which also remove the resize border and
   maximize button on Windows and make the GTK window non-resizable on Linux
-  ([decision 0310](decisions/0310-standalone-headless.md)).
+  ([decision 0310](decisions/0310-standalone-headless.md)). A resizable
+  editor's window keeps to the editor's minimum and maximum size, within the
+  window's own 320 × 240 to 4096 × 4096, and to its aspect ratio when the
+  editor keeps one ([decision 0313](decisions/0313-value-labels-and-editor-size.md)).
 - **Settings popup.** The runner lists devices with `IoInventory::scan` (also
   usable on its own) and answers the popup's actions. Start opens the selected
   output, or a clocked duplex stream with an input, at the chosen rate and
@@ -974,9 +1032,44 @@ The transport and injected JavaScript client are described below.
 
 ## Editors
 
-`Product::with_editor(Editor { html, width, height, resizable })` gives a product
-a web editor: one HTML page of up to 1 MiB, between 64 and 4096 pixels in each
-direction. Resizable editors may grow to four times their size.
+`Product::with_editor(Editor::new(html, width, height))` gives a product a web
+editor: one HTML page of up to 1 MiB, between 64 and 4096 pixels in each
+direction, opening at `width` × `height`. By default the editor keeps that
+size. Builder methods make it resizable
+([decision 0313](decisions/0313-value-labels-and-editor-size.md)):
+
+```rust
+use ravet_plugin::Editor;
+
+const EDITOR: Editor = Editor::new(include_str!("../editor/index.html"), 1227, 589)
+    .resizable()                  // up to four times 1227 × 589
+    .with_minimum_size(818, 393)  // down to 818 × 393 (default: 1227 × 589)
+    .keeping_aspect_ratio();      // sizes keep 1227:589
+```
+
+- A resizable editor accepts sizes from its minimum (at least 64 in each
+  direction and at most its declared size) to four times its declared size.
+- With `keeping_aspect_ratio`, every format fits the host's proposed size to
+  the declared ratio: the widest size inside the proposal whose height is the
+  ratio's (rounded half up), clamped to the limits, so the page never
+  letterboxes. `Editor::constrain` is the rule; fitting its result again
+  changes nothing.
+- How each format applies it: CLAP `get_resize_hints` (with
+  `preserve_aspect_ratio` and the declared ratio) and `adjust_size`; VST3
+  `checkSizeConstraint` and `onSize`; the AUv2 Cocoa view fits its own frame;
+  AUv3 fits the editor in `viewDidLayout` and asks the host for the fitted size
+  through `preferredContentSize`; LV2 fits host `ui:resize` calls and asks the
+  host for the fitted size through its `ui:resize` feature; AAX reports the
+  minimum through `GetMinimumViewSize` (Pro Tools opens AAX editors at
+  `GetViewSize`, the declared size); the standalone window sets content
+  constraints and locks its aspect ratio.
+- CLAP `set_size` and the native table's `editor_resize` accept any size
+  within the limits, also one off the ratio, so a host that imposes a size
+  still gets a working (letterboxed) editor.
+- `Editor` is a struct with public fields; `Editor::new` fills the new
+  `minimum_size` (`None`) and `keep_aspect_ratio` (`false`) fields. Literals
+  naming only `html`, `width`, `height` and `resizable` no longer compile:
+  use `Editor::new` or end the literal with `..Editor::new(html, width, height)`.
 
 The editor is built only with the `ravet-plugin` feature `editor` (umbrella
 `plugin-editor`), which adds `ravet-webview`:
@@ -1026,7 +1119,7 @@ const ASSETS: &[EditorAsset] = &[
     // An explicit content type when the extension does not give one.
     EditorAsset { path: "data/curve.bin", mime: "application/octet-stream", data: include_bytes!("../editor/curve.bin") },
 ];
-// Product::new(…).with_editor(Editor { … }).with_editor_assets(ASSETS)
+// Product::new(…).with_editor(Editor::new(…)).with_editor_assets(ASSETS)
 ```
 
 The page then refers to each asset by its relative path, exactly as declared:

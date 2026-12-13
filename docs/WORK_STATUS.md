@@ -53,6 +53,45 @@ Evidence, macOS arm64 (rustc 1.100.0) only:
 - Not done: Windows and Linux were not built or run with this change; the
   DW-303 application was not rebuilt against it; no listening test of the
   first block after Start.
+<a id="value-labels-and-editor-size"></a>
+
+## Value labels and editor size limits — 13 December 2026
+
+The DW-303 port found that hosts showed On/Off and 0/1/2 for its named
+switches and plain 0–1 for knobs it showed as 0–10, and that its editor could
+neither shrink to its 0.1.x minimum nor keep its aspect ratio. Parameters now
+declare value names or a display range, editors a minimum size and a kept
+aspect ratio, and every export applies them
+([decision 0313](decisions/0313-value-labels-and-editor-size.md),
+[guide](plugin-export.md#value-names-and-display-ranges)). Evidence, macOS
+arm64 (rustc 1.100.0), offline:
+
+- Rust: `cargo test --workspace --locked` 1,502 passed, 0 failed (3 ignored),
+  including 71 Rustdoc tests; `cargo test -p ravet-plugin --all-features` 144
+  passed. Text, validation, native-table records (C header layout included)
+  and the standalone window limits are covered.
+- In-process CLAP host (`tests/clap_labels.rs`): names, display values, parsing
+  and `IS_ENUM`; resize hints with the preserved ratio and `adjust_size`
+  (818 × 393 minimum, 2000 × 2000 → 2000 × 960, four times at most).
+- A C99 program built against `RavetPlugin.h` agrees with `Editor::constrain`
+  for 7 editors × 147 proposals and the 0.1 fallback for earlier tables.
+- VST3 mock contracts (VST3 SDK, CTest 1/1): `kIsList` and step names, typed
+  names, `checkSizeConstraint` minimum, ratio and maximum, `onSize` limits.
+- AUv2 (`scripts/bundle-au.py --mock … --validate`, AudioUnitSDK): contracts
+  pass for all ten mocks; the Cocoa view keeps its ratio (400 × 200 →
+  356 × 200) and minimum (160 × 90).
+- AUv3 (`scripts/bundle-auv3.py --mock … --validate`): contracts pass for all
+  six mocks; `viewDidLayout` asks for 356 × 200 and 160 × 90 through
+  `preferredContentSize`.
+- AAX adapter tests (synthetic host, AAX SDK 2.10.0, CTest 3/3):
+  `GetMinimumViewSize` reports the declared and the fixed minimum.
+- LV2 CTest with the LV2 SDK and lilv: 10/10. Host `ui:resize` calls are
+  fitted and the fitted size is requested from the host; named values are an
+  enumeration even for two values; the mock Turtle is unchanged.
+
+Not run: any DAW or host showing the names or resizing an editor, hand-dragged
+windows, Linux and Windows builds of the changed adapters, and a DW-303 build
+against this tree.
 
 <a id="linux-windows-0-2-0-rerun"></a>
 

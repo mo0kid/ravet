@@ -115,6 +115,32 @@ typedef struct RavetPluginLegacyStateV1 {
     uint32_t reserved;
 } RavetPluginLegacyStateV1;
 
+/* The names of a parameter's values (0.2.0, decision 0313). name_count is 0
+   for parameters whose values show as numbers; otherwise it is steps + 1 and
+   the parameter has integer steps (minimum integral, maximum - minimum ==
+   steps): names[i] is the text of value minimum + i. value_to_text returns
+   these names and text_to_value accepts them (ignoring case), so adapters
+   need the list only to declare list parameters to hosts (VST3 kIsList, LV2
+   enumeration scale points). Names are nonblank, at most 64 bytes, at most
+   256 per parameter and distinct ignoring case. */
+typedef struct RavetPluginValueNamesV1 {
+    uint32_t name_count;
+    uint32_t reserved;
+    const char *const *names;     /* NULL when name_count is 0 */
+} RavetPluginValueNamesV1;
+
+/* The sizes a resizable editor accepts (0.2.0, decision 0313), in the units
+   of editor_open. Editors that are not resizable have minimum == maximum ==
+   the product's editor size; products without an editor have zeros. With
+   keep_aspect_ratio, adapters fit sizes to editor_width : editor_height. Use
+   ravet_plugin_editor_constrain rather than reading this directly. */
+typedef struct RavetPluginEditorSizeV1 {
+    uint32_t minimum_width, minimum_height;
+    uint32_t maximum_width, maximum_height;
+    uint32_t keep_aspect_ratio;   /* 1: keep editor_width : editor_height */
+    uint32_t reserved;
+} RavetPluginEditorSizeV1;
+
 /* Where a product's generated note events go (set_note_output). */
 enum RavetPluginNoteOutputV1 {
     RAVET_PLUGIN_NOTE_OUTPUT_MIDI1 = 0,       /* RAVET_NATIVE_MIDI only (default) */
@@ -301,9 +327,12 @@ typedef struct RavetPluginEntryV1 {
        returns 1: the table hosts RAVET_PLUGIN_VIEW_COCOA on macOS,
        RAVET_PLUGIN_VIEW_WIN32 (an HWND) on Windows and RAVET_PLUGIN_VIEW_X11
        (an X11 Window ID, cast to the pointer; the parent need not be an XEmbed
-       socket) on Linux. Resizable editors accept one to
-       four times the product's editor size (editor_open clamps to that range;
-       editor_resize returns 1 outside it); other editors keep their size. */
+       socket) on Linux. Resizable editors accept sizes from their minimum
+       (the product's editor size unless editor_size says otherwise) to four
+       times the product's editor size: editor_open applies
+       ravet_plugin_editor_constrain to its size, and editor_resize returns 1
+       outside that range (it does not require the aspect ratio, which hosts
+       that impose a size may not keep). Other editors keep their size. */
     int32_t (*editor_open)(void *instance, uint32_t view_kind, void *parent, uint32_t width, uint32_t height);
     int32_t (*editor_resize)(void *instance, uint32_t width, uint32_t height);
     void (*editor_close)(void *instance);
@@ -365,6 +394,18 @@ typedef struct RavetPluginEntryV1 {
        Present when RAVET_PLUGIN_ENTRY_HAS(entry, legacy_state); never NULL
        then. Earlier tables have no legacy keys. */
     const RavetPluginLegacyStateV1 *legacy_state;
+
+    /* ---- Value names (0.2.0, decision 0313) ----
+       Present when RAVET_PLUGIN_ENTRY_HAS(entry, value_names): one record per
+       parameter, by index; NULL only when parameter_count is 0. Earlier tables
+       name no values. Read through ravet_plugin_value_names. */
+    const RavetPluginValueNamesV1 *value_names;
+
+    /* ---- Editor size (0.2.0, decision 0313) ----
+       Present when RAVET_PLUGIN_ENTRY_HAS(entry, editor_size); never NULL
+       then. Earlier tables accept one to four times the editor size, without
+       an aspect ratio. Read through ravet_plugin_editor_constrain. */
+    const RavetPluginEditorSizeV1 *editor_size;
 } RavetPluginEntryV1;
 
 /* Whether a table of byte_size has the member `field` (a function or pointer). */
@@ -384,6 +425,71 @@ static inline const RavetPluginPresetsV1 *ravet_plugin_presets(const RavetPlugin
 /* The legacy state keys of a table; NULL for tables without the field. */
 static inline const RavetPluginLegacyStateV1 *ravet_plugin_legacy_state(const RavetPluginEntryV1 *entry) {
     return RAVET_PLUGIN_ENTRY_HAS(entry, legacy_state) ? entry->legacy_state : NULL;
+}
+
+/* The value names of parameter `index`, or NULL when its values show as
+   numbers, the index is out of range or the table has no value names. */
+static inline const RavetPluginValueNamesV1 *ravet_plugin_value_names(const RavetPluginEntryV1 *entry,
+                                                                      uint32_t index) {
+    if (!RAVET_PLUGIN_ENTRY_HAS(entry, value_names) || !entry->value_names ||
+        index >= entry->product->parameter_count || !entry->value_names[index].name_count)
+        return NULL;
+    return &entry->value_names[index];
+}
+
+/* The editor's size limits: the table's record, or for earlier tables one to
+   four times the editor size (fixed when not resizable), without an aspect. */
+static inline RavetPluginEditorSizeV1 ravet_plugin_editor_size(const RavetPluginEntryV1 *entry) {
+    const RavetPluginProductV1 *p = entry->product;
+    RavetPluginEditorSizeV1 size = {p->editor_width, p->editor_height, p->editor_width,
+                                    p->editor_height, 0, 0};
+    if (RAVET_PLUGIN_ENTRY_HAS(entry, editor_size) && entry->editor_size) return *entry->editor_size;
+    if (p->editor_resizable) {
+        size.maximum_width = 4 * p->editor_width;
+        size.maximum_height = 4 * p->editor_height;
+    }
+    return size;
+}
+
+/* Whether the editor accepts width x height: within its minimum and maximum
+   in each direction (editor_resize's rule; the aspect ratio is not required). */
+static inline int ravet_plugin_editor_accepts(const RavetPluginEntryV1 *entry, uint32_t width, uint32_t height) {
+    const RavetPluginEditorSizeV1 s = ravet_plugin_editor_size(entry);
+    return entry->product->editor_width && width >= s.minimum_width && width <= s.maximum_width &&
+           height >= s.minimum_height && height <= s.maximum_height;
+}
+
+/* Fit a host's proposed editor size (*width x *height) to the sizes the editor
+   accepts, in place; the rule of ravet_plugin::Editor::constrain. Without
+   keep_aspect_ratio each direction is clamped to the minimum and maximum.
+   With it, the result is the widest width inside the proposal whose height
+   (width * editor_height / editor_width, rounded half up) also fits, then
+   clamped to the range, so a proposal below the minimum grows to it.
+   Constraining a result leaves it unchanged. No effect without an editor. */
+static inline void ravet_plugin_editor_constrain(const RavetPluginEntryV1 *entry, uint32_t *width,
+                                                 uint32_t *height) {
+    const RavetPluginEditorSizeV1 s = ravet_plugin_editor_size(entry);
+    const uint64_t w = entry->product->editor_width, h = entry->product->editor_height;
+    uint64_t lower, upper, chosen, widest;
+    if (!w || !h) return;
+    if (!s.keep_aspect_ratio) {
+        *width = *width < s.minimum_width ? s.minimum_width : *width > s.maximum_width ? s.maximum_width : *width;
+        *height = *height < s.minimum_height ? s.minimum_height
+                : *height > s.maximum_height ? s.maximum_height : *height;
+        return;
+    }
+#define RAVET_PLUGIN_WIDEST_(y) ((w * (2 * (uint64_t)(y) + 1) - 1) / (2 * h))
+    lower = s.minimum_height ? RAVET_PLUGIN_WIDEST_(s.minimum_height - 1) + 1 : 0;
+    if (lower < s.minimum_width) lower = s.minimum_width;
+    upper = RAVET_PLUGIN_WIDEST_(s.maximum_height);
+    if (upper > s.maximum_width) upper = s.maximum_width;
+    if (upper < lower) upper = lower;
+    widest = RAVET_PLUGIN_WIDEST_(*height);
+#undef RAVET_PLUGIN_WIDEST_
+    chosen = *width < widest ? *width : widest;
+    chosen = chosen < lower ? lower : chosen > upper ? upper : chosen;
+    *width = (uint32_t)chosen;
+    *height = (uint32_t)((2 * chosen * h + w) / (2 * w));
 }
 
 /* The smallest valid table: version 1 as built before 0.2.0, ending at

@@ -1407,3 +1407,45 @@ fn edits_while_stopped_are_saved_on_quit() {
     assert_eq!(restored.parameters().get(0), 0.65);
     assert_eq!(probe.memory.load(SeqCst), 3);
 }
+
+#[test]
+fn window_constraints_follow_the_editor() {
+    use crate::Editor;
+    let page = Editor::new("<p>x</p>", 1227, 589);
+    let limits = |editor: Option<Editor<'_>>, fixed: bool| {
+        let (width, height) = editor.map_or((640.0, 420.0), |e| {
+            (f64::from(e.width), f64::from(e.height))
+        });
+        window_constraints(editor, fixed, width, height)
+            .map(|c| (c.minimum_size(), c.maximum_size()))
+    };
+    assert_eq!(
+        limits(Some(page), true),
+        Some(((1227.0, 589.0), (1227.0, 589.0)))
+    );
+    assert_eq!(limits(None, false), None);
+    // Four times the size, capped at the window's 4096.
+    assert_eq!(
+        limits(Some(page.resizable()), false),
+        Some(((1227.0, 589.0), (4096.0, 2356.0)))
+    );
+    assert_eq!(
+        limits(
+            Some(
+                page.resizable()
+                    .with_minimum_size(818, 393)
+                    .keeping_aspect_ratio()
+            ),
+            false
+        ),
+        Some(((818.0, 393.0), (4096.0, 2356.0)))
+    );
+    // Minimums below the window's own are raised to it.
+    let small = Editor::new("<p>x</p>", 400, 300)
+        .resizable()
+        .with_minimum_size(100, 100);
+    assert_eq!(
+        limits(Some(small), false),
+        Some(((320.0, 240.0), (1600.0, 1200.0)))
+    );
+}

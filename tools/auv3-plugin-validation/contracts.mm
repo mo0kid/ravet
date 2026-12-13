@@ -397,6 +397,13 @@ static void editorContracts(const Context &context) {
         AUParameterObserverToken token = [unit.parameterTree tokenByAddingParameterAutomationObserver:observer];
         NSView *view = controller.view;
         require(NSEqualSizes(view.frame.size, NSMakeSize(320, 180)), "editor size from the table");
+        // A host size off the 320 x 180 aspect ratio, or below the minimum,
+        // asks the host for the fitted size (decision 0313).
+        [view setFrameSize:NSMakeSize(400, 200)]; [controller viewDidLayout];
+        require(NSEqualSizes(controller.preferredContentSize, NSMakeSize(356, 200)), "editor keeps its aspect ratio");
+        [view setFrameSize:NSMakeSize(10, 10)]; [controller viewDidLayout];
+        require(NSEqualSizes(controller.preferredContentSize, NSMakeSize(160, 90)), "editor minimum size");
+        [view setFrameSize:NSMakeSize(320, 180)]; [controller viewDidLayout];
         uint32_t opened[8]{}; stats(opened);
         require(opened[1] == before[1] + 1, "editor opened in the view");
         pump(.3);

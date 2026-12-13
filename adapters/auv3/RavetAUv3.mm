@@ -444,7 +444,7 @@ using namespace ravet::auv3;
 
 @interface RAVET_AUV3_UNIT_CLASS : AUAudioUnit
 - (BOOL)ravetOpenEditorInView:(NSView *)view;
-- (void)ravetResizeEditor:(NSSize)size;
+- (NSSize)ravetResizeEditor:(NSSize)size;
 - (void)ravetCloseEditor;
 @end
 
@@ -898,17 +898,22 @@ using namespace ravet::auv3;
 - (BOOL)ravetOpenEditorInView:(NSView *)view {
     if (_editorOpen || !_product->editor_width || !view) return NO;
     const NSSize size = view.bounds.size;
-    const uint32_t width = size.width > 0 ? uint32_t(size.width) : _product->editor_width;
-    const uint32_t height = size.height > 0 ? uint32_t(size.height) : _product->editor_height;
+    uint32_t width = size.width > 0 ? uint32_t(std::min<CGFloat>(size.width, 16384)) : _product->editor_width;
+    uint32_t height = size.height > 0 ? uint32_t(std::min<CGFloat>(size.height, 16384)) : _product->editor_height;
+    ravet_plugin_editor_constrain(_entry, &width, &height);
     if (_entry->editor_open(_instance, RAVET_PLUGIN_VIEW_COCOA, (__bridge void *)view, width, height)) return NO;
     _editorOpen = YES;
     return YES;
 }
-- (void)ravetResizeEditor:(NSSize)size {
-    if (!_editorOpen || !_product->editor_resizable || !std::isfinite(size.width) || !std::isfinite(size.height)) return;
-    const double width = std::clamp<double>(size.width, _product->editor_width, _product->editor_width * 4.0);
-    const double height = std::clamp<double>(size.height, _product->editor_height, _product->editor_height * 4.0);
-    _entry->editor_resize(_instance, uint32_t(width), uint32_t(height));
+// Fit the host's view size to the product's size rule (minimum, maximum,
+// aspect ratio; RavetPlugin.h) and resize the editor; returns the fitted size.
+- (NSSize)ravetResizeEditor:(NSSize)size {
+    if (!_editorOpen || !std::isfinite(size.width) || !std::isfinite(size.height)) return size;
+    uint32_t width = uint32_t(std::clamp<CGFloat>(size.width, 0, 16384));
+    uint32_t height = uint32_t(std::clamp<CGFloat>(size.height, 0, 16384));
+    ravet_plugin_editor_constrain(_entry, &width, &height);
+    _entry->editor_resize(_instance, width, height);
+    return NSMakeSize(width, height);
 }
 - (void)ravetCloseEditor {
     if (!_editorOpen) return;
@@ -941,7 +946,10 @@ using namespace ravet::auv3;
 }
 - (void)viewDidLayout {
     [super viewDidLayout];
-    [_unit ravetResizeEditor:self.view.bounds.size];
+    // AUv3 hosts size the view; ask for the fitted size when theirs does not fit.
+    const NSSize fitted = [_unit ravetResizeEditor:self.view.bounds.size];
+    if (!NSEqualSizes(fitted, self.view.bounds.size) && !NSEqualSizes(fitted, self.preferredContentSize))
+        self.preferredContentSize = fitted;
 }
 - (void)dealloc { [_unit ravetCloseEditor]; }
 @end

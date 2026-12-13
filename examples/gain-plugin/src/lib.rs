@@ -31,12 +31,7 @@ impl PluginExport for GainPlugin {
     )
     .with_layouts(&[AudioLayout::STEREO, AudioLayout::MONO])
     .with_parameters(PARAMETERS)
-    .with_editor(Editor {
-        html: include_str!("../editor/index.html"),
-        width: 480,
-        height: 320,
-        resizable: true,
-    })
+    .with_editor(Editor::new(include_str!("../editor/index.html"), 480, 320).resizable())
     // The page links this stylesheet by relative URL; see `EditorAsset`.
     .with_editor_assets(&[EditorAsset::new(
         "asset.css",

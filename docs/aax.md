@@ -201,7 +201,11 @@ record the validator version and results with the build.
   SysEx.
 - No tail is reported: the AAX SDK native interface (2.8 and 2.10) has no tail
   property.
-- Editors keep the product's size (no host-driven resizing). On Windows the
+- Editors open at the product's size (`GetViewSize`; Pro Tools does not let
+  users resize AAX editors). `GetMinimumViewSize` reports the product's minimum
+  editor size ([decision 0313](decisions/0313-value-labels-and-editor-size.md)),
+  which hosts need not respect. Parameters with value names are discrete with a
+  step per name, and their text is the name. On Windows the
   editor opens in the host's `HWND` (WebView2; the WebView2 Runtime must be
   installed). `ravet_aax_check <bundle> --editor` opens each effect's editor
   through its `AAX_IEffectGUI` in a real parent (an `NSView` on macOS, a

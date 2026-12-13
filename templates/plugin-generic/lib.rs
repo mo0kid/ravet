@@ -25,9 +25,9 @@ ravet_plugin::export_plugin!(MyPlugin);
 
 const fn with_editor(product: Product<'static>) -> Product<'static> {
     #[cfg(feature = "native-editor")]
-    { product.with_editor(ravet_plugin::Editor {
-        html: include_str!("../editor/index.html"), width: 480, height: 320, resizable: true,
-    }) }
+    { product.with_editor(
+        ravet_plugin::Editor::new(include_str!("../editor/index.html"), 480, 320).resizable(),
+    ) }
     #[cfg(not(feature = "native-editor"))]
     { product }
 }

@@ -819,6 +819,18 @@ AAX_Result Gui::GetViewSize(AAX_Point *size) const {
     return AAX_SUCCESS;
 }
 
+// The product's minimum editor size (decision 0313). Pro Tools opens AAX
+// editors at GetViewSize and need not respect this.
+AAX_Result Gui::GetMinimumViewSize(AAX_Point *size) const {
+    if (!size) return AAX_ERROR_NULL_ARGUMENT;
+    const RavetPluginEntryV1 *table = entry();
+    if (!table) return AAX_ERROR_NOT_INITIALIZED;
+    const RavetPluginEditorSizeV1 limits = ravet_plugin_editor_size(table);
+    size->horz = float(limits.minimum_width);
+    size->vert = float(limits.minimum_height);
+    return AAX_SUCCESS;
+}
+
 void Gui::CreateViewContainer() {
     AAX_IViewContainer *view = GetViewContainer();
     Parameters *parameters = model();
