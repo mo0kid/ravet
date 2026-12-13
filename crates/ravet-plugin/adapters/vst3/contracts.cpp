@@ -28,6 +28,8 @@ extern RavetPluginNotesV1 notes;
 extern RavetPluginPresetsV1 presets;
 extern uint32_t noteOutput;
 extern const RavetPluginAuxiliaryBusV1 auxiliaries[2];
+double extra(const void* p);
+void setExtra(void* p, double value);
 }
 using namespace ravet::plugin::vst3;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
@@ -300,6 +302,41 @@ static void noteExpressionContracts(FUnknown* host) {
 static std::string narrow(const TChar* text) {
     std::string out; for (auto c = text; *c; ++c) out.push_back(char(*c)); return out;
 }
+// Session restore: component state, the controller's copy of it, then
+// controller state. Controller state carries parameter values to the
+// component but never replaces product state the component saved beside them
+// (the mock's extra field, which the controller's mirror never sees change).
+static void controllerStateContracts(FUnknown* host) {
+    const auto first = ravet_mock::created.size();
+    auto component = owned(new ravet::plugin::vst3::Component); auto controller = owned(new Controller);
+    CHECK(component->initialize(host) == kResultOk && controller->initialize(host) == kResultOk);
+    void* own = ravet_mock::created[first];
+    CHECK(component->connect(controller) == kResultOk && controller->connect(component) == kResultOk);
+    ravet_mock::setExtra(own, 7.);
+    CHECK(controller->setParamNormalized(101, .25) == kResultOk); // gain .5, sent to the component
+    MemoryStream componentState; CHECK(component->getState(&componentState) == kResultOk);
+    MemoryStream controllerState; CHECK(controller->getState(&controllerState) == kResultOk);
+    CHECK(componentState.getSize() == 56 && controllerState.getSize() == 48);
+    // Change everything, then restore the session.
+    ravet_mock::setExtra(own, 0.); CHECK(controller->setParamNormalized(101, 1.) == kResultOk);
+    componentState.seek(0, IBStream::kIBSeekSet, nullptr); CHECK(component->setState(&componentState) == kResultOk);
+    componentState.seek(0, IBStream::kIBSeekSet, nullptr); CHECK(controller->setComponentState(&componentState) == kResultOk);
+    controllerState.seek(0, IBStream::kIBSeekSet, nullptr); CHECK(controller->setState(&controllerState) == kResultOk);
+    CHECK(ravet_mock::extra(own) == 7.);
+    MemoryStream restored; CHECK(component->getState(&restored) == kResultOk);
+    CHECK(restored.getSize() == 56 && !std::memcmp(restored.getData(), componentState.getData(), 56));
+    // Values only the controller state holds still reach the component.
+    CHECK(controller->setParamNormalized(101, .75) == kResultOk); // gain 1.5
+    MemoryStream later; CHECK(controller->getState(&later) == kResultOk);
+    CHECK(controller->setParamNormalized(101, .25) == kResultOk);
+    later.seek(0, IBStream::kIBSeekSet, nullptr); CHECK(controller->setState(&later) == kResultOk);
+    MemoryStream updated; CHECK(component->getState(&updated) == kResultOk);
+    double gain = 0.; std::memcpy(&gain, static_cast<char*>(updated.getData()) + 8, 8);
+    CHECK(gain == 1.5 && ravet_mock::extra(own) == 7. && controller->getParamNormalized(101) == .75);
+    ravet_mock::setExtra(own, 0.);
+    CHECK(controller->disconnect(component) == kResultOk && component->disconnect(controller) == kResultOk);
+    CHECK(controller->terminate() == kResultOk && component->terminate() == kResultOk);
+}
 // Factory presets: the root unit's program list and the program-change
 // parameter, which loads a preset into the controller's mirror and sends it
 // to the component.
@@ -343,6 +380,18 @@ static void programContracts(FUnknown* host) {
     CHECK(controller->getParamNormalized(102) == 0. && controller->getParamNormalized(103) == 2. / 3.);
     MemoryStream half; CHECK(component->getState(&half) == kResultOk);
     std::memcpy(&gain, static_cast<char*>(half.getData()) + 8, 8); CHECK(gain == .5 && handler->valueRestarts == 3);
+    // Values select programs as the SDK converts discrete values,
+    // min(stepCount, value * (stepCount + 1)): REAPER's preset menu writes
+    // program / count (1/3 and 2/3 of three), which must select programs 1
+    // and 2, not round to 1 twice. The parameter then reads program / stepCount.
+    CHECK(controller->setParamNormalized(program, 1. / 3.) == kResultOk);
+    CHECK(controller->getParamNormalized(program) == .5 && controller->getParamNormalized(101) == 1.);
+    CHECK(controller->setParamNormalized(program, 2. / 3.) == kResultOk);
+    CHECK(controller->getParamNormalized(program) == 1. && controller->getParamNormalized(102) == 1.);
+    CHECK(controller->setParamNormalized(program, .3333333) == kResultOk);
+    CHECK(controller->getParamNormalized(program) == .5 && handler->valueRestarts == 6);
+    CHECK(controller->setParamNormalized(program, .33) == kResultOk);
+    CHECK(controller->getParamNormalized(program) == 0. && handler->valueRestarts == 7);
     CHECK(controller->disconnect(component) == kResultOk && component->disconnect(controller) == kResultOk);
     CHECK(controller->terminate() == kResultOk && component->terminate() == kResultOk);
     // Without presets there is no program list and no program-change parameter.
@@ -521,5 +570,6 @@ int main() {
     precisionContracts(host);
     noteExpressionContracts(host);
     programContracts(host);
-    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, factory programs, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
+    controllerStateContracts(host);
+    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, factory programs, controller state, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
 }

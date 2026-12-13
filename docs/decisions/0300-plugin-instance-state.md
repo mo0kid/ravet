@@ -81,3 +81,20 @@ recreates the processor after a panic.
   processing instance in their editor are not supported in LV2 editors.
 - A VST3 controller's mirror also creates a product instance and loads state
   into it. Products with costly instances pay that once per controller.
+
+## Amendment: VST3 controller state (13 December 2026)
+
+A REAPER session save and reopen on Linux showed VST3 losing extra state that
+the product changed while processing (a SysEx-set value in the RAVET Host
+Fixture): the host restores the component's state, then the controller's, and
+the controller sent its mirror's whole envelope to the component. The mirror
+never sees extra state change on the component, so its stale copy replaced the
+restored one. The controller now restores its mirror and sends the component
+each writable parameter's value (`RAVET.Value`); it no longer sends the
+envelope. Parameter values from controller state still reach a component that
+missed edits while processing was suspended; the component's own state stays
+authoritative for extra state. Out of process, extra state an editor changes on
+the mirror therefore reaches the component only as far as it did before through
+the component's saved state, which is none. The VST3 mock contracts cover the
+restore order with a mock that saves extra data
+([work status](../WORK_STATUS.md#host-evidence-0-2-0-linux)).

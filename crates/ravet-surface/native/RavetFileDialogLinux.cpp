@@ -75,8 +75,12 @@ bool showFileDialog(const FileDialogRequest& request, FileDialogResultCompletion
         }
         // Destroying the dialog releases this context; callback was moved out.
         gtk_widget_destroy(GTK_WIDGET(dialog));
-        if (callback) callback(response != GTK_RESPONSE_ACCEPT ? FileDialogStatus::cancelled
-            : paths.empty() ? FileDialogStatus::failed : FileDialogStatus::selected, std::move(paths));
+        // The status is decided before the call: as one call's arguments,
+        // `paths.empty()` and the move into the by-value parameter are
+        // unordered, and GCC moved first, so every accepted dialog failed.
+        const auto status = response != GTK_RESPONSE_ACCEPT ? FileDialogStatus::cancelled
+            : paths.empty() ? FileDialogStatus::failed : FileDialogStatus::selected;
+        if (callback) callback(status, std::move(paths));
     }), owned, +[](gpointer context, GClosure*) { delete static_cast<DialogContext*>(context); }, GConnectFlags(0));
     gtk_widget_show(dialog);
     return true;

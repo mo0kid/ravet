@@ -411,8 +411,66 @@ python3 tools/reaper-validation/mpe.py --format clap \
 # --format vst3 or lv2 with that format's bundle for the other cases.
 ```
 
-The harness and its synthetic check tests exist; no REAPER run is recorded yet.
-Only native macOS/Linux CLAP, VST3 and LV2 runs are provided.
+Only native macOS/Linux CLAP, VST3 and LV2 runs are provided. REAPER 7.82 on
+an Arch Linux x86_64 machine passes in all three formats
+([13 December 2026 receipt](WORK_STATUS.md#host-evidence-0-2-0-linux)). The
+item carries MIDI 1 (MPE over member channels); REAPER has no MIDI 2.0 item
+path, so these runs say nothing about MIDI 2.0 delivery into a plug-in.
+
+## Session save and reopen in a new REAPER process
+
+`tools/reaper-validation/session.py` runs the disposable runner twice, each
+with a new resource directory and REAPER process. The first run inserts the
+product found by `--product`, moves each plug-in parameter away from its default
+(0.25 or 0.75 normalized, toggles flipped), records REAPER's read-back values
+and the plug-in's state lines from the track chunk, saves the project and quits.
+The second opens that project and records the same. Values (normalized to 1e-6
+and as text) and state lines must match. REAPER ends a VST3 block with its own
+program-name record; that line is compared separately and reported as a note.
+`--parameters N` limits the edit to the first N parameters: VST3 exports list
+hidden MIDI controller parameters and, with factory presets, a program-change
+parameter after the product's own.
+
+```sh
+python3 tools/reaper-validation/session.py --format vst3 --product "RAVET Delay" \
+  --parameters 8 --bundle target/plugins/release/ravet-delay-plugin.vst3 --reaper /usr/bin/reaper
+```
+
+## Factory presets in REAPER
+
+`tools/reaper-validation/presets.py` lists a product's presets through
+REAPER's preset API (`TrackFX_GetPresetIndex`), selects each with
+`TrackFX_SetPresetByIndex` (index 1 to the last, then 0) and compares the
+parameters after each load with the values in an `--expect` JSON file
+(`delay-presets.json` describes the Delay). LV2 presets are unordered, so there
+REAPER's name for each index says which preset to expect. Selecting the first
+preset on a fresh instance is recorded as a note: the VST3 export ignores
+reselecting program 0, its starting program.
+
+## Routing, precision and extra state: the host fixture
+
+`tools/reaper-validation/host-fixture` is a test product (RAVET Host Fixture)
+whose output channels each report one fact: main 1 is main input 1 times its
+Gain parameter, main 2 a precision marker (0.2 from its f32 processor, 0.1 from
+its f64 processor), stem 1 its stereo sidechain input and stem 2 a value latched
+by the SysEx `F0 7D 52 56 vv F7` and kept as product extra state. It declares
+`Precision::Both`; built with `RAVET_HOST_FIXTURE_F64=1` it is "RAVET Host
+Fixture F64", an f64-only product with its own ID.
+`tools/reaper-validation/fixture.py` builds a project with the fixture on a
+four-channel track, a sidechain send to channels 3/4 and a MIDI send carrying
+the SysEx, sets Gain to 0.5, renders the four-channel master as 64-bit float
+WAV, saves, then reopens the project in a new REAPER process with the SysEx
+item muted and renders again. In a 64-bit float render, 0.1 exactly means the
+f64 result reached REAPER in f64 buffers; 0.1 rounded to f32 means f32 buffers.
+
+```sh
+python3 scripts/bundle-plugin.py --package ravet-reaper-host-fixture --formats clap,vst3,lv2 --release
+python3 tools/reaper-validation/fixture.py --format vst3 \
+  --bundle target/plugins/release/ravet-reaper-host-fixture.vst3 --reaper /usr/bin/reaper
+```
+
+Results with REAPER 7.82 on Linux are in the
+[13 December 2026 receipt](WORK_STATUS.md#host-evidence-0-2-0-linux).
 
 ## macOS Rosetta 2
 

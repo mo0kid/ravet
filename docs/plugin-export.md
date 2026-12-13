@@ -761,16 +761,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   `check_hidden_with` takes other options (such as the internal clock).
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
-input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
-have not been built or run, including the Linux UMP input (only
-compile-checked), the internal clock and fixed windows
+input on Windows or Android. Runtime evidence is from macOS and, since
+13 December 2026, Linux x86_64 (the MPE synth's hidden-window fixtures,
+including an ALSA sequencer source connected as MIDI 2.0 input); Windows has
+not been built or run
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
-[work status](WORK_STATUS.md#standalone-headless)).
+[work status](WORK_STATUS.md#host-evidence-0-2-0-linux)).
 `examples/mpe-synth-plugin` has a `standalone` feature and binary
 (`ravet-mpe-synth`, with `--check`, `--check-audio`, `--check-clock` and, on
-macOS, `--check-ump` fixtures; the last selects a CoreMIDI virtual source and
-checks that it is connected as MIDI 2.0 input; `--internal-clock` offers the
-clock).
+macOS and Linux, `--check-ump` and `--check-live-midi` fixtures; they select a
+virtual source (CoreMIDI, or an ALSA sequencer port) and check that it is
+connected as MIDI 2.0 input, the second while the internal clock runs;
+`--internal-clock` offers the clock).
 
 ## Robustness at the host boundary
 

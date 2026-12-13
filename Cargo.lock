@@ -1749,6 +1749,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ravet-reaper-host-fixture"
+version = "0.1.0"
+dependencies = [
+ "ravet-foundation",
+ "ravet-plugin",
+]
+
+[[package]]
 name = "ravet-runtime"
 version = "0.1.0"
 dependencies = [

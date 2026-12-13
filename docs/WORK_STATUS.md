@@ -6,6 +6,130 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="host-evidence-0-2-0-linux"></a>
+
+## 0.2.0 host evidence on Linux: REAPER, ALSA UMP and GTK dialogs — 13 December 2026
+
+Host runs for the 0.2.0 work on an Arch Linux x86_64 machine: kernel
+7.2.15, Hyprland with XWayland, REAPER 7.82 (linux-x86_64; audio system JACK
+through pipewire-jack 1.6.9), rustc/cargo 1.99.1, GCC 16.2.1, CMake 4.4.4,
+VST 3 SDK 3.8.1, LV2 1.18.10, lilv 0.28.0, GTK 3.24.52, WebKitGTK 4.1 2.54.1,
+alsa-lib 1.2.16.1, alsa-utils 1.2.16, at-spi2-core 2.62.1, PyGObject 3.58.1,
+Python 3.14.8. Bundles were built with `scripts/bundle-plugin.py --release
+--formats clap,vst3,lv2` from this branch (based on `a408734`). Every REAPER
+run used the disposable runner (`-cfgfile`, private plug-in copies); the normal
+REAPER configuration was unchanged after each. All renders are offline; no
+live playback, hardware or deadline is claimed.
+
+Three bugs were found and fixed, each with a test:
+
+- **VST3 extra state lost on session restore.** REAPER restores a VST3's
+  component state, then its controller state; the controller sent its
+  mirror's whole envelope to the component, replacing extra state the
+  product had changed while processing. It now sends parameter values only
+  ([decision 0300 amendment](decisions/0300-plugin-instance-state.md)).
+  New VST3 mock contract (the mock saves 8 extra bytes when set): fails
+  without the fix (`extra(own) == 7.`), passes with it.
+- **VST3 program values.** The program-change parameter rounded
+  `value × (count − 1)`; REAPER's preset menu writes `index / count`, so the
+  third of three programs loaded the second. Now the SDK's
+  `min(stepCount, value × (stepCount + 1))`
+  ([decision 0307 amendment](decisions/0307-factory-presets.md)). New
+  contract checks: 1/3 and 2/3 select programs 1 and 2; they fail with the
+  old rounding.
+- **Linux file dialogs reported `Failed` when accepted.**
+  `RavetFileDialogLinux.cpp` computed the status (`paths.empty()`) in the same
+  call that moved `paths` into a by-value parameter; GCC evaluates the move
+  first. Clang on macOS evaluates left to right, which hid it. The AT-SPI
+  driver below failed on it (save accepted: `RESULT failed`) and passes after.
+
+Runs and results:
+
+| Run | Command (from the repository) | Result |
+| --- | --- | --- |
+| MPE in REAPER | `tools/reaper-validation/mpe.py --format F --bundle ravet-mpe-synth-plugin.F` | CLAP, VST3, LV2 pass: 220 Hz kept, 440 Hz bent to 880.1 Hz, absent tones below 0.0001 |
+| Delay regression | `delay.py --format F` | CLAP, VST3, LV2 pass (83 PASS lines each) |
+| Evidence Synth regression | `instrument.py --format clap` | pass (31) |
+| Session, new process | `session.py --product "RAVET Delay" --parameters 8`; `--product "RAVET Evidence Synth" --parameters 2` | 6/6 pass: all parameters restored (normalized to 1e-6 and text) and plug-in state lines equal |
+| Factory presets | `presets.py --product "RAVET Delay" --expect tools/reaper-validation/delay-presets.json` | VST3 pass after the fix; LV2 pass; CLAP fail (REAPER lists none) |
+| Routing, precision, extra state | `fixture.py --format F` (Both) and `--product "RAVET Host Fixture F64"` | 6/6 pass after the VST3 fix (VST3 failed before: extra state 0 after reopening) |
+| VST3 validator | SDK 3.8.1 `validator` on the rebuilt Delay, both fixtures, MPE synth; mock via `bundle-vst3.py --mock` | 47/0 each; mock contracts pass |
+| LV2 | `lv2_validate` on both fixture bundles | 0 errors |
+
+Details:
+
+- **MPE and MIDI 2.0.** REAPER's MIDI item plays A4 and A3 on member channels
+  2 and 3 with a +2048 bend on channel 2 only; every format bends only A4.
+  This is MPE over MIDI 1: REAPER items carry no MIDI 2.0, and which CLAP
+  note dialect REAPER chose was not traced. The MPE synth's CLAP input offers
+  CLAP, MIDI and MIDI-MPE dialects.
+- **Sessions.** Each Delay and Evidence Synth parameter was moved away from
+  its default (Delay: Time, Feedback, Mix, Bypass, Ping-pong, Sync, Division,
+  Tone), saved, and reopened in a new REAPER process with its own resource
+  directory. Findings recorded, not fixed: REAPER sets an LV2 toggle to on for
+  a normalized 0.25 (the harness flips toggles instead); VST3 exports list
+  2,080 hidden MIDI controller parameters and, with presets, a "Program"
+  parameter, which reopen at their defaults (the harness edits the product's
+  parameters only); REAPER's VST3 program-name record changes from empty when
+  saved to "Slapback" after reopening (the selected program is not saved, so
+  REAPER names program 0). Product extra state: see the fixture.
+- **Presets.** VST3: REAPER lists three programs; after the fix,
+  `TrackFX_SetPresetByIndex` 1, 2, 0 load Ping-pong eighths, Dark repeats and
+  Slapback. REAPER then names "Dark repeats" while Ping-pong eighths is loaded
+  (it reads the parameter's 0.5 as index 2), and index 0 chosen first on a
+  fresh instance loads nothing (program 0 is current). LV2: three presets in
+  REAPER's order (Dark repeats, Ping-pong eighths, Slapback), each loads; REAPER
+  reports no index for them. CLAP: REAPER lists none. Under gdb, REAPER asks
+  the entry for `clap.preset-discovery-factory/2`, calls `count` and
+  `get_descriptor`, but never `create`, also after showing the FX chain and
+  floating windows; the preset menu was not opened by hand.
+- **Auxiliary buses and sidechains** (RAVET Host Fixture, a new test product
+  with a stereo sidechain input and stereo "Stem" output): REAPER shows four
+  input pins (main L/R, Sidechain L/R) and four output pins (main L/R, Stem
+  L/R) in every format. A sidechain send to track channels 3/4 reaches the
+  stem's first channel exactly (0.75 impulse, nothing elsewhere) and not the
+  main output; the four-channel master render carries main and stem outputs.
+  No instrument with stems, no other DAW.
+- **SysEx in REAPER.** `F0 7D 52 56 40 F7` in a MIDI item, sent to the fixture
+  through a MIDI-only send, sets its latched value (64/127) from 0.25 s in
+  CLAP, VST3 and LV2 renders.
+- **Extra state.** After reopening in a new process with the SysEx item muted,
+  the latched value is present from the first frame in CLAP and LV2, and in
+  VST3 after the fix; Gain 0.5 is restored in all.
+- **f64.** No REAPER setting for 64-bit plug-in processing was found among
+  the strings in its binary; none was needed. Markers in 64-bit float
+  renders: VST3 runs the `Both` fixture's f64 processor and passes f64
+  buffers (exactly 0.1); CLAP runs `Both` in f32 (as designed: CLAP offers f64
+  only to F64 products) and gives the `F64` fixture f64 buffers (exactly 0.1,
+  so REAPER honours `PREFERS_64BITS`); LV2 runs `Both` in f32 and narrows the
+  `F64` fixture's result to f32 buffers (0.1 rounded to f32). The VST3 `F64`
+  fixture also gets f64 buffers.
+- **Standalone, ALSA UMP.** Kernel has `CONFIG_SND_SEQ_UMP=y`. New ignored
+  tests pass: a native MIDI 2.0 sequencer client sending a note-on (velocity
+  0x1234) and a per-note pitch bend reaches `AlsaUmpInput` unchanged; a midir
+  MIDI 1 virtual port's note and 10-byte SysEx reach the runner as MIDI 2.0
+  UMP (velocity upscaled) and reassemble. `ravet-mpe-synth --check-ump` and
+  `--check-live-midi` now run on Linux with an ALSA virtual source and pass
+  (status "… MIDI 2.0 input", connected and disconnected while the clock
+  runs); `--check-audio` and `--check-clock` pass. `--check` failed once (its
+  10 s wait, on the first launch after building) and passed the next four
+  times. `cargo test -p ravet-plugin --all-features` and
+  `cargo test -p ravet-midi-device` pass on Linux.
+- **GTK file dialog.** `tools/file-dialog/drive-gtk.py` runs the new
+  `file-dialog-probe` example of `ravet-webview` (a dialog on a hidden
+  standalone window on the real display, GTK on X11 through XWayland) and
+  answers it through AT-SPI actions, so
+  no keystrokes go to other windows: save accepted with its suggested name,
+  open with a file selected and accepted, open-multiple cancelled, folder
+  accepted on its initial folder all return the expected result (twice, after
+  the fix). `cargo test -p ravet-webview` passes. Not shown: Xvfb (not
+  installed), keyboard or mouse use, Wayland-native GTK.
+
+Not run: clap-validator (not installed on the machine); DAWs other than
+REAPER; a MIDI 2.0 path into a plug-in (REAPER has none); hardware MIDI or UMP
+devices; macOS and Windows repeats of these runs; opening REAPER's preset menu
+by hand for CLAP.
+
 <a id="linux-windows-0-2-0-rerun"></a>
 
 ## Linux and Windows re-run of the 0.2.0 work — 11 December 2026
