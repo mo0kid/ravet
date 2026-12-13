@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_signal::{
     FirBand as B, FirConvolver, FirDesign as D, FirDesignError as E, FirResponse as R,
     FirWindow as W, WindowConvention, WindowKind as K, WindowPlan,

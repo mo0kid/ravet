@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_foundation::{
     AudioBuffer, AudioLayout, PrepareError, ProcessBlock, ProcessConfig, ProcessStatus, Processor,
     Sample, Transport,

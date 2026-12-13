@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 //! W254 r2 review follow-up (G4): the Foundation -> Graph mixer stage is
 //! compared exactly with the independent rounded schedule, and a bank variant
 //! composes `gain_planar_in_place` + `add_in_place` inside the Graph callback.

@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_signal::{InterpolationError, InterpolationKind as K, StreamInterpolator};
 
 const KINDS: [K; 5] = [

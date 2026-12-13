@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_signal::{
     ChebyshevDesign as D, ChebyshevFilter as F, ChebyshevKind as K, ChebyshevResponse as R,
     ChebyshevType as T,

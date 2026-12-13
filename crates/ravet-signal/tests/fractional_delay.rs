@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_signal::{DelayInterpolation as K, FractionalDelay, FractionalDelayError as E};
 
 const KINDS: [K; 4] = [K::Integer, K::Linear, K::Lagrange3rd, K::Thiran1st];

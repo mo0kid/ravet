@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use ravet_signal::{EllipticDesign as D, EllipticFilter as F, EllipticResponse as R};
 use std::f64::consts::PI;
 fn close(a: f64, b: f64, t: f64) {

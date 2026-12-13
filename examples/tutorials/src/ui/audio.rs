@@ -323,11 +323,11 @@ impl Processor for Audio {
                     block.audio.output_mut(first).expect("selected mono")[frame] =
                         (self.scratch[0][frame] + self.scratch[1][frame]) * 0.5;
                 } else {
-                    for channel in 0..2 {
+                    for (channel, scratch) in self.scratch.iter().enumerate().take(2) {
                         block
                             .audio
                             .output_mut(first + channel)
-                            .expect("selected stereo")[frame] = self.scratch[channel][frame];
+                            .expect("selected stereo")[frame] = scratch[frame];
                     }
                 }
             }

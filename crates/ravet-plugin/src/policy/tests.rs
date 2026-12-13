@@ -1,3 +1,6 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
+
 use super::*;
 use crate::{
     AuxiliaryBus, Category, MAXIMUM_BUS_NAME_BYTES, Parameter, Product, ProductError, StateFormat,

@@ -332,15 +332,11 @@ fn source_integer_profile(operator: Operator, values: &[(f64, bool)]) -> bool {
             return false;
         }
     }
-    if operator == Ros
+    !(operator == Ros
         && values.get(..2).is_none_or(|ids| {
             ids.iter()
                 .any(|(n, _)| n.fract() != 0. || *n < 0. || *n > 65535.)
-        })
-    {
-        return false;
-    }
-    true
+        }))
 }
 
 fn cff2_matrix_profile(data: &[u8], units: u16) -> Result<(), TextError> {
