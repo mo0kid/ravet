@@ -23,9 +23,19 @@ rtrb = "=0.4.0"
 # still start against older libraries and fall back to MIDI 1.
 libloading = "=0.8.9"
 
+[target.'cfg(windows)'.dependencies]
+# Windows MIDI Services (Windows.Devices.Midi2) through bindings generated from
+# Microsoft's pinned metadata (src/windows_midi/bindings.rs). The API is
+# activated at run time, so programs still start where it is missing and use
+# WinMM. These are the versions cpal and midir already use.
+windows-core = "=0.62.2"
+windows-collections = "=0.3.2"
+windows = { version = "=0.62.2", features = ["Foundation"] }
+
 [dev-dependencies]
 allocation-counter = "=0.8.1"
 
-# Only the Linux ALSA UMP module (`src/alsa_ump.rs`) uses `unsafe`.
+# Only the Linux ALSA UMP module (`src/alsa_ump.rs`) and the Windows MIDI
+# Services backend and bindings (`src/windows_midi/`) use `unsafe`.
 [lints.rust]
 unsafe_code = "deny"

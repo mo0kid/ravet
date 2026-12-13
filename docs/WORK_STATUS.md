@@ -92,6 +92,73 @@ arm64 (rustc 1.100.0), offline:
 Not run: any DAW or host showing the names or resizing an editor, hand-dragged
 windows, Linux and Windows builds of the changed adapters, and a DW-303 build
 against this tree.
+<a id="windows-midi-services"></a>
+
+## Windows MIDI Services backend — 13 December 2026
+
+`ravet-midi-device` now uses Windows MIDI Services (`Windows.Devices.Midi2`)
+on Windows when Microsoft's three checks pass, and WinMM otherwise; the
+standalone runner uses it for UMP input
+([decision 0315](decisions/0315-windows-midi-services.md),
+[MIDI guide](midi.md#windows-midi-services-windows)). The bindings come from
+the `.winmd` in Microsoft's `Windows.Devices.Midi2` 0.99.107-preview.15 NuGet
+package (GitHub release `inbox-preview-15`), generated with windows-bindgen
+0.65.0. No MIDI hardware was attached anywhere.
+
+Evidence:
+
+- macOS 27.2.1 arm64 (rustc 1.100.0): `cargo test -p ravet-midi-device`
+  (11 unit tests, 10 of them new: MIDI 1 to UMP words for short messages and
+  SysEx up to 1,024 bytes, the reverse with SysEx7 reassembly per group and
+  dropped bad sequences, the default MIDI 2.0 to MIDI 1 translation, backend
+  choice in Microsoft's order with the override, port IDs and endpoint roles);
+  `cargo test -p ravet-plugin --features standalone --lib` 70 passed; Clippy
+  with warnings denied for `ravet-midi-device` and `ravet-standalone-probe` on
+  macOS and `x86_64-pc-windows-gnu`; workspace Rustdoc with `-D warnings`,
+  `ravet-midi-device` Rustdoc for the Windows target and the workspace
+  doctests pass. `generate-winmidi-bindings.py --check` reproduces the
+  checked-in bindings. Workspace Clippy fails only in files this change does
+  not touch (clippy 0.1.100 findings in `ravet-signal` and `ravet-native-dsp`
+  tests, `ravet-plugin/src/policy/tests.rs`, `ravet-surface` and
+  `ravet-foundation/Cargo.toml`).
+- Arch Linux x86_64 (rustc 1.99.1): `ravet-midi-device` tests (12
+  unit tests including the ALSA one), Clippy with warnings denied for
+  `ravet-midi-device`, `ravet-standalone-probe` and `ravet-plugin` with
+  `standalone`, and the `ravet-plugin` standalone library tests (70) pass.
+- Windows x64 cross-build (cargo-xwin 0.23.1, static CRT, WebView2 SDK
+  1.0.3650.58): Clippy with warnings denied for the same three packages, all
+  targets; the probe and both test binaries build.
+- Windows 11 24H2 VM (build 26100; the older in-box Windows MIDI Services with
+  `midisrv` running and the RAVET MIDI 2.0 loopback pair configured earlier):
+  - `ravet-standalone-probe list` chose WinMM ("Windows build 26100 is older
+    than 25H2") and listed WinMM ports; with `RAVET_WINDOWS_MIDI=services` but
+    no API present it reported "Windows MIDI Services API not installed" and
+    stayed on WinMM. `midi-loop` over WinMM (RAVET Loopback A to B) carried a
+    note on and off, a controller, pitch bend and a 20-byte SysEx intact.
+  - With `RAVET_WINDOWS_MIDI=services` and, beside the test binaries only,
+    the package's x64 `Windows.Devices.Midi2.dll` and `.pri` plus the VC++
+    runtime DLLs it needs (copied from the VM's Edge folder, 14.51.36247;
+    nothing was installed): without the override the choice was still WinMM
+    (build 26100); with it the backend was Windows MIDI Services;
+    `endpoints` listed both RAVET loopbacks and the service's two diagnostic
+    loopbacks, each an input and output on group 0; `list` showed only the
+    RAVET loopbacks as `midisrv:` ports. `midi-loop` from loopback A to B, for
+    the RAVET and the diagnostic pairs, delivered all five messages intact as
+    MIDI 1 bytes and, on a second connection to the same input, as eight UMP
+    packets (MIDI 1.0 channel voice and four SysEx7 packets).
+  - `ravet-midi-device` unit tests: 10 pass on Windows. `ravet-plugin`
+    standalone library tests: 70 pass, and the ignored
+    `windows_midi_services_loopback_reaches_the_runner_as_ump` passes (the
+    runner's `open_ump_input` reads a note as MIDI 1.0 channel voice routed to
+    `Midi2` and `Expressive` note models, and a SysEx as SysEx7 packets that
+    reassemble).
+  - Test files are in a folder of their own in the VM user's profile; nothing
+    else in the VM was changed.
+
+Not run: Windows 11 25H2 or later, the API as Windows will ship it, any MIDI
+hardware or UMP-native device, a standalone product window on Windows (the
+runner was exercised through its tests), a DAW, ARM64 Windows. The 24H2 runs
+override Microsoft's version check and are not a supported configuration.
 
 <a id="linux-windows-0-2-0-rerun"></a>
 

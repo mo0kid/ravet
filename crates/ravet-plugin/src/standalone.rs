@@ -24,9 +24,12 @@
 //!   one block late, instead of at block start. Products whose note model is
 //!   `Expressive` or `Midi2` get MIDI 2.0 protocol UMP input where the
 //!   platform has a UMP backend ([`open_ump_input`]: CoreMIDI on macOS, the
-//!   ALSA sequencer on Linux 6.5 or later) and MIDI 1 otherwise; `Midi1`
-//!   products always get MIDI 1. Either way the events go through the
-//!   product's note model conversion, as in the plug-in exports.
+//!   ALSA sequencer on Linux 6.5 or later, Windows MIDI Services on Windows
+//!   11 25H2 or later) and MIDI 1 otherwise; `Midi1` products always get
+//!   MIDI 1. Either way the events go through the product's note model
+//!   conversion, as in the plug-in exports. On Windows the port lists come
+//!   from Windows MIDI Services when it is usable and from WinMM otherwise
+//!   ([decision 0315]).
 //! - **SysEx.** For products declaring [`Product::with_sysex`], SysEx from
 //!   MIDI inputs arrives as SysEx7 packets ([decision 0304]), and the
 //!   product's SysEx7 output is reassembled and sent to the selected MIDI
@@ -68,10 +71,10 @@
 //!   aspect ratio ([decision 0313]).
 //!
 //! Limits: auxiliary buses are not routed; generated MIDI is sent without its
-//! offsets; MIDI outputs are MIDI 1 (a `Midi2` product's output is translated);
-//! Windows has no UMP backend yet (Windows MIDI Services is not used), so it
-//! gets MIDI 1 ([decision 0309]). The internal clock and fixed-size windows
-//! are described in [decision 0310].
+//! offsets; MIDI outputs carry MIDI 1 messages (a `Midi2` product's output is
+//! translated), sent as MIDI 1.0 protocol UMP to Windows MIDI Services
+//! endpoints ([decision 0315]). The internal clock and fixed-size windows are
+//! described in [decision 0310].
 //!
 //! [decision 0303]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0303-standalone-runner.md
 //! [decision 0313]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0313-value-labels-and-editor-size.md
@@ -79,6 +82,7 @@
 //! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
 //! [decision 0310]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0310-standalone-headless.md
 //! [decision 0314]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0314-standalone-editing-while-stopped.md
+//! [decision 0315]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0315-windows-midi-services.md
 //! [`Product::with_sysex`]: crate::Product::with_sysex
 mod midi;
 

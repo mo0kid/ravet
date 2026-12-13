@@ -11,13 +11,23 @@
 //!
 //! On Linux, `AlsaUmpInput` connects an ALSA sequencer port as a MIDI 2.0 UMP
 //! client (kernel 6.5 or later, alsa-lib 1.2.10 or later, loaded at run time);
-//! see decision 0309. It is the crate's only `unsafe` code.
+//! see decision 0309.
+//!
+//! On Windows, ports come from Windows MIDI Services (`Windows.Devices.Midi2`)
+//! where [`windows_midi`] chooses it (Windows 11 25H2 or later with the API
+//! and service present), and from WinMM through midir otherwise. Its port IDs
+//! start with [`windows_midi::ENDPOINT_ID_PREFIX`]; MIDI 1 input and output
+//! on them are translated to and from UMP ([`UmpToMidi1`], [`midi1_to_ump`]),
+//! and `WindowsUmpInput` connects them as UMP; see decision 0315. The ALSA
+//! and Windows MIDI Services backends are the crate's only `unsafe` code.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod alsa_ump;
 mod ump;
+mod ump_bytes;
+pub mod windows_midi;
 #[cfg(target_os = "linux")]
 pub use alsa_ump::{AlsaUmpInput, parse_port_id as parse_alsa_port_id};
 pub use midir;
@@ -27,6 +37,9 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+pub use ump_bytes::{MAXIMUM_PACKET_WORDS, UmpToMidi1, midi1_to_ump};
+#[cfg(windows)]
+pub use windows_midi::WindowsUmpInput;
 
 /// Process-wide origin of arrival times stored in packet slots.
 fn epoch() -> Instant {
@@ -315,7 +328,13 @@ pub struct MidiPortInfo {
     pub id: String,
     pub name: String,
 }
+/// MIDI input ports: Windows MIDI Services endpoints where
+/// [`windows_midi`] chose it, else midir's ports.
 pub fn input_ports() -> Result<Vec<MidiPortInfo>, MidiDeviceError> {
+    #[cfg(windows)]
+    if let Some(ports) = windows_midi::ports(true) {
+        return ports;
+    }
     let input = midir::MidiInput::new("RAVET enumerate inputs").map_err(backend)?;
     input
         .ports()
@@ -328,7 +347,12 @@ pub fn input_ports() -> Result<Vec<MidiPortInfo>, MidiDeviceError> {
         })
         .collect()
 }
+/// MIDI output ports, from the same backend as [`input_ports`].
 pub fn output_ports() -> Result<Vec<MidiPortInfo>, MidiDeviceError> {
+    #[cfg(windows)]
+    if let Some(ports) = windows_midi::ports(false) {
+        return ports;
+    }
     let output = midir::MidiOutput::new("RAVET enumerate outputs").map_err(backend)?;
     output
         .ports()
@@ -343,8 +367,13 @@ pub fn output_ports() -> Result<Vec<MidiPortInfo>, MidiDeviceError> {
 }
 /// Owned native connection. Close/drop outside callbacks; no implicit reconnect.
 pub struct MidiInputStream {
-    connection: midir::MidiInputConnection<PreparedMidiInput>,
+    connection: InputConnection,
     queue: Arc<Queue>,
+}
+enum InputConnection {
+    Midir(midir::MidiInputConnection<PreparedMidiInput>),
+    #[cfg(windows)]
+    Services(windows_midi::Midi1Input),
 }
 impl MidiInputStream {
     pub fn statistics(&self) -> MidiInputStatistics {
@@ -352,14 +381,33 @@ impl MidiInputStream {
     }
     /// Synchronize native teardown before returning producer ownership.
     pub fn close(self) -> PreparedMidiInput {
-        self.connection.close().1
+        match self.connection {
+            InputConnection::Midir(connection) => connection.close().1,
+            #[cfg(windows)]
+            InputConnection::Services(input) => input.close(),
+        }
     }
 }
 /// Connect the exact current input ID. All message classes reach validation.
+/// Windows MIDI Services IDs ([`windows_midi::endpoint_id`]) are read as MIDI
+/// 1 bytes through [`UmpToMidi1`], every group merged.
 pub fn open_input(
     id: &str,
     capacity: usize,
 ) -> Result<(MidiInputStream, MidiReceiver), MidiDeviceError> {
+    #[cfg(windows)]
+    if let Some(endpoint) = windows_midi::endpoint_id(id) {
+        let (prepared, receiver) = PreparedMidiInput::new(capacity)?;
+        let queue = prepared.queue.clone();
+        let input = windows_midi::open_midi1_input(endpoint, prepared)?;
+        return Ok((
+            MidiInputStream {
+                connection: InputConnection::Services(input),
+                queue,
+            },
+            receiver,
+        ));
+    }
     let mut input = midir::MidiInput::new("RAVET input").map_err(backend)?;
     input.ignore(midir::Ignore::None);
     let port = input
@@ -377,7 +425,13 @@ pub fn open_input(
             prepared,
         )
         .map_err(backend)?;
-    Ok((MidiInputStream { connection, queue }, receiver))
+    Ok((
+        MidiInputStream {
+            connection: InputConnection::Midir(connection),
+            queue,
+        },
+        receiver,
+    ))
 }
 /// Explicit virtual endpoint for Unix backend validation or consumer routing.
 #[cfg(unix)]
@@ -399,28 +453,59 @@ pub fn open_virtual_input(
             prepared,
         )
         .map_err(backend)?;
-    Ok((MidiInputStream { connection, queue }, receiver))
+    Ok((
+        MidiInputStream {
+            connection: InputConnection::Midir(connection),
+            queue,
+        },
+        receiver,
+    ))
 }
 /// Output sends are native backend calls on control/worker threads.
 pub struct MidiOutputStream {
-    connection: midir::MidiOutputConnection,
+    connection: OutputConnection,
 }
+enum OutputConnection {
+    Midir(midir::MidiOutputConnection),
+    #[cfg(windows)]
+    Services(windows_midi::Output),
+}
+/// Connect output `id`. Windows MIDI Services IDs are sent MIDI 1.0 protocol
+/// UMP ([`midi1_to_ump`]) on the endpoint's first output group.
 pub fn open_output(id: &str) -> Result<MidiOutputStream, MidiDeviceError> {
+    #[cfg(windows)]
+    if let Some(endpoint) = windows_midi::endpoint_id(id) {
+        return Ok(MidiOutputStream {
+            connection: OutputConnection::Services(windows_midi::open_output(endpoint)?),
+        });
+    }
     let output = midir::MidiOutput::new("RAVET output").map_err(backend)?;
     let port = output
         .find_port_by_id(id)
         .ok_or(MidiDeviceError::Unavailable)?;
     let connection = output.connect(&port, "RAVET output").map_err(backend)?;
-    Ok(MidiOutputStream { connection })
+    Ok(MidiOutputStream {
+        connection: OutputConnection::Midir(connection),
+    })
 }
 impl MidiOutputStream {
     /// Validate and immediately send a complete packet. Does not schedule time.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), MidiDeviceError> {
         validate_packet(bytes)?;
-        self.connection.send(bytes).map_err(backend)
+        match &mut self.connection {
+            OutputConnection::Midir(connection) => connection.send(bytes).map_err(backend),
+            #[cfg(windows)]
+            OutputConnection::Services(output) => output.send(bytes),
+        }
     }
     pub fn close(self) {
-        self.connection.close();
+        match self.connection {
+            OutputConnection::Midir(connection) => {
+                connection.close();
+            }
+            #[cfg(windows)]
+            OutputConnection::Services(output) => drop(output),
+        }
     }
 }
 

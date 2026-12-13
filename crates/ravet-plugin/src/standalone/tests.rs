@@ -802,6 +802,68 @@ fn coremidi_translates_a_midi1_source_into_ump_for_the_runner() {
     drop(connection);
 }
 
+/// Windows MIDI Services: the runner's UMP input reads what a MIDI 1 output
+/// sends through the service's diagnostic loopback (A to B). MIDI 1 messages
+/// keep their protocol (type 2), and SysEx arrives as SysEx7 packets that the
+/// runner delivers and reassembles. Needs the service and the API (on Windows
+/// 11 24H2, `RAVET_WINDOWS_MIDI=services` and an app-local
+/// `Windows.Devices.Midi2.dll`), so it is ignored by default:
+/// `cargo test -p ravet-plugin --features standalone windows_midi -- --ignored`.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs Windows MIDI Services"]
+fn windows_midi_services_loopback_reaches_the_runner_as_ump() {
+    let endpoints = ravet_midi_device::windows_midi::endpoints(true).unwrap();
+    let find = |suffix: &str| {
+        endpoints
+            .iter()
+            .find(|e| e.diagnostic && e.id.to_ascii_lowercase().contains(suffix))
+            .map(|e| e.id.clone())
+            .expect("diagnostic loopback listed")
+    };
+    let (a, b) = (find("diag_loopback_a"), find("diag_loopback_b"));
+    let (connection, mut receiver) = open_ump_input(&b).unwrap();
+    assert!(matches!(connection, UmpConnection::Windows(_)));
+    let mut output = ravet_midi_device::open_output(&a).unwrap();
+    let message = [0xf0, 0x7d, 1, 2, 3, 4, 5, 6, 7, 0xf7];
+    output.send(&[0x90, 60, 100]).unwrap();
+    output.send(&message).unwrap();
+    let mut packets = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while packets.len() < 3 && Instant::now() < deadline {
+        match receiver.pop_received() {
+            Some((record, received)) => {
+                assert!(received <= Instant::now());
+                packets.push((record.protocol, record.packet));
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    assert_eq!(packets.len(), 3, "{packets:?}");
+    // The note stays MIDI 1.0 channel voice; the runner routes it to the
+    // note model for MIDI 2.0 and expressive products.
+    assert_eq!(packets[0].0, UmpProtocol::Midi1);
+    assert_eq!(packets[0].1.as_words(), [0x2090_3c64]);
+    for model in [NoteModel::Midi2, NoteModel::Expressive] {
+        assert_eq!(
+            route_ump(packets[0].1, model, false),
+            UmpRoute::Deliver(EventData::Ump(packets[0].1))
+        );
+    }
+    let mut bytes = SysExBytes::new();
+    let mut whole = None;
+    for (_, packet) in &packets[1..] {
+        assert!(matches!(
+            route_ump(*packet, NoteModel::Midi2, true),
+            UmpRoute::Deliver(EventData::Ump(_))
+        ));
+        whole = bytes.push(*packet).map(<[u8]>::to_vec).or(whole);
+    }
+    assert_eq!(whole.as_deref(), Some(&message[..]));
+    output.close();
+    drop(connection);
+}
+
 // ---- The internal clock ----------------------------------------------------
 
 #[test]

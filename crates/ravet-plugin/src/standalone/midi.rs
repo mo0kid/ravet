@@ -1,8 +1,10 @@
-//! MIDI for the standalone runner ([decision 0309]): UMP inputs per platform,
+//! MIDI for the standalone runner ([decision 0309], [decision 0315]): UMP
+//! inputs per platform,
 //! SysEx between MIDI 1 byte messages and the SysEx7 packets products see, and
 //! the routing of UMP packets into the product's events.
 //!
 //! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
+//! [decision 0315]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0315-windows-midi-services.md
 use crate::NoteModel;
 use ravet_foundation::{EventData, SysExForm, UmpMidi1, UmpPacket, UmpSysExChunk};
 use ravet_midi_device::UmpReceiver;
@@ -29,13 +31,19 @@ pub enum UmpConnection {
     CoreMidi(ravet_core_midi::CoreUmpInput),
     #[cfg(target_os = "linux")]
     Alsa(ravet_midi_device::AlsaUmpInput),
+    #[cfg(windows)]
+    Windows(ravet_midi_device::WindowsUmpInput),
 }
 
 /// Open MIDI input `id` (an ID from [`ravet_midi_device::input_ports`]) as a
 /// MIDI 2.0 protocol UMP input: CoreMIDI on macOS (the ID is the source's
 /// unique ID; CoreMIDI translates MIDI 1 sources), the ALSA sequencer on Linux
-/// 6.5 or later (the kernel translates MIDI 1 clients). Fails where there is
-/// no UMP backend (Windows) or it is unavailable; the runner then uses MIDI 1.
+/// 6.5 or later (the kernel translates MIDI 1 clients), and Windows MIDI
+/// Services on Windows 11 25H2 or later for its `midisrv:` port IDs (packets
+/// keep the endpoint's protocol: MIDI 1 devices send MIDI 1.0 channel voice,
+/// which the note model converts as well). Fails where there is no UMP
+/// backend, for WinMM port IDs, or when the backend is unavailable; the runner
+/// then uses MIDI 1.
 pub fn open_ump_input(id: &str) -> Result<(UmpConnection, UmpReceiver), String> {
     #[cfg(target_os = "macos")]
     {
@@ -61,7 +69,14 @@ pub fn open_ump_input(id: &str) -> Result<(UmpConnection, UmpReceiver), String> 
                 .map_err(|error| error.to_string())?;
         Ok((UmpConnection::Alsa(input), receiver))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        let (input, receiver) =
+            ravet_midi_device::WindowsUmpInput::connect("RAVET UMP input", id, UMP_CAPACITY)
+                .map_err(|error| error.to_string())?;
+        Ok((UmpConnection::Windows(input), receiver))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = id;
         Err("no UMP MIDI backend on this platform".into())

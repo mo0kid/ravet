@@ -17,6 +17,9 @@ there is no default fallback, automatic reconnect or hotplug subscription.
 Names can duplicate and IDs can change. Connection creation/teardown and output
 `send` belong to control/worker threads. See the dependency's
 [connection documentation](https://docs.rs/midir/0.11.0/midir/struct.MidiInput.html).
+On Windows 11 25H2 and later with the Windows MIDI Services API present, the
+same functions list and open Windows MIDI Services endpoints instead of WinMM
+ports ([below](#windows-midi-services-windows)).
 
 `PreparedMidiInput` and its unique `MidiReceiver` share a prepared power-of-two
 ring of 1..1,024 packets. Complete explicit-status short messages and complete
@@ -423,9 +426,60 @@ library; `connect` then fails with `MidiDeviceError::Unavailable` and the
 caller can use `open_input` (MIDI 1) instead. A reader thread polls with a
 20 ms timeout and labels packets `UmpProtocol::Midi2` with timestamp 0; use the
 arrival times. Dropping the input stops the thread and closes the client.
-`overruns()` counts kernel input overruns. This module is the crate's only
-`unsafe` code ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
+`overruns()` counts kernel input overruns. This module and the Windows MIDI
+Services backend below are the crate's only `unsafe` code
+([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
 It has been compile-checked, not run on a Linux machine.
+
+### Windows MIDI Services (Windows)
+
+On Windows, `ravet-midi-device` uses Windows MIDI Services (the
+`Windows.Devices.Midi2` WinRT API) when `windows_midi::backend()` chooses it,
+and WinMM through midir otherwise
+([decision 0315](decisions/0315-windows-midi-services.md)). The choice is made
+once per process, by Microsoft's three checks in order:
+
+1. Windows 11 25H2 (build 26200) or later. Windows 11 24H2 and Windows 10 keep
+   WinMM without asking the API.
+2. `Windows.Devices.Midi2.MidiApi` resolves: from Windows itself once the API
+   ships in it, or from `Windows.Devices.Midi2.dll` and its `.pri` beside the
+   executable (Microsoft's NuGet package; RAVET does not ship them).
+3. `MidiApi.EnsureServiceAvailable()` returns true, which also starts the
+   service. It returns false in Legacy API mode or when the service is off.
+
+Set `RAVET_WINDOWS_MIDI=winmm` to always use WinMM (for example in Hybrid
+Legacy API mode, where devices on MIDI 1 drivers appear only in WinMM), or
+`RAVET_WINDOWS_MIDI=services` to skip check 1 for testing. `list` in
+`ravet-standalone-probe` prints the choice and its reason.
+
+With Windows MIDI Services in use:
+
+- `input_ports()` and `output_ports()` list standard endpoints (native UMP and
+  MIDI 1 byte-format devices) by name. Port IDs are `midisrv:` followed by the
+  endpoint device ID (`windows_midi::endpoint_id` takes it apart). An
+  endpoint is an input, an output or both according to its group terminal
+  blocks; endpoints without blocks are both. `windows_midi::endpoints(true)`
+  also lists the service's diagnostic loopbacks.
+- `open_input` reads every group of the endpoint as MIDI 1 bytes
+  (`UmpToMidi1`): MIDI 1 messages unchanged, SysEx7 reassembled per group into
+  whole messages of up to 1,024 bytes, MIDI 2.0 channel voice by the UMP
+  specification's default translation. Per-note and relative controllers,
+  SysEx8 and other message types are dropped. Timestamps are the service's
+  clock in microseconds.
+- `open_output` sends each MIDI 1 message as MIDI 1.0 protocol UMP
+  (`midi1_to_ump`) on the first group that receives from the host, SysEx as
+  SysEx7 packets.
+- `WindowsUmpInput::connect(session_name, id, capacity)` connects an endpoint
+  as UMP, like `AlsaUmpInput`. Packets keep the endpoint's protocol (MIDI 1
+  devices send MIDI 1.0 channel voice, labelled `UmpProtocol::Midi1`), have
+  timestamp 0 and carry arrival times. Dropping it disconnects.
+
+Received messages arrive on the service's threads and pass a mutex that only
+closing contends; audio callbacks read the lock-free receivers as on other
+platforms. The bindings are generated from Microsoft's metadata
+(`scripts/generate-winmidi-bindings.py`, which pins the package digest and
+windows-bindgen 0.65.0; `--check` compares with the checked-in file). See
+[work status](WORK_STATUS.md#windows-midi-services) for what has been run.
 
 ## Sustain and sostenuto ownership
 
