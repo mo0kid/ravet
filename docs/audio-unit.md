@@ -156,7 +156,13 @@ host run yet; whether Logic sends MIDI 2.0 event lists to an AUv2 is unknown.
 The Cocoa factory calls `editor_open` with `VIEW_COCOA`, resizes within the
 product's bounds, and closes the editor before destroying the product. A 30 Hz
 main-run-loop timer calls `editor_idle`, drains `take_edits`, and reports
-begin/value/end gestures through `AUEventListenerNotify`. The NSView and timer
+begin/value/end gestures through `AUEventListenerNotify`. The same timer takes
+the parameters the [processor changed
+itself](plugin-export.md#parameters-the-processor-changes) (`take_parameter_changes`,
+[decision 0312](decisions/0312-processor-parameter-output.md)): an editable
+parameter becomes a begin gesture, value change and end gesture, a read-only
+one a value change. `GetParameter` reads the cache, so hosts see the new value
+at once. The NSView and timer
 hold **weak lifetime tokens**. A host may retain the view after disposing the AU;
 subsequent view resizing and destruction cannot reach the retired instance.
 Control calls marked MAIN by the table are dispatched to the AppKit thread.
@@ -255,6 +261,7 @@ container app once also registers the extension, as for any AUv3.
 | Transport | `musicalContextBlock` and `transportStateBlock`, with the AUv2 validation rules and sample-residue canonicalization ([decision 0294](decisions/0294-au-transport-sample-residue.md)) |
 | Precision | f32 host buffers; `F64` products process in f64 inside the table, converting while copying |
 | Editor | Products with an editor get a `com.apple.AudioUnit-UI` extension whose principal class is an `AUViewController`; its view hosts the web editor (`editor_open` with `VIEW_COCOA`) and resizes it in `viewDidLayout`. Editor edits become touch/value/release automation events on the tree. Products without an editor get a `com.apple.AudioUnit` extension, so hosts show their generic view |
+| Processor changes | On the 30 Hz timer, parameters the [processor changed itself](plugin-export.md#parameters-the-processor-changes) become touch/value/release automation events on the tree (a plain value for read-only parameters); the tree's value provider reads the cache |
 
 Table calls marked MAIN run on the extension's main thread (the adapter
 dispatches there from XPC queues). The render block touches only storage

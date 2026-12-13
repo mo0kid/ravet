@@ -72,7 +72,8 @@ pub mod state;
 pub mod text;
 
 pub use export::{
-    Edit, EditQueue, EditorSession, FnHooks, Instance, InstanceState, ParameterCache, PluginExport,
+    Edit, EditQueue, EditorSession, FnHooks, Instance, InstanceState, PARAMETER_OUTPUT_EVENTS,
+    ParameterCache, ParameterOutput, PluginExport, set_parameter,
 };
 
 /// The processing precision an export runs, selected at compile time from the

@@ -226,6 +226,7 @@ fn recorder(instance: *mut c_void) -> &'static Recorder {
         .processor()
         .processor()
         .processor()
+        .processor()
 }
 
 fn parameter_value(id: u32, offset: u32, value: f64) -> NativeEventV1 {
@@ -882,7 +883,8 @@ fn rust_records_match_the_c_header() {
         parameter_index, value_to_text, text_to_value, normalize, denormalize, create, destroy,
         get_value, set_value, save_state, load_state, prepare, process, reset, deactivate, timing,
         latency_changed, take_edits, editor_open, editor_resize, editor_close, editor_idle,
-        prepare_precision, process64, notes, set_note_output, presets, legacy_state);
+        prepare_precision, process64, notes, set_note_output, presets, legacy_state,
+        take_parameter_changes);
     check!("RavetPluginLegacyStateV1", RavetPluginLegacyStateV1; au_key, lv2_key, aax_chunk_id,
         reserved);
     check!("RavetPluginPresetV1", RavetPluginPresetV1; name, category, tag_count, state_length,
@@ -1756,6 +1758,7 @@ mod stateful {
             .processor()
             .processor()
             .processor()
+            .processor()
             .machine
             .clone()
     }
@@ -2271,4 +2274,340 @@ mod note_models {
         // SAFETY: created by this table.
         unsafe { (table.destroy)(instance) };
     }
+}
+
+/// Parameter values the processor sets itself (decision 0312) through the table.
+mod processor_changes {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const RUN: u32 = 21;
+    const LEVEL: u32 = 22;
+    const GAIN: u32 = 23;
+    /// Parameter events the processor received for `RUN`.
+    static RUN_EVENTS: AtomicUsize = AtomicUsize::new(0);
+
+    const PARAMETERS: &[Parameter] = &[
+        Parameter::toggle("run", "Run", false)
+            .with_id(RUN)
+            .processor_editable(),
+        Parameter::linear("level", "Level", 0.0, 1.0, 0.0)
+            .with_id(LEVEL)
+            .read_only(),
+        Parameter::linear("gain", "Gain", 0.0, 2.0, 1.0).with_id(GAIN),
+    ];
+
+    /// Stops itself in the block after the host starts it, and reports the
+    /// block length (in thousands of frames) as its level.
+    #[derive(Default)]
+    struct Sequencer {
+        running: bool,
+    }
+    impl Processor<f32> for Sequencer {
+        fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+            assert_eq!(
+                config.maximum_output_events(),
+                crate::PARAMETER_OUTPUT_EVENTS
+            );
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+            let mut started = false;
+            for event in block.events {
+                if let EventData::ParameterValue { id, value } = event.data
+                    && id.0 == RUN
+                {
+                    RUN_EVENTS.fetch_add(1, Ordering::Relaxed);
+                    started = value >= 0.5 && !self.running;
+                    self.running = value >= 0.5;
+                }
+            }
+            block.audio.clear_outputs();
+            let frames = block.audio.frames();
+            if frames == 0 {
+                return ProcessStatus::Continue;
+            }
+            if self.running && !started {
+                crate::set_parameter(block, 0, ParameterId(RUN), 0.0).unwrap();
+                self.running = false;
+            }
+            crate::set_parameter(block, 0, ParameterId(LEVEL), frames as f32 / 1000.0).unwrap();
+            ProcessStatus::Continue
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {}
+    }
+
+    struct SequencerPlugin;
+    impl PluginExport for SequencerPlugin {
+        type Processor = Sequencer;
+        const PRODUCT: Product<'static> = Product::new(
+            "Native Sequencer",
+            "RAVET",
+            "1.0.0",
+            "org.ravet.native-sequencer",
+            Category::Instrument,
+            StateFormat {
+                tag: *b"RVTNSEQ1",
+                version: 1,
+            },
+        )
+        .with_layouts(&[AudioLayout::STEREO_INSTRUMENT])
+        .with_parameters(PARAMETERS);
+        fn create() -> Sequencer {
+            Sequencer::default()
+        }
+    }
+
+    struct SequencerHost;
+    impl NativeExport for SequencerHost {
+        type Plugin = SequencerPlugin;
+        type Kernel = crate::Kernel<0>;
+        fn statics() -> Option<&'static NativeStatics> {
+            static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+            STATICS
+                .get_or_init(NativeStatics::new::<SequencerHost>)
+                .as_ref()
+        }
+    }
+
+    fn table() -> &'static RavetPluginEntryV1 {
+        // SAFETY: a nonnull table lives as long as the library.
+        unsafe { entry::<SequencerHost>().as_ref() }.expect("table")
+    }
+
+    fn run(instance: *mut c_void, frames: usize, events: &[NativeEventV1]) {
+        let mut output = [vec![0.0f32; frames], vec![0.0f32; frames]];
+        let outputs = [output[0].as_mut_ptr(), output[1].as_mut_ptr()];
+        let bus = NativeProcessorBusV1 {
+            input_channels: 0,
+            output_channels: 2,
+            inputs: ptr::null(),
+            outputs: outputs.as_ptr().cast(),
+        };
+        let mut result = NativeProcessorResultV1 {
+            status: 9,
+            event_count: 9,
+        };
+        // SAFETY: every pointer is valid for the declared shape.
+        let code = unsafe {
+            (table().process)(
+                instance,
+                &bus,
+                1,
+                frames as u32,
+                events.as_ptr(),
+                events.len() as u32,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                &mut result,
+            )
+        };
+        assert_eq!((code, result.status), (0, 0));
+    }
+
+    fn take(instance: *mut c_void, capacity: usize) -> Vec<(u32, u32, f64)> {
+        let mut records = vec![RavetPluginEditV1::default(); capacity];
+        // SAFETY: `capacity` writable records.
+        let count = unsafe {
+            (table().take_parameter_changes)(instance, records.as_mut_ptr(), capacity as u32)
+        };
+        records[..count as usize]
+            .iter()
+            .map(|record| (record.kind, record.index, record.value))
+            .collect()
+    }
+
+    #[test]
+    fn processor_changes_reach_the_cache_and_are_taken_once() {
+        let table = table();
+        assert!(
+            table.byte_size as usize
+                >= std::mem::offset_of!(RavetPluginEntryV1, take_parameter_changes)
+                    + size_of::<usize>()
+        );
+        let mut record = RavetPluginParameterV1 {
+            id: 0,
+            flags: 0,
+            scale: 0,
+            steps: 0,
+            minimum: 0.0,
+            maximum: 0.0,
+            default_value: 0.0,
+            key: ptr::null(),
+            name: ptr::null(),
+            unit: ptr::null(),
+        };
+        // SAFETY: valid output record.
+        unsafe { (table.parameter)(0, &mut record) };
+        assert_eq!(
+            record.flags,
+            parameter_flags::AUTOMATABLE
+                | parameter_flags::STEPPED
+                | parameter_flags::PROCESSOR_EDITABLE
+        );
+        // SAFETY: valid output record.
+        unsafe { (table.parameter)(1, &mut record) };
+        assert_eq!(record.flags, parameter_flags::READ_ONLY);
+
+        let instance = (table.create)();
+        assert!(!instance.is_null());
+        // SAFETY: valid instance and configuration.
+        assert_eq!(unsafe { (table.prepare)(instance, &config(64, (0, 2))) }, 0);
+        RUN_EVENTS.store(0, Ordering::Relaxed);
+        // The host starts the sequencer.
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table.set_value)(instance, 0, 1.0) }, 0);
+        run(instance, 32, &[]);
+        assert_eq!(
+            take(instance, 8),
+            [(edit_kind::VALUE, 1, f64::from(0.032f32))]
+        );
+        // It stops itself: the cache follows at once.
+        run(instance, 16, &[]);
+        // SAFETY: valid instance.
+        assert_eq!(unsafe { (table.get_value)(instance, 0) }, 0.0);
+        // One record per parameter, at most `capacity`, the rest kept.
+        assert_eq!(take(instance, 1), [(edit_kind::VALUE, 0, 0.0)]);
+        assert_eq!(
+            take(instance, 8),
+            [(edit_kind::VALUE, 1, f64::from(0.016f32))]
+        );
+        assert_eq!(take(instance, 8), []);
+        // The processor never receives its own change back.
+        run(instance, 16, &[]);
+        assert_eq!(RUN_EVENTS.load(Ordering::Relaxed), 1);
+        // Equal values are not changes; a restore clears pending ones.
+        assert_eq!(take(instance, 8), []);
+        run(instance, 8, &[]);
+        let mut bytes = vec![0u8; 256];
+        let mut length = 0;
+        // SAFETY: valid instance and buffers.
+        unsafe {
+            assert_eq!(
+                (table.save_state)(instance, bytes.as_mut_ptr(), 256, &mut length),
+                0
+            );
+            assert_eq!((table.load_state)(instance, bytes.as_ptr(), length), 0);
+        }
+        assert_eq!(take(instance, 8), []);
+        // A null buffer takes nothing and keeps the marks.
+        run(instance, 4, &[]);
+        // SAFETY: the table rejects the null buffer before writing.
+        let taken = unsafe { (table.take_parameter_changes)(instance, ptr::null_mut(), 8) };
+        assert_eq!(taken, 0);
+        assert_eq!(
+            take(instance, 8),
+            [(edit_kind::VALUE, 1, f64::from(0.004f32))]
+        );
+        // SAFETY: created by this table.
+        unsafe { (table.destroy)(instance) };
+    }
+}
+
+/// The web editor shows values the processor sets: its snapshots read the cache.
+#[cfg(all(
+    feature = "editor",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+#[test]
+fn the_editor_sees_processor_changes() {
+    use ravet_webview::Callbacks;
+    const LEVEL: u32 = 31;
+    struct Meter;
+    impl Processor<f32> for Meter {
+        fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+            block.audio.clear_outputs();
+            crate::set_parameter(block, 0, ParameterId(LEVEL), 0.75).unwrap();
+            ProcessStatus::Continue
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {}
+    }
+    struct MeterPlugin;
+    impl PluginExport for MeterPlugin {
+        type Processor = Meter;
+        const PRODUCT: Product<'static> = Product::new(
+            "Native Meter",
+            "RAVET",
+            "1.0.0",
+            "org.ravet.native-meter",
+            Category::Effect,
+            StateFormat {
+                tag: *b"RVTNMET1",
+                version: 1,
+            },
+        )
+        .with_parameters(&[Parameter::linear("level", "Level", 0.0, 1.0, 0.0)
+            .with_id(LEVEL)
+            .read_only()]);
+        fn create() -> Meter {
+            Meter
+        }
+    }
+    struct MeterHost;
+    impl NativeExport for MeterHost {
+        type Plugin = MeterPlugin;
+        type Kernel = crate::Kernel<0>;
+        fn statics() -> Option<&'static NativeStatics> {
+            static STATICS: OnceLock<Option<NativeStatics>> = OnceLock::new();
+            STATICS
+                .get_or_init(NativeStatics::new::<MeterHost>)
+                .as_ref()
+        }
+    }
+    // SAFETY: a nonnull table lives as long as the library.
+    let table = unsafe { entry::<MeterHost>().as_ref() }.expect("table");
+    let instance = (table.create)();
+    // SAFETY: valid instance and configuration.
+    assert_eq!(unsafe { (table.prepare)(instance, &config(8, (2, 2))) }, 0);
+    // SAFETY: test-only access to the instance's shared state.
+    let owner = unsafe { &*instance.cast::<Instance<MeterPlugin>>() };
+    let mut bridge = crate::editor_host::bridge(NativeTarget {
+        shared: owner.shared.clone(),
+        instance: owner.product.clone(),
+    });
+    bridge.message(r#"{"type":"ready","protocol":1}"#);
+    assert!(bridge.snapshot().unwrap().contains("\"info\""));
+    let first = bridge.snapshot().unwrap();
+    assert!(first.contains(r#""level":0"#), "{first}");
+    let input = [0.0f32; 8];
+    let mut output = [[0.0f32; 8]; 2];
+    let inputs = [input.as_ptr(), input.as_ptr()];
+    let [left, right] = &mut output;
+    let outputs = [left.as_mut_ptr(), right.as_mut_ptr()];
+    let bus = NativeProcessorBusV1 {
+        input_channels: 2,
+        output_channels: 2,
+        inputs: inputs.as_ptr().cast(),
+        outputs: outputs.as_ptr().cast(),
+    };
+    let mut result = NativeProcessorResultV1 {
+        status: 9,
+        event_count: 9,
+    };
+    // SAFETY: every pointer is valid for the declared shape.
+    let code = unsafe {
+        (table.process)(
+            instance,
+            &bus,
+            1,
+            8,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+            &mut result,
+        )
+    };
+    assert_eq!(code, 0);
+    assert!(bridge.snapshot().unwrap().contains(r#""level":0.75"#));
+    drop(bridge);
+    // SAFETY: created by this table.
+    unsafe { (table.destroy)(instance) };
 }

@@ -178,6 +178,7 @@ public:
     Owner *owner() const { return owner_.get(); }
     // Report queued editor edits as AAX touch/set/release (MAIN).
     void reportEdits();
+    void reportProcessorChanges();
     // Publish the table's latency to the host once AUDIO has read it (MAIN).
     void reportLatency();
 

@@ -325,10 +325,12 @@ int main(int argc, char **argv) {
             break;
         case PortKind::Parameter:
         case PortKind::ParameterOut:
+        case PortKind::ParameterReport:
         case PortKind::Enabled: {
             RavetPluginParameterV1 parameter{};
             entry->parameter(port.parameter, &parameter);
-            head(port.kind == PortKind::ParameterOut ? "lv2:OutputPort, lv2:ControlPort" : "lv2:InputPort, lv2:ControlPort");
+            const bool output = port.kind == PortKind::ParameterOut || port.kind == PortKind::ParameterReport;
+            head(output ? "lv2:OutputPort, lv2:ControlPort" : "lv2:InputPort, lv2:ControlPort");
             if (port.kind == PortKind::Enabled) {
                 const bool bypassed = isBypassed(parameter, parameter.default_value);
                 out << " ;\n    lv2:designation lv2:enabled ;\n    lv2:default " << (bypassed ? "0" : "1")
@@ -403,7 +405,8 @@ int main(int argc, char **argv) {
             << "  lv2:optionalFeature ui:resize, ui:touch ;\n"
             << "  lv2:extensionData ui:idleInterface, ui:resize";
         for (const auto &port : ports)
-            if (port.kind == PortKind::Parameter || port.kind == PortKind::Enabled || port.kind == PortKind::ParameterOut)
+            if (port.kind == PortKind::Parameter || port.kind == PortKind::Enabled || port.kind == PortKind::ParameterOut ||
+                port.kind == PortKind::ParameterReport)
                 out << " ;\n  ui:portNotification [ ui:plugin <" << uri << "> ; lv2:symbol " << literal(port.symbol)
                     << " ; ui:protocol ui:floatProtocol ]";
         out << " .\n";

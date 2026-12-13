@@ -17,6 +17,8 @@ struct Instance {
     bool prepared = false, editor = false, edited = false, changed = false;
     std::array<RavetPluginEditV1, 3> edits{};
     uint32_t editCount = 0;
+    // Gain the processor changed itself (decision 0312), not yet taken.
+    std::atomic<bool> gainChanged{false};
 };
 std::array<RavetNativeEventV1, 8> umps{};
 std::atomic<uint32_t> noteOutput{RAVET_PLUGIN_NOTE_OUTPUT_MIDI1};
@@ -116,7 +118,9 @@ const RavetPluginProductV1 product{
     2, layouts, auxiliaryCount, auxiliaries, 3, 1, id, {}, {}, type, subtype, 0x52765473, 0, 0, "urn:ravet:test", 320, 180, 1, 0
 };
 const RavetPluginParameterV1 parameters[]{
-    {gainID, RAVET_PLUGIN_PARAMETER_AUTOMATABLE, 0, 0, 0, 2, 1, "gain", "Gain", ""},
+    // Processor-editable: a gain of exactly 1.75 is a one-shot the processor
+    // turns down to .5 (decision 0312).
+    {gainID, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE, 0, 0, 0, 2, 1, "gain", "Gain", ""},
     {bypassID, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_BYPASS | RAVET_PLUGIN_PARAMETER_STEPPED,
         0, 1, 0, 1, 0, "bypass", "Bypass", ""},
     {choiceID, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_STEPPED,
@@ -205,6 +209,7 @@ int32_t process(void *p, const RavetNativeProcessorBusV1 *bus, uint32_t count, u
                 const auto i = index(e.parameter_id); if (i < 0) return 1;
                 s.values[i] = e.value;
                 if (i == 2) s.changed = true;
+                if (i == 0 && e.value == 1.75) { s.values[0] = .5; s.gainChanged = true; }
             } else if (e.kind == RAVET_NATIVE_MIDI && result->event_count < capacity) out[result->event_count++] = e;
             // SysEx7 records (every mock declares SysEx) are echoed in any output mode.
             else if (e.kind == RAVET_NATIVE_UMP && e.words[0] >> 28 == 3) {
@@ -247,6 +252,11 @@ int32_t timing(void *p, RavetNativeProcessorTimingV1 *t) {
     *t = {uint32_t(s.values[2].load()) * 48, 1, 480}; s.changed = false; return 0;
 }
 uint32_t changed(void *p) { return static_cast<Instance *>(p)->changed; }
+uint32_t parameterChanges(void *p, RavetPluginEditV1 *out, uint32_t capacity) {
+    auto &s = *static_cast<Instance *>(p);
+    if (!capacity || !s.gainChanged.exchange(false)) return 0;
+    out[0] = {RAVET_PLUGIN_EDIT_VALUE, 0, s.values[0].load()}; return 1;
+}
 uint32_t edits(void *p, RavetPluginEditV1 *out, uint32_t capacity) {
     mainThread(); auto &s = *static_cast<Instance *>(p); const auto n = std::min(capacity, s.editCount);
     std::copy_n(s.edits.begin(), n, out); s.editCount = 0; return n;
@@ -285,7 +295,8 @@ const RavetPluginLegacyStateV1 legacyState{"mockState", "urn:ravet:mock#legacy",
 const RavetPluginEntryV1 entry{1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, format, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits,
-    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets, &legacyState};
+    editorOpen, editorResize, editorClose, editorIdle, nullptr, nullptr, &notes, setNoteOutput, &presets, &legacyState,
+    parameterChanges};
 }
 extern "C" const RavetPluginEntryV1 *ravet_plugin_v1() { return &entry; }
 // The UMP events received so far (at most 8 kept); returns how many arrived.

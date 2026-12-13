@@ -192,6 +192,26 @@ void edits(Instance &mono) {
     std::cout << "editor edits: ok\n";
 }
 
+// Decision 0312: the mock processor turns +6 dB down to -6 dB itself. The
+// cache has the value at once; the next timer reports one touch/set/release.
+void processorChanges(Instance &mono) {
+    auto &host = mono.host;
+    auto *table = entry();
+    mono.set(gainId, normalized(Gain, 6));
+    mono.context->run(64);
+    require(std::fabs(table->get_value(mono.instance(), Gain) + 6.) < 1e-9, "the processor's value is in the cache");
+    const uint32_t touches = host.touches, releases = host.releases, requests = host.requests;
+    mono.model->TimerWakeup();
+    // (The read-only peak may add a value request of its own.)
+    require(host.touches == touches + 1 && host.releases == releases + 1 && host.requests > requests,
+            "processor change reported as one touch/set/release");
+    mono.context->run(64);
+    mono.model->TimerWakeup();
+    require(host.touches == touches + 1 && host.releases == releases + 1, "reported once");
+    mono.set(gainId, normalized(Gain, 0));
+    std::cout << "processor changes: ok\n";
+}
+
 void state(Instance &mono) {
     auto *table = entry();
     mono.set(gainId, normalized(Gain, -9));
@@ -670,6 +690,7 @@ int main() {
             midi(mono);
             latency(mono);
             edits(mono);
+            processorChanges(mono);
             state(mono);
             readOnly(mono);
             editor(mono, *collection.effects[0].second);

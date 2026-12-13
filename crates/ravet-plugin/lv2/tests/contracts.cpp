@@ -2,10 +2,12 @@
 // bundle. A minimal in-process LV2 host loads the bundle's actual adapter and
 // UI modules.
 //
-//   ravet_lv2_contracts <bundle directory> <adapter file> <ui file or -> [--mock]
+//   ravet_lv2_contracts <bundle directory> <adapter file> <ui file or -> [--mock | --edits]
 //
 // --mock runs the full contracts against the mock product (it reads the mock's
-// probe). Without it, a product-independent smoke test runs: descriptor URI,
+// probe). --edits adds the processor parameter change contracts (decision
+// 0312) for the "RAVET Mock Edits" variant to the smoke test. Without either,
+// a product-independent smoke test runs: descriptor URI,
 // Turtle port agreement, instantiate/activate/run with silence, state round
 // trip and cleanup.
 #include "RavetLv2Product.hpp"
@@ -209,9 +211,10 @@ static std::string readFile(const std::string &path) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4) { std::fprintf(stderr, "usage: ravet_lv2_contracts <bundle> <adapter> <ui> [--mock]\n"); return 2; }
+    if (argc < 4) { std::fprintf(stderr, "usage: ravet_lv2_contracts <bundle> <adapter> <ui> [--mock | --edits]\n"); return 2; }
     const std::string bundle = std::string(argv[1]) + "/";
     const bool mock = argc > 4 && std::string(argv[4]) == "--mock";
+    const bool edits = argc > 4 && std::string(argv[4]) == "--edits";
 
     std::string error;
     const RavetPluginEntryV1 *entry = loadProduct(bundle + productFile, error);
@@ -253,7 +256,7 @@ int main(int argc, char **argv) {
     CHECK(plugin != nullptr);
     if (!plugin) return 1;
     void *dsp = nullptr;  // the mock's table instance behind `plugin`
-    if (mock) dsp = reinterpret_cast<void *(*)()>(symbol(open(bundle + productFile), "ravet_mock_last_instance"))();
+    if (mock || edits) dsp = reinterpret_cast<void *(*)()>(symbol(open(bundle + productFile), "ravet_mock_last_instance"))();
     // Without urid:map (e.g. lv2apply) the plug-in runs; Atom ports and state are unused.
     {
         const LV2_Feature *none[] = {nullptr};
@@ -305,7 +308,7 @@ int main(int argc, char **argv) {
         case PortKind::EventsIn: eventsPort = int32_t(i); descriptor->connect_port(plugin, i, events.seq()); break;
         case PortKind::MidiOut: midiPort = int32_t(i); descriptor->connect_port(plugin, i, midiOut.seq()); break;
         case PortKind::Latency: latencyPort = int32_t(i); descriptor->connect_port(plugin, i, &controls[i]); break;
-        case PortKind::Parameter: case PortKind::Enabled: case PortKind::ParameterOut: {
+        case PortKind::Parameter: case PortKind::Enabled: case PortKind::ParameterOut: case PortKind::ParameterReport: {
             RavetPluginParameterV1 parameter{};
             entry->parameter(ports[i].parameter, &parameter);
             controls[i] = float(parameter.default_value);
@@ -317,10 +320,15 @@ int main(int argc, char **argv) {
     CHECK(eventsPort >= 0 && latencyPort >= 0);
     for (uint32_t c = 0; c < inputs; ++c) for (uint32_t f = 0; f < frames; ++f) in[c][f] = 0.5f * std::sin(0.01f * float(f + 100 * c));
     for (uint32_t c = 0; c < auxInputs; ++c) for (uint32_t f = 0; f < frames; ++f) auxIn[c][f] = 0.25f * std::cos(0.02f * float(f + 50 * c));
-    // Auxiliary ports come last, so products without them keep their indexes.
-    for (size_t i = 0; i < ports.size(); ++i)
+    // Auxiliary ports come last but for the report ports of processor-editable
+    // parameters, which follow them, so products without either keep their indexes.
+    uint32_t reportPorts = 0;
+    for (const auto &port : ports) if (port.kind == PortKind::ParameterReport) ++reportPorts;
+    for (size_t i = 0; i < ports.size(); ++i) {
         if (ports[i].kind == PortKind::AuxIn || ports[i].kind == PortKind::AuxOut)
-            CHECK(i >= ports.size() - auxInputs - auxOutputs);
+            CHECK(i >= ports.size() - reportPorts - auxInputs - auxOutputs && i < ports.size() - reportPorts);
+        if (ports[i].kind == PortKind::ParameterReport) CHECK(i >= ports.size() - reportPorts);
+    }
     CHECK(auxInputs + auxOutputs == [&] {
         uint32_t total = 0;
         for (uint32_t b = 0; b < entry->product->auxiliary_count; ++b)
@@ -337,6 +345,50 @@ int main(int argc, char **argv) {
     CHECK(descriptor->extension_data("urn:unknown") == nullptr);
     events.clear(host);
     descriptor->activate(plugin);
+
+    // Decision 0312: the "RAVET Mock Edits" processor turns mode 2 (Hot) back to
+    // 0 (Clean) itself. The value reaches the cache and the mode_out report
+    // port; the host's own input keeps its value and does not re-trigger.
+    if (edits) {
+        void *instance = dsp;
+        const uint32_t mode = bySymbol.at("mode"), report = bySymbol.at("mode_out");
+        CHECK(ports[report].kind == PortKind::ParameterReport && ports[report].parameter == ports[mode].parameter);
+        CHECK(report == ports.size() - 1 && ports[report].name == "Mode (Out)");
+        CHECK(turtle.find("a lv2:OutputPort, lv2:ControlPort ;\n    lv2:index " + std::to_string(report) +
+                          " ;\n    lv2:symbol \"mode_out\"") != std::string::npos);
+        controls[mode] = 2.f;
+        run(64);
+        CHECK(controls[report] == 0.f && entry->get_value(instance, ports[mode].parameter) == 0.0);
+        CHECK(controls[mode] == 2.f);
+        controls[report] = 9.f;
+        run(64);
+        CHECK(controls[report] == 0.f && entry->get_value(instance, ports[mode].parameter) == 0.0);
+        controls[mode] = 1.f;
+        run(64);
+        CHECK(controls[report] == 1.f);
+        // The UI's mirror follows the report port, so the editor shows the change.
+        void *uiModule = open(bundle + argv[3]);
+        auto uiDescriptorFn = uiModule ? reinterpret_cast<const LV2UI_Descriptor *(*)(uint32_t)>(symbol(uiModule, "lv2ui_descriptor")) : nullptr;
+        const LV2UI_Descriptor *ui = uiDescriptorFn ? uiDescriptorFn(0) : nullptr;
+        CHECK(ui != nullptr);
+        if (ui) {
+            auto write = [](LV2UI_Controller, uint32_t, uint32_t, uint32_t, const void *) {};
+            LV2_Feature parentFeature{LV2_UI__parent, nativeParent()};
+            const LV2_Feature *uiFeatures[] = {&parentFeature, nullptr};
+            LV2UI_Widget widget = nullptr;
+            LV2UI_Handle handle = ui->instantiate(ui, descriptor->URI, bundle.c_str(), write, nullptr, &widget, uiFeatures);
+            CHECK(handle != nullptr);
+            if (handle) {
+                void *mirror = reinterpret_cast<void *(*)()>(symbol(open(bundle + productFile), "ravet_mock_last_instance"))();
+                const float hot = 2.f, clean = 0.f;
+                ui->port_event(handle, mode, sizeof(float), 0, &hot);
+                ui->port_event(handle, report, sizeof(float), 0, &clean);
+                CHECK(mirror != instance && entry->get_value(mirror, ports[mode].parameter) == 0.0);
+                ui->cleanup(handle);
+            }
+        }
+        std::puts("PASS processor parameter changes: cache, report port, no re-trigger, UI mirror");
+    }
 
     if (!mock) {
         if (std::string(entry->product->plugin_id)=="org.ravet.evidence-synth") {

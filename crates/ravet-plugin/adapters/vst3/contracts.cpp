@@ -360,6 +360,62 @@ static void programContracts(FUnknown* host) {
     CHECK(validTable(&old) && !ravet_plugin_presets(&old));
     ravet_mock::presets.count = 3;
 }
+// Decision 0312: parameters the processor changes reach the host as output
+// parameter changes, and editable ones also as controller edits (begin,
+// perform, end) the host records; read-only ones as plain values.
+class EditRecorder final : public FObject, public IComponentHandler {
+public:
+    std::vector<std::pair<int, ParamID>> calls; std::vector<ParamValue> values;
+    tresult PLUGIN_API beginEdit(ParamID id) override { calls.push_back({0, id}); return kResultOk; }
+    tresult PLUGIN_API performEdit(ParamID id, ParamValue v) override { calls.push_back({1, id}); values.push_back(v); return kResultOk; }
+    tresult PLUGIN_API endEdit(ParamID id) override { calls.push_back({2, id}); return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
+    OBJ_METHODS(EditRecorder, FObject)
+    DEFINE_INTERFACES DEF_INTERFACE(IComponentHandler) END_DEFINE_INTERFACES(FObject)
+    REFCOUNT_METHODS(FObject)
+};
+static void processorChangeContracts(FUnknown* host) {
+    auto component = owned(new ravet::plugin::vst3::Component); auto controller = owned(new Controller);
+    auto recorder = owned(new EditRecorder);
+    CHECK(component->initialize(host) == kResultOk && controller->initialize(host) == kResultOk);
+    CHECK(controller->setComponentHandler(recorder) == kResultOk);
+    CHECK(component->connect(controller) == kResultOk && controller->connect(component) == kResultOk);
+    ProcessSetup setup{}; setup.sampleRate = 48000.; setup.maxSamplesPerBlock = 16; setup.symbolicSampleSize = kSample32;
+    CHECK(component->setupProcessing(setup) == kResultOk);
+    CHECK(component->setActive(true) == kResultOk && component->setProcessing(true) == kResultOk);
+    float left[16]{}, right[16]{}, outLeft[16]{}, outRight[16]{};
+    float* ip[] = {left, right}; float* op[] = {outLeft, outRight};
+    AudioBusBuffers in{}, out{}; in.numChannels = out.numChannels = 2; in.channelBuffers32 = ip; out.channelBuffers32 = op;
+    ParameterChanges changes, reported; int32 qi = 0, pi = 0;
+    changes.addParameterData(103, qi)->addPoint(0, 2. / 3., pi); // mode 2: the processor ends it
+    ProcessData data{}; data.numSamples = 16; data.symbolicSampleSize = kSample32; data.numInputs = data.numOutputs = 1;
+    data.inputs = &in; data.outputs = &out; data.inputParameterChanges = &changes; data.outputParameterChanges = &reported;
+    CHECK(component->process(data) == kResultOk);
+    // Output parameter changes, at the block's last frame, in index order.
+    CHECK(reported.getParameterCount() == 2);
+    auto mode = reported.getParameterData(0), meter = reported.getParameterData(1);
+    int32 offset = -1; ParamValue value = -1.;
+    CHECK(mode && mode->getParameterId() == 103 && mode->getPointCount() == 1);
+    CHECK(mode->getPoint(0, offset, value) == kResultOk && offset == 15 && value == 0.);
+    CHECK(meter && meter->getParameterId() == 105 && meter->getPoint(0, offset, value) == kResultOk && offset == 15 && value == .75);
+    // Nothing more to report in the next block.
+    ParameterChanges none; data.inputParameterChanges = nullptr; data.outputParameterChanges = &none;
+    CHECK(component->process(data) == kResultOk && none.getParameterCount() == 0);
+    // A host without output parameter changes still gets the controller
+    // edit; changes before the next idle coalesce into one gesture.
+    data.inputParameterChanges = &changes; data.outputParameterChanges = nullptr;
+    CHECK(component->process(data) == kResultOk);
+    // On MAIN, the controller performs the editable change as a complete
+    // gesture and mirrors the read-only value without one.
+    controller->idle();
+    CHECK(recorder->calls == (std::vector<std::pair<int, ParamID>>{{0, 103}, {1, 103}, {2, 103}}));
+    CHECK(recorder->values == std::vector<ParamValue>({0.}));
+    CHECK(controller->getParamNormalized(103) == 0. && controller->getParamNormalized(105) == .75);
+    controller->idle(); CHECK(recorder->calls.size() == 3);
+    CHECK(component->setProcessing(false) == kResultOk && component->setActive(false) == kResultOk);
+    CHECK(controller->disconnect(component) == kResultOk && component->disconnect(controller) == kResultOk);
+    CHECK(controller->terminate() == kResultOk && component->terminate() == kResultOk);
+}
 int main() {
     CHECK(validTable(entry()));
     auto host = owned(new HostApplication);
@@ -521,5 +577,6 @@ int main() {
     precisionContracts(host);
     noteExpressionContracts(host);
     programContracts(host);
-    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, factory programs, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
+    processorChangeContracts(host);
+    std::puts("PASS: generic VST3 contracts (metadata, layouts, auxiliary buses, 64-bit processing, note expressions, factory programs, processor parameter changes, timed audio/automation, MIDI/notes, envelope, edits, retained view)");
 }

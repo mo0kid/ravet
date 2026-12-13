@@ -792,20 +792,27 @@ impl<S: Sample> DryDelay<S> {
 ///
 /// [`DenormalMode::FlushBoth`]: ravet_native_dsp::DenormalMode::FlushBoth
 #[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
-pub(crate) type Wrapped<P> =
-    ravet_native_dsp::DenormalProcessor<PolicyProcessor<crate::notes::NoteProcessor<P>>>;
+pub(crate) type Wrapped<P> = ravet_native_dsp::DenormalProcessor<
+    PolicyProcessor<crate::notes::NoteProcessor<crate::export::ParameterOutput<P>>>,
+>;
 
 /// Wrap a product processor for export; `None` when the platform cannot
-/// control denormal handling.
+/// control denormal handling. Parameter values the processor sets go to
+/// `cache` ([`crate::ParameterOutput`]).
 #[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
 pub(crate) fn wrap<P>(
     processor: P,
     product: &ResolvedProduct<'_>,
     output: crate::notes::NoteOutput,
+    cache: std::sync::Arc<crate::ParameterCache>,
 ) -> Option<Wrapped<P>> {
     ravet_native_dsp::DenormalProcessor::new(
         PolicyProcessor::new(
-            crate::notes::NoteProcessor::new(processor, product, output),
+            crate::notes::NoteProcessor::new(
+                crate::export::ParameterOutput::new(processor, product, cache),
+                product,
+                output,
+            ),
             product,
         ),
         ravet_native_dsp::DenormalMode::FlushBoth,

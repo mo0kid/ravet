@@ -10,6 +10,10 @@
 // Processing: out = in × gain (copy when bypassed); MIDI and SysEx input is echoed.
 // A probe records what the adapter delivered, for tests.
 //
+// Built with RAVET_MOCK_PROCESSOR_EDITS=1 it is "RAVET Mock Edits"
+// (urn:org.ravet.mock-edits): mode is processor-editable, and the processor
+// turns mode 2 (Hot) back to 0 (Clean) itself (decision 0312).
+//
 // Built with RAVET_MOCK_AUXILIARY=1 it is "RAVET Mock Aux" (urn:org.ravet.mock-aux)
 // with two auxiliary buses: "Sidechain" (2 inputs) and "Direct" (1 output).
 // Direct = Sidechain left + Sidechain right; the main bus is unchanged. Its
@@ -58,6 +62,9 @@ struct RavetMockProbe {
 #ifndef RAVET_MOCK_AUXILIARY
 #define RAVET_MOCK_AUXILIARY 0
 #endif
+#ifndef RAVET_MOCK_PROCESSOR_EDITS
+#define RAVET_MOCK_PROCESSOR_EDITS 0
+#endif
 
 namespace {
 constexpr uint32_t parameterCount = 4;
@@ -97,6 +104,12 @@ const RavetPluginAuxiliaryBusV1 auxiliaries[auxiliaryCount] = {{"Sidechain", 2, 
 #define MOCK_NAME "RAVET Mock Aux"
 #define MOCK_ID "org.ravet.mock-aux"
 #define MOCK_LEVEL_KEY "aux1_in_1"
+#elif RAVET_MOCK_PROCESSOR_EDITS
+constexpr uint32_t auxiliaryCount = 0;
+const RavetPluginAuxiliaryBusV1 *const auxiliaries = nullptr;
+#define MOCK_NAME "RAVET Mock Edits"
+#define MOCK_ID "org.ravet.mock-edits"
+#define MOCK_LEVEL_KEY "level"
 #else
 constexpr uint32_t auxiliaryCount = 0;
 const RavetPluginAuxiliaryBusV1 *const auxiliaries = nullptr;
@@ -104,6 +117,8 @@ const RavetPluginAuxiliaryBusV1 *const auxiliaries = nullptr;
 #define MOCK_ID "org.ravet.mock"
 #define MOCK_LEVEL_KEY "level"
 #endif
+constexpr uint32_t modeFlags = RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_STEPPED |
+                               (RAVET_MOCK_PROCESSOR_EDITS ? RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE : 0u);
 const RavetPluginLayoutV1 layouts[] = {{2, 2, 0, 0}, {1, 1, 0, 0}};
 const char *modes[] = {"Clean", "Warm", "Hot", "Fuzz"};
 RavetMockProbe probe{};
@@ -113,7 +128,7 @@ const RavetPluginParameterV1 parameters[parameterCount] = {
     {0x101, RAVET_PLUGIN_PARAMETER_AUTOMATABLE, 0, 0, -60.0, 12.0, 0.0, "gain", "Gain", "dB"},
     {0x102, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_BYPASS | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 1,
      0.0, 1.0, 0.0, "bypass", "Bypass", ""},
-    {0x103, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 3, 0.0, 3.0, 1.0, "mode", "Mode", ""},
+    {0x103, modeFlags, 0, 3, 0.0, 3.0, 1.0, "mode", "Mode", ""},
     {0x104, RAVET_PLUGIN_PARAMETER_READ_ONLY, 0, 0, 0.0, 1.0, 0.0, MOCK_LEVEL_KEY, "Level", ""},
 };
 
@@ -133,6 +148,8 @@ struct Instance {
     bool prepared = false, editor = false;
     std::mutex editsLock;
     std::vector<RavetPluginEditV1> edits;
+    // The processor changed mode itself since the last take (decision 0312).
+    std::atomic<bool> modeChanged{false};
     Instance() { for (uint32_t i = 0; i < parameterCount; ++i) values[i] = parameters[i].default_value; }
 };
 std::atomic<Instance *> lastInstance{nullptr};
@@ -293,6 +310,10 @@ int32_t process(void *handle, const RavetNativeProcessorBusV1 *buses, uint32_t b
         if (event.kind == RAVET_NATIVE_PARAMETER_VALUE) {
             const int32_t index = parameterIndex(event.parameter_id);
             if (index >= 0) instance->values[index] = snap(uint32_t(index), event.value);
+            if (RAVET_MOCK_PROCESSOR_EDITS && index == 2 && instance->values[2].load() == 2.0) {
+                instance->values[2] = 0.0;
+                instance->modeChanged = true;
+            }
         } else if ((event.kind == RAVET_NATIVE_MIDI || event.kind == RAVET_NATIVE_UMP) && output &&
                    result->event_count < outputCapacity) {
             output[result->event_count++] = event;
@@ -385,13 +406,20 @@ const RavetPluginLegacyStateV1 legacyState = {"", "urn:ravet:mock#legacy", 0, 0}
 // MIDI 1 notes that carry SysEx.
 const RavetPluginNotesV1 notes = {RAVET_PLUGIN_NOTE_MODEL_MIDI1, 0, 0, 0, 0, 0, 1};
 
+uint32_t takeParameterChanges(void *handle, RavetPluginEditV1 *changes, uint32_t capacity) {
+    auto *instance = static_cast<Instance *>(handle);
+    if (!instance || !changes || !capacity || !instance->modeChanged.exchange(false)) return 0;
+    changes[0] = {RAVET_PLUGIN_EDIT_VALUE, 2, instance->values[2].load()};
+    return 1;
+}
+
 const RavetPluginEntryV1 entry = {
     RAVET_PLUGIN_VERSION_1, sizeof(RavetPluginEntryV1), &product,
     parameter, parameterIndex, valueToText, textToValue, normalize, denormalize,
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
-    nullptr, nullptr, &notes, nullptr, &presets, &legacyState,
+    nullptr, nullptr, &notes, nullptr, &presets, &legacyState, takeParameterChanges,
 };
 } // namespace
 

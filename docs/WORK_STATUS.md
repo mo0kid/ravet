@@ -6,6 +6,58 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="processor-parameter-output"></a>
+
+## Processor parameter output — 13 December 2026
+
+A 0.2.0 gap found by the DW-303 port: parameters a product's processor
+changes itself (DW-303's RUN, which its sequencer and RUN/STOP button change)
+never reached the host, so its value went stale. Processors now set
+read-only and `processor_editable` parameters with `set_parameter`, and every
+export writes the value to the cache and reports it to the host
+([decision 0312](decisions/0312-processor-parameter-output.md),
+[guide](plugin-export.md#parameters-the-processor-changes)). Evidence, macOS
+arm64 (Apple clang, Rust 1.100), offline:
+
+- `cargo test -p ravet-plugin --all-features --locked`: 15 test binaries,
+  145 passed, 0 failed, 5 ignored. New: cache marks coalesce and are taken
+  once, across word boundaries and with a limit; the `ParameterOutput` layer
+  clamps and snaps, ignores other parameters and processor gestures, passes
+  notes through, reports nothing for faulted blocks and does not allocate
+  while processing; an in-process CLAP host receives gesture begin, value and
+  end for an editable parameter and a value for a read-only one at the
+  block's last frame, reads the values back and saves them; the native table
+  returns each change once through `take_parameter_changes` with the
+  `PROCESSOR_EDITABLE` flag, and the processor never receives its own change;
+  the web editor's snapshot shows a processor value; the standalone runner
+  does not send the change back to the processor.
+- `cargo test --workspace --locked`: 1,503 passed, 0 failed, 3 ignored;
+  `cargo test --workspace --doc --locked`: 69 passed.
+- VST3 (SDK in the shared SDK folder, mock): contracts CTest 1/1, including
+  output parameter changes at the last frame and one controller
+  `beginEdit`/`performEdit`/`endEdit` per coalesced change; the SDK validator
+  on the mock module, 47 passed, 0 failed.
+- AUv2 (`scripts/bundle-au.py --mock effect|instrument|sidechain|midi2
+  --validate`): contracts pass; the effect mock's processor change is read at
+  once by `AudioUnitGetParameter` and heard by listeners as one begin, value,
+  end sequence, and only once.
+- AUv3 (`scripts/bundle-auv3.py --mock effect|instrument|sidechain
+  --validate`): contracts pass; the effect mock's change reaches the tree at
+  once and its observers as one touch, value, release.
+- AAX adapter tests (synthetic host, AAX SDK 2.10.0, Release): CTest 3/3,
+  including `processor changes: ok` (one touch, set, release; once).
+- LV2 CTest with the LV2 SDK: 12/12, including the new `ravet_lv2_mock_edits`
+  contracts (cache, `mode_out` report port, no re-trigger from the host's
+  unchanged input, UI mirror) and lilv check, and the plain mock's Turtle
+  still byte-identical to the golden copy.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` reports
+  only `needless_range_loop` (ravet-plugin policy tests, ravet-signal tests)
+  and `needless_bool` (ravet-surface), in files this change does not touch;
+  with those two lints allowed it is clean. Rustdoc with `-D warnings` builds.
+
+Not run: any DAW, auval, a real product through the VST3, AU, AAX or LV2
+adapters, DW-303 itself, Windows and Linux.
+
 <a id="linux-windows-0-2-0-rerun"></a>
 
 ## Linux and Windows re-run of the 0.2.0 work — 11 December 2026

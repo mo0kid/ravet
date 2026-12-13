@@ -163,7 +163,8 @@ void portEvent(LV2UI_Handle handle, uint32_t port, uint32_t size, uint32_t forma
     const auto &info = self->ports[port];
     const float value = *static_cast<const float *>(buffer);
     if (!std::isfinite(value)) return;
-    if (info.kind == PortKind::Parameter || info.kind == PortKind::ParameterOut)
+    // A report port carries the value the processor set (decision 0312).
+    if (info.kind == PortKind::Parameter || info.kind == PortKind::ParameterOut || info.kind == PortKind::ParameterReport)
         self->entry->set_value(self->mirror, info.parameter, double(value));
     else if (info.kind == PortKind::Enabled)
         self->entry->set_value(self->mirror, info.parameter, bypassPhysical(self->bypass, value < 0.5f));

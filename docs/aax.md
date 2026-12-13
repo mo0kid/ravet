@@ -88,6 +88,12 @@ Behaviour:
   `take_edits`: begin → `TouchParameter`, value → `SetParameterNormalizedValue`,
   end → `ReleaseParameter`. Edits to hidden parameters are not reported.
 - **Read-only parameters** follow the table's cache on the timer.
+- **Processor changes.** On the same timer the adapter takes the parameters
+  the [processor changed itself](plugin-export.md#parameters-the-processor-changes)
+  (`take_parameter_changes`, [decision 0312](decisions/0312-processor-parameter-output.md))
+  and calls `SetParameterNormalizedValue` for each editable one, which posts
+  touch, set and release to the automation delegate. Read-only ones are left
+  to the reflection above. The value is already in the table's cache.
 - **Processing.** The algorithm callback reads the host transport through
   `RavetAaxTransport`, converts MIDI input with `RavetAaxShortMidiInput` (raw
   short messages; when the strict preflight rejects a stream, for example one
