@@ -1,0 +1,18 @@
+[package]
+name = "ravet-winmidi-bindings"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Generates ravet-midi-device's Windows MIDI Services bindings from the pinned Windows.Devices.Midi2 metadata"
+
+# Not a workspace member: it runs only when the bindings are regenerated
+# (scripts/generate-winmidi-bindings.py), and keeps windows-bindgen out of the
+# workspace lock file. Its own Cargo.lock pins every version.
+[workspace]
+
+[dependencies]
+# 0.65.0 generates code for windows-core 0.62, which cpal and midir already use.
+windows-bindgen = "=0.65.0"
+syn = { version = "=2.0.119", features = ["full", "visit-mut"] }
+prettyplease = "=0.2.37"

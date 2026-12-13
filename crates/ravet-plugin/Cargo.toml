@@ -33,8 +33,10 @@ native = ["dep:ravet-native", "dep:ravet-native-dsp"]
 editor = ["dep:ravet-webview"]
 # The generic standalone runner (`ravet_plugin::standalone::run`): the product
 # in a standalone window with the Audio/MIDI settings popup, audio through
-# ravet-device and MIDI through ravet-midi-device. MIDI 2.0 (UMP) input comes from CoreMIDI on macOS (ravet-core-midi) and the
-# ALSA sequencer on Linux (ravet-midi-device), with MIDI 1 elsewhere.
+# ravet-device and MIDI through ravet-midi-device. MIDI 2.0 (UMP) input comes
+# from CoreMIDI on macOS (ravet-core-midi), the ALSA sequencer on Linux and
+# Windows MIDI Services on Windows 11 25H2 or later (ravet-midi-device), with
+# MIDI 1 elsewhere (WinMM on older Windows).
 standalone = ["editor", "dep:ravet-native-dsp", "dep:ravet-device", "dep:ravet-midi-device", "dep:ravet-core-midi", "dep:rtrb"]
 
 [dependencies]

@@ -15,6 +15,15 @@
 //!   device the same way without sending MIDI (at most 60 s).
 //! - `analyse <wav>` prints RMS and an autocorrelation pitch estimate for
 //!   each 100 ms window of the first channel of a 32-bit float WAV.
+//! - `midi-loop <midi-out-id> <midi-in-id>` sends notes, a controller, pitch
+//!   bend and a 20-byte SysEx to the output and prints what the input
+//!   receives as MIDI 1 bytes and, where the platform has a UMP backend for
+//!   that port (Windows MIDI Services), as UMP words from a second connection
+//!   to the same input. It fails unless every message arrives intact.
+//! - `endpoints` lists Windows MIDI Services endpoints, including the
+//!   diagnostic loopbacks, with their roles (Windows only).
+//!
+//! `list` also prints which Windows MIDI backend was chosen and why.
 //!
 //! The capture callback only pushes samples into a preallocated ring; it is a
 //! test helper, not a real-time product path. Loopback capture of an output
@@ -56,10 +65,13 @@ fn main() -> Result<()> {
             capture(audio, None, seconds, wav)
         }
         ["analyse", wav] => analyse(wav),
+        ["midi-loop", output, input] => midi_loop(output, input),
+        ["endpoints"] => endpoints(),
         _ => Err(
             "usage: ravet-standalone-probe [list | notes <midi-out-id> | \
                   capture-notes <audio-out-id|default> <midi-out-id> <wav> | \
-                  capture <audio-out-id|default> <seconds> <wav> | analyse <wav>]"
+                  capture <audio-out-id|default> <seconds> <wav> | analyse <wav> | \
+                  midi-loop <midi-out-id> <midi-in-id> | endpoints]"
                 .into(),
         ),
     }
@@ -73,6 +85,10 @@ fn list() -> Result<()> {
     if let Some(device) = ravet_device::output_device(None)? {
         println!("default output: {}", device.id()?);
     }
+    println!(
+        "Windows MIDI backend: {}",
+        ravet_midi_device::windows_midi::backend()
+    );
     println!("MIDI inputs:");
     for port in ravet_midi_device::input_ports()? {
         println!("  {} [{}]", port.name, port.id);
@@ -82,6 +98,104 @@ fn list() -> Result<()> {
         println!("  {} [{}]", port.name, port.id);
     }
     Ok(())
+}
+
+/// The messages `midi-loop` sends, in order.
+fn loop_messages() -> Vec<Vec<u8>> {
+    let sysex: Vec<u8> = [0xf0, 0x7d]
+        .into_iter()
+        .chain(1..=18)
+        .chain([0xf7])
+        .collect();
+    vec![
+        vec![0x90, 60, 100],
+        vec![0xb0, 7, 90],
+        vec![0xe0, 0x12, 0x34],
+        sysex,
+        vec![0x80, 60, 0],
+    ]
+}
+
+fn midi_loop(output_id: &str, input_id: &str) -> Result<()> {
+    let (input, mut receiver) = ravet_midi_device::open_input(input_id, 64)?;
+    #[cfg(windows)]
+    let ump = match ravet_midi_device::WindowsUmpInput::connect("RAVET probe UMP", input_id, 256) {
+        Ok(connection) => Some(connection),
+        Err(error) => {
+            println!("no UMP connection: {error}");
+            None
+        }
+    };
+    let mut output = ravet_midi_device::open_output(output_id)?;
+    let messages = loop_messages();
+    for message in &messages {
+        output.send(message)?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let mut received = Vec::new();
+    while let Some(packet) = receiver.pop() {
+        println!("MIDI 1 in {:02X?}", packet.as_bytes());
+        received.push(packet.as_bytes().to_vec());
+    }
+    println!("MIDI 1 statistics {:?}", receiver.statistics());
+    // Only the Windows UMP check below can set it again.
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut failed = received != messages;
+    #[cfg(windows)]
+    if let Some((connection, mut packets)) = ump {
+        let mut count = 0;
+        while let Some(record) = packets.pop() {
+            println!(
+                "UMP in {:08X?} ({:?})",
+                record.packet.as_words(),
+                record.protocol
+            );
+            count += 1;
+        }
+        // Three short messages, four SysEx7 packets, the note off.
+        if count != 8 {
+            println!("expected 8 UMP packets, got {count}");
+            failed = true;
+        }
+        drop(connection);
+    }
+    output.close();
+    drop(input.close());
+    if failed {
+        return Err("received messages differ from those sent".into());
+    }
+    println!("all {} messages arrived intact", messages.len());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn endpoints() -> Result<()> {
+    println!(
+        "Windows MIDI backend: {}",
+        ravet_midi_device::windows_midi::backend()
+    );
+    for endpoint in ravet_midi_device::windows_midi::endpoints(true)? {
+        println!(
+            "  {} [{}] input {} output {} group {}{}",
+            endpoint.name,
+            endpoint.id,
+            endpoint.roles.input,
+            endpoint.roles.output,
+            endpoint.roles.output_group,
+            if endpoint.diagnostic {
+                " (diagnostic)"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn endpoints() -> Result<()> {
+    Err("Windows MIDI Services endpoints exist only on Windows".into())
 }
 
 fn send_pattern(output: &mut ravet_midi_device::MidiOutputStream, start: Instant) -> Result<()> {

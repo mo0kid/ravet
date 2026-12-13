@@ -1672,6 +1672,9 @@ dependencies = [
  "midir",
  "ravet-foundation",
  "rtrb",
+ "windows",
+ "windows-collections",
+ "windows-core",
 ]
 
 [[package]]

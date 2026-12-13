@@ -26,6 +26,18 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- Windows MIDI Services on Windows: `ravet-midi-device` lists and opens
+  Windows MIDI Services (`Windows.Devices.Midi2`) endpoints on Windows 11 25H2
+  or later when the API and service are present, and WinMM otherwise
+  (`windows_midi::backend`; `RAVET_WINDOWS_MIDI=winmm|services` overrides).
+  Endpoint port IDs start with `midisrv:`. MIDI 1 input and output on them are
+  translated to and from UMP (`UmpToMidi1`, `midi1_to_ump`), and
+  `WindowsUmpInput` connects them as UMP, which the standalone runner uses for
+  `Expressive` and `Midi2` products. The API is found at run time, so
+  binaries still start without it. Bindings are generated from Microsoft's
+  pinned metadata (`scripts/generate-winmidi-bindings.py`). Prototype: runs in
+  a Windows 11 24H2 VM only. See [MIDI](docs/midi.md#windows-midi-services-windows)
+  and [decision 0315](docs/decisions/0315-windows-midi-services.md).
 - Products replacing an earlier version built with another framework keep
   its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved
   state: `legacy_au_state_key`, `legacy_aax_state_chunk` and

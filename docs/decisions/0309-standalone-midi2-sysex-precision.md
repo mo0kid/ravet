@@ -53,7 +53,8 @@ The backends differ:
     metadata ships in its SDK package rather than in the `windows` crate, and
     its runtime is installed separately; using it needs generated bindings, a
     runtime check and a Windows machine with the service to test on (Wine has
-    none). WinMM MIDI 1 input stays.
+    none). WinMM MIDI 1 input stays. (Windows MIDI Services was added later
+    by [decision 0315](0315-windows-midi-services.md).)
   - Android: not implemented. The runner, `ravet-device` and the editors are
     not built for Android, and no NDK is installed on the build machines.
 - **Timing.** UMP queues record each packet's arrival on the monotonic clock

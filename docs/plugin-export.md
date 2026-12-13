@@ -715,13 +715,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   sender thread, and the sender runs whenever the product has a note output,
   even with no output selected at Start. A port that fails to open is named in
   the status and stays unconnected.
-- **MIDI 2.0 input.** `Expressive` and `Midi2` products get MIDI 2.0 protocol
-  UMP input where the platform has a UMP backend: CoreMIDI on macOS (which
-  translates MIDI 1 sources) and the ALSA sequencer on Linux 6.5 or later with
-  alsa-lib 1.2.10 or later (the kernel translates MIDI 1 clients). An input
-  whose UMP connection fails, and every input on Windows (WinMM; Windows MIDI
-  Services is not used), falls back to MIDI 1. `Midi1` products always get
-  MIDI 1. Both protocols go through the product's [note model](#note-models-mpe-and-midi-20)
+- **MIDI 2.0 input.** `Expressive` and `Midi2` products get UMP input where
+  the platform has a UMP backend: CoreMIDI on macOS (MIDI 2.0 protocol; it
+  translates MIDI 1 sources), the ALSA sequencer on Linux 6.5 or later with
+  alsa-lib 1.2.10 or later (MIDI 2.0 protocol; the kernel translates MIDI 1
+  clients), and Windows MIDI Services on Windows 11 25H2 or later when its
+  API is present (each endpoint's own protocol: MIDI 1 devices send MIDI 1.0
+  channel voice; [decision 0315](decisions/0315-windows-midi-services.md)).
+  An input whose UMP connection fails, and WinMM inputs on other Windows
+  machines, fall back to MIDI 1. `Midi1` products always get MIDI 1, which on
+  Windows MIDI Services is the endpoint's UMP translated to MIDI 1 bytes.
+  On Windows the popup lists Windows MIDI Services endpoints or WinMM ports,
+  never both; `RAVET_WINDOWS_MIDI=winmm` forces WinMM
+  ([MIDI guide](midi.md#windows-midi-services-windows)). Both protocols go through the product's [note model](#note-models-mpe-and-midi-20)
   conversion and the same arrival timing; the popup's status says which
   protocol is in use ("MIDI 2.0 input", "MIDI 1 input"). Utility messages are
   ignored; SysEx8, flex data and stream messages are dropped.
@@ -760,12 +766,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   without devices or saved state, until each script evaluates truthy;
   `check_hidden_with` takes other options (such as the internal clock).
 
-Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
-input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
-have not been built or run, including the Linux UMP input (only
-compile-checked), the internal clock and fixed windows
+Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only (sent as
+MIDI 1.0 protocol UMP to Windows MIDI Services endpoints), no MIDI 2.0 input
+on Android or on Windows without the Windows MIDI Services API, and mostly
+macOS runtime evidence: the Linux UMP input is only compile-checked, and the
+Windows MIDI Services path has run only in a Windows 11 24H2 VM with its
+version check overridden
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
-[work status](WORK_STATUS.md#standalone-headless)).
+[decision 0315](decisions/0315-windows-midi-services.md),
+[work status](WORK_STATUS.md#windows-midi-services)).
 `examples/mpe-synth-plugin` has a `standalone` feature and binary
 (`ravet-mpe-synth`, with `--check`, `--check-audio`, `--check-clock` and, on
 macOS, `--check-ump` fixtures; the last selects a CoreMIDI virtual source and
