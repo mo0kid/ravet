@@ -194,6 +194,7 @@ class DelayChecks(unittest.TestCase):
             self.assertIn('[double]$Timeout = 99', runner)
             self.assertIn("$reaper = 'C:\\REAPER\\reaper.exe'", runner)
             self.assertIn('-cfgfile "C:\\Users\\tester\\runs\\clap-1\\resource\\reaper.ini"', runner)
+            self.assertIn('-WorkingDirectory $work', runner)
             self.assertNotIn('__', runner)
             self.assertTrue((work / 'plugins' / 'clap' / 'RAVET Delay.clap').exists())
 

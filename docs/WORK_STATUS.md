@@ -210,6 +210,100 @@ arm64 (Apple clang, Rust 1.100), offline:
 
 Not run: any DAW, auval, a real product through the VST3, AU, AAX or LV2
 adapters, DW-303 itself, Windows and Linux.
+<a id="windows-native-0-2-0"></a>
+
+## Native Windows runs of the 0.2.0 work — 13 December 2026
+
+The first native Windows runs of the 0.2.0 work, which until now had run on
+Windows only under Wine. Source: `main` at `a408734` plus this change. The
+machine is a QEMU/KVM virtual machine on the Linux build machine, not Windows
+hardware: Windows 11 Enterprise Evaluation 24H2 (build 26100.9974), 4 GB of
+memory for this session, 1280×800, one emulated HDA audio device that QEMU
+sends to the host's PipeWire. Already installed: REAPER 7.82 x64 (evaluation
+licence, `C:\REAPER`) and the WebView2 Runtime 157.0.4341.46. The VM has no
+Visual C++ Redistributable, Python or compilers. Everything was cross-built on
+the Linux machine (Arch, rustc 1.99.1, cargo-xwin 0.23.1, clang-cl 23.1.3,
+CMake 4.4.4) with a static CRT, against the VST3 SDK 3.8.1 and the WebView2 SDK
+1.0.4314.35:
+`bundle-plugin.py --target windows --release` for the Delay (CLAP; VST3 with
+`--validate`, whose cross-built validator passed 47/0 under Wine) and the
+Evidence Synth (CLAP, VST3); `cargo xwin build -p ravet-mpe-synth-plugin
+--features standalone`; CMake with `scripts/cmake/windows-xwin.cmake` for the
+`ravet-surface` probes. GUI programs ran in the logged-on console session
+through a temporary `/it` scheduled task, deleted after each run; validators
+ran over OpenSSH.
+
+| Check | Result |
+| --- | --- |
+| REAPER `delay.py --windows-root`, Delay CLAP | PASS: 83 checks (63 host, 18 render, guard), echoes at +4800/+9600 frames exact, REAPER exit 0 after 51 s |
+| REAPER `delay.py --windows-root`, Delay VST3 | PASS: 83 checks, exit 0 after 39 s |
+| REAPER `instrument.py --windows-root`, Synth CLAP | PASS: 31 checks (pdc 32, zero 0, cc_off 32, echo 0; exact onsets 24000/48000), exit 0 after 36 s, after the fix below |
+| REAPER `instrument.py --windows-root`, Synth VST3 | PASS: 31 checks, exit 0 after 27 s |
+| REAPER `editor.py --windows-root`, Delay CLAP and VST3 | PASS: editor opened, showed the host Feedback edit (47.5 %), closed, reopened, removed with the editor open; exit 0 |
+| MPE synth standalone `--check`, `--check-clock`, `--check-audio` | PASS each (hidden window; `--check-audio` opened the first output, the VM's emulated HDA device) |
+| MPE synth standalone, visible `--internal-clock` | Window rendered (Level control, `Audio / MIDI...` title-bar menu); WM_CLOSE quit with exit 0 and saved 40 bytes of state to a scratch `APPDATA` |
+| `ravet-file-dialog-windows.exe` | PASS twice (14 and 5 presses; 9 s the second time) after the fix below |
+| Steinberg validator, Delay VST3 | 47 passed, 0 failed |
+| clap-validator 0.4.1, Delay CLAP | `-x preset-discovery`: 41 run, 33 passed, 0 failed, 8 skipped. All tests: 44 run, 34 passed, 2 failed (preset-discovery-crawl and -load time out after 45 s, the validator deadlock already seen on macOS and Linux) |
+
+All five REAPER runs left the 19 guarded files in `%APPDATA%\REAPER` and
+`C:\REAPER` unchanged (size, modification time, SHA-256). The WebView2 editors
+were captured with a PowerShell `PrintWindow` (`PW_RENDERFULLCONTENT`) script:
+the REAPER floating FX window held a `RavetWebEditor` child with WebView2's
+`Chrome_WidgetWin_*` windows and showed the rendered Delay page; the VST3
+window's host preset menu read `Slapback` (the factory program list), the
+CLAP one `No preset`. The eight clap-validator skips are scan-rtld-now
+(Linux only), the two f64 audio tests, three note tests and two
+audio-port-configuration tests. process-audio-denormals passed without a
+warning. The upstream `clap-validator.exe` exits with 0xC0000135 here
+(it needs `VCRUNTIME140.dll`), so 0.4.1 (`152b982`) was built from source with
+`cargo xwin` and `+crt-static`, as on 5 November.
+
+Fixed:
+
+- `instrument.py` refused `--windows-root`. It now prepares Windows work
+  folders and checks them with `--check-only`, as `delay.py` does, and
+  `run-windows.ps1` starts REAPER in the work folder, as the instrument driver
+  does elsewhere. The first Windows instrument run passed its checks but REAPER
+  did not quit: the script saved a copy of the untitled project, so File: Quit
+  waited at REAPER's save prompt until the runner killed it after the 20 s
+  grace (exit 1). `instrument.lua` now reopens the saved project and defers the
+  quit, as `editor.lua` does. The REAPER-validation unit tests (23) pass.
+- `ravet-surface/native/CMakeLists.txt` with `RAVET_WEB_EDITOR_TESTS` did not
+  configure for Windows: since the run-time GTK loading change, the lifecycle
+  and asset probes linked `PkgConfig::WEBKIT` and `PkgConfig::JSON_GLIB` on every
+  platform. They are now linked on Linux only. The dialog probe also lacked the
+  source include path and C++17. All three probes now build with clang-cl.
+  Building the Linux probes natively then failed in `RavetFileDialogAbi.cpp`:
+  that compiler defaults to C++20, where `path::u8string()` returns
+  `std::u8string`, which cannot go into a `std::vector<std::string>`. The bytes
+  are now copied, which works in both standards. After it, the Linux CMake
+  probes build (not run: the Linux desktop was in use), the Windows probes
+  rebuild, and `cargo test -p ravet-webview --lib file_dialog` passes 7/7 on
+  Linux. The native Windows dialog runs above used the build before this
+  change; in C++17 the copy is the same.
+- The dialog probe pressed each dialog's button once, from a timer on its UI
+  thread. Natively, the save dialog (title `RAVET probe save`, name `Take 1`,
+  type `WAV audio`, the probe's temporary folder) stayed open and the probe
+  never finished. Under Wine the single press had worked. The watcher is now a
+  thread that presses every half second until the completion arrives. The cause
+  of the lost press was not isolated.
+
+Not established or not run:
+
+- The C++ asset-origin probe, rebuilt through CMake, opened a blank
+  `RAVET assets` window and had not finished after 90 s; on 5 November an
+  earlier build passed on this VM. The lifecycle probe exited 0 once with no
+  output captured, so it is not counted. Neither was investigated.
+- LV2 and AAX, the Delay's division buttons, any editor input from Windows,
+  keyboard input, scaling above 100 %, audio heard from a device, MIDI, the
+  Rust `FileDialog` binding on Windows, and any real-time deadline. A VM is not
+  Windows hardware; these runs say nothing about deadlines or device behaviour.
+- Session notes: the test account's password had expired, so the automatic
+  logon stopped at "Your password has expired". It was reset to its existing
+  value and set not to expire. With 4 GB for the VM plus the cross-builds on
+  the 16 GB host, the host's memory ran out and systemd-oomd killed a desktop
+  application scope there. Leave more headroom before the next run.
 
 <a id="linux-windows-0-2-0-rerun"></a>
 

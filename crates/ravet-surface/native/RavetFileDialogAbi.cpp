@@ -59,7 +59,11 @@ extern "C" uint32_t ravet_file_dialog_show(const RavetFileDialogRequest* in, voi
             std::vector<std::string> text;
             if (status == FileDialogStatus::selected) {
                 try {
-                    for (auto& path : paths) text.push_back(path.u8string());
+                    for (auto& path : paths) {
+                        // std::string in C++17, std::u8string in C++20: copy the bytes either way.
+                        auto utf8 = path.u8string();
+                        text.emplace_back(utf8.begin(), utf8.end());
+                    }
                 } catch (...) { text.clear(); status = FileDialogStatus::failed; }
                 if (text.empty() && status == FileDialogStatus::selected) status = FileDialogStatus::failed;
             }

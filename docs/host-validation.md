@@ -355,7 +355,9 @@ python3 tools/reaper-validation/delay.py --check-only target/reaper-delay/win-vs
 
 `--windows-root` only prepares. `--reaper` then names the Windows executable
 (default `C:\REAPER\reaper.exe`), and `--timeout`/`--quit-grace` are written
-into `run-windows.ps1`. That script records the user, session and REAPER
+into `run-windows.ps1`. `instrument.py` and `editor.py` accept the same
+`--windows-root`; `instrument.py --check-only` checks the instrument renders.
+That script starts REAPER in the work directory and records the user, session and REAPER
 version in `run-windows.log`; writes `guard-before.tsv` and `guard-after.tsv`
 (size, modification time and SHA-256 of each top-level file in
 `%APPDATA%\REAPER` and in REAPER's program directory, where a portable install

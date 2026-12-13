@@ -54,9 +54,11 @@ python3 -m unittest discover -s tools/reaper-validation -p 'test*.py'
 The sibling of the [Delay harness](host-validation.md) reuses its new work
 folder, private configuration, scan paths, process timeout and normal-resource
 snapshot guard. It starts REAPER with that work folder as its current directory.
-Only native macOS/Linux CLAP, VST3 and LV2 runs are provided by this sibling;
-its `--windows-root` route is refused. It never copies a licence fixture or
-normal REAPER configuration. On macOS its private app uses the distinct bundle
+It runs CLAP, VST3 and LV2 on macOS and Linux. For Windows hosts without Python,
+`--windows-root` prepares the work folder and `run-windows.ps1` as in the Delay
+harness, and `--check-only` checks the copied-back folder. After its renders the
+script reopens the saved project, so File: Quit meets no save prompt. It never
+copies a licence fixture or normal REAPER configuration. On macOS its private app uses the distinct bundle
 identifier `org.ravet.reaper-instrument-harness`.
 
 The generated MIDI item contains notes at 0.5 and 1 seconds (velocity 127),

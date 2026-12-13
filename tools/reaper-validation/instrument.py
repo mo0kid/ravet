@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run deterministic instrument checks using delay.py's disposable REAPER runner.
 
-Accepts the same --format/--bundle/--reaper/--work options; no normal REAPER
-configuration is imported. MIDI output is checked by chaining a second instance
+Accepts the same --format/--bundle/--reaper/--work and --windows-root/--check-only
+options; no normal REAPER configuration is imported. MIDI output is checked by chaining a second instance
 with the first instance's audio output disconnected.
 """
 from pathlib import Path
@@ -20,11 +20,15 @@ _original_prepare = delay.prepare
 
 def prepare(work, fmt, bundle, fx_name, quit_after, extra_ini, env_path=False, windows_work=None,
             mac_arch=None):
-    if windows_work is not None:
-        raise SystemExit('instrument harness supports native macOS/Linux runs, not --windows-root')
     ini, script, env = _original_prepare(work, fmt, bundle, fx_name, quit_after, extra_ini, env_path,
-                                         None, mac_arch)
-    config = {'root': script.parent.as_posix(), 'resource': ini.parent.as_posix(),
+                                         windows_work, mac_arch)
+
+    def host(path):
+        # With --windows-root the script runs from the copied work directory.
+        if windows_work is None:
+            return path.as_posix()
+        return str(windows_work.joinpath(*path.relative_to(work).parts))
+    config = {'root': host(script.parent), 'resource': host(ini.parent),
               'format': fmt, 'rate': 48000, 'length': 2, 'quit': quit_after}
     script.write_text('RAVET_SYNTH = ' + delay.lua_value(config) + '\n' +
                       Path(__file__).with_suffix('.lua').read_text())

@@ -86,6 +86,9 @@ local function run()
   local second=reaper.TrackFX_AddByName(track,chosen,false,-1); check(second==1,'second instrument for MIDI output')
   render('echo',0)
   reaper.Main_SaveProjectEx(0,C.root .. '/instrument.rpp',0)
+  -- Saving a copy leaves the untitled project dirty, and File: Quit would then
+  -- wait at REAPER's save prompt (seen on Windows); reopen the saved file.
+  reaper.Main_openProject('noprompt:' .. C.root .. '/instrument.rpp')
   note('DONE PASS instrument audio/CC/PDC/tail/MIDI echo render requests complete')
 end
 local co=coroutine.create(run)
@@ -94,6 +97,7 @@ local function step()
   if not ok then note('FAIL ' .. tostring(err)); note('DONE FAIL'); log:close(); return end
   if coroutine.status(co)~='dead' then reaper.defer(step); return end
   log:close()
-  if C.quit then reaper.Main_OnCommand(40004,0) end
+  -- Quit on the next main-loop tick so this script has returned first.
+  if C.quit then reaper.defer(function() reaper.Main_OnCommand(40004,0) end) end
 end
 step()
