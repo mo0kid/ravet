@@ -334,7 +334,7 @@ Snapshot (Join-Path $work 'guard-before.tsv')
 $arguments = '-cfgfile "__INI__" -nosplash -ignoreerrors -newinst "__SCRIPT__"'
 Note ('command: "{0}" {1}' -f $reaper, $arguments)
 $started = Get-Date
-$process = Start-Process -FilePath $reaper -ArgumentList $arguments -PassThru `
+$process = Start-Process -FilePath $reaper -ArgumentList $arguments -WorkingDirectory $work -PassThru `
   -RedirectStandardOutput (Join-Path $work 'reaper-stdout.log') -RedirectStandardError (Join-Path $work 'reaper-stderr.log')
 $null = $process.Handle  # keep the handle so ExitCode is available after exit
 Note ('started pid {0}' -f $process.Id)

@@ -45,9 +45,32 @@ class InstrumentChecks(unittest.TestCase):
             self.assertIn('RAVET_SYNTH = ', text)
             self.assertIn('GetResourcePath()', text)
             self.assertIn('TrackFX_SetPinMappings', text)
+            # The saved project is reopened so the deferred quit meets no save prompt.
+            self.assertIn("Main_openProject('noprompt:' .. C.root .. '/instrument.rpp')", text)
+            self.assertIn('reaper.defer(function() reaper.Main_OnCommand(40004,0) end)', text)
             self.assertIn(str(work / 'resource'), text)
             with self.assertRaises(FileExistsError):
                 instrument.prepare(work, 'clap', bundle, '', True, [])
+
+    def test_windows_preparation_rewrites_script_paths(self):
+        from pathlib import PureWindowsPath
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / 'synth.clap'
+            bundle.write_text('fixture')
+            work = root / 'clap-1'
+            windows = PureWindowsPath(r'C:\Users\tester\runs\clap-1')
+            ini, script, _ = instrument.prepare(work, 'clap', bundle, 'CLAPi: RAVET Evidence Synth', True, [],
+                                                windows_work=windows)
+            text = ini.read_text()
+            self.assertIn('clap_path_win64=C:\\Users\\tester\\runs\\clap-1\\plugins\\clap\n', text)
+            self.assertIn('[audioconfig]\nmode=2\n', text)
+            lua = script.read_text()
+            self.assertTrue(lua.startswith(
+                'RAVET_SYNTH = {root = [==[C:\\Users\\tester\\runs\\clap-1\\output]==], '
+                'resource = [==[C:\\Users\\tester\\runs\\clap-1\\resource]==]'), lua[:200])
+            self.assertNotIn(root.as_posix(), lua.split('\n', 1)[0])
+            self.assertEqual(script.name, 'ravet-delay-check.lua')  # the name run-windows.ps1 starts
 
 
 if __name__ == '__main__':
