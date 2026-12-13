@@ -89,3 +89,7 @@ bridge.
 - Update, 11 December 2026: [decision 0310](0310-standalone-headless.md) adds
   an opt-in internal clock for processing without an audio device, and fixed
   windows on Windows and Linux.
+- Update, 13 December 2026: [decision 0314](0314-standalone-editing-while-stopped.md)
+  keeps an idle processor on the main thread while no stream runs, so the
+  editor works before Start and after Stop. Each new processor now receives
+  every value at preparation, as in the exports.

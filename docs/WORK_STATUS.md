@@ -6,6 +6,54 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="standalone-editing-while-stopped"></a>
+
+## Standalone runner: editing while audio is stopped — 13 December 2026
+
+The standalone runner's editor now works before the first Start and while
+audio is stopped ([decision 0314](decisions/0314-standalone-editing-while-stopped.md),
+[guide](plugin-export.md#standalone-runner)). Before, no processor existed
+until Start, so product editor messages that a processor applies (a
+front panel's queued presses) did nothing and their feedback did not update.
+A new processor also got the current values in its first audio block instead
+of at preparation, and an edit burst larger than the 256-edit queue lost its
+later values. Now an idle processor runs zero-frame blocks on the main thread
+while stopped; one processor of the instance exists at a time; every new
+processor gets all values at preparation, as in the exports; and a last idle
+block runs before the state is saved on quit.
+
+Evidence, macOS arm64 (rustc 1.100.0) only:
+
+- `cargo test -p ravet-plugin --features standalone`: 5 new tests. A value
+  committed by the editor before Start reaches the processor in a zero-frame
+  block at preparation, so the first audio block plays it and resends nothing.
+  An idle block allocates nothing (allocation counter). Zero-frame blocks leave
+  MIDI for the next block with frames. 401 commits without a pump all reach the
+  cache. A session on the internal clock with a product that queues panel
+  presses for its processor is edited before Start, while stopped, across
+  Stop/Start, through a restart at another rate (a device change) and after a
+  refused Start; the presses apply and their feedback reaches the page while
+  stopped, each stream's first block sees the latest value, and no more than
+  one processor exists at once. Edits made after Stop and right before quit
+  are in the saved state. With the fix removed, the four tests that exercise
+  it fail.
+- `cargo test -p ravet-plugin --all-features` and `cargo test --workspace`
+  pass.
+- `ravet-mpe-synth` hidden-window fixtures: `--check` (a commit and a gesture
+  before Start, shown on the page), `--check-clock` (edits before Start, while
+  running and while stopped, with two Starts), `--check-audio` (first audio
+  output started and stopped, edit while stopped, output changed to the
+  internal clock in the popup, started again), and the new `--check-state` (an
+  edit after Stop is in the state file saved on quit, and a second launch
+  shows it) pass. `--check-ump` and `--check-live-midi` still pass.
+- Clippy with `-D warnings` is clean for the changed files. With this
+  toolchain the workspace run stops on `needless_range_loop` and
+  `if`-guard lints in unchanged files (`ravet-surface`, `ravet-signal`,
+  `ravet-native-dsp` tests, `ravet-plugin` policy tests).
+- Not done: Windows and Linux were not built or run with this change; the
+  DW-303 application was not rebuilt against it; no listening test of the
+  first block after Start.
+
 <a id="linux-windows-0-2-0-rerun"></a>
 
 ## Linux and Windows re-run of the 0.2.0 work — 11 December 2026

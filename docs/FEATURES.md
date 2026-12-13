@@ -372,6 +372,7 @@ See [Getting started](getting-started.md) for commands,
 | [Standalone MIDI changes while audio runs](#standalone-live-midi) | Prototype | The generic standalone runner applies MIDI input and output changes from the settings popup without stopping the stream: the popup keeps its MIDI lists enabled while running when the consumer reports live_midi and sends a midi action with the whole selection; the engine takes input additions and removals at its next block through a wait-free queue into 16 reserved slots per kind (MIDI 1 and UMP), without allocating, and hands removed receivers back to the main thread; the MIDI sender thread swaps to the new output set. |
 | [Standalone processing without an audio device](#standalone-internal-clock) | Prototype | An opt-in internal clock for the standalone runner (RunnerOptions::internal_clock): the settings popup lists an Internal clock output, and Start runs the product's engine on a ClockStream thread at 44.1 to 96 kHz and 32 to 4,096 frames per block, discarding the audio, so MIDI in and out, meters and editor feedback work without an audio device. ClockStream and Engine are public for windowless applications. |
 | [Fixed-size standalone windows on macOS, Windows and Linux](#standalone-fixed-size-windows) | Prototype | Equal minimum and maximum content constraints make a StandaloneWindow fixed-size on every platform: Windows also removes the sizing border and maximize button and caps the maximized size, GTK makes the window non-resizable; clearing the policy restores them. Installation works before a GTK window is first laid out. The standalone runner fixes the window of products whose editor is not resizable. |
+| [Standalone editing while audio is stopped](#standalone-editing-while-stopped) | Prototype | The generic standalone runner's editor works before the first Start and whenever audio is stopped: an idle processor from the instance runs zero-frame blocks on the main thread after every window pump (Engine::process_idle), so parameter edits and product editor messages that the processor applies at block start take effect and their feedback updates; every new processor receives all current values in a zero-frame block at preparation and is reset, as in the exports; on quit a last idle block runs before the state is saved; the editor's edit queue no longer drops large edit bursts; check_hidden_with honours an explicit state path. |
 | [ARA plug-in extension](#ara-extension) | Planned | Support Celemony ARA document controllers alongside real-time processing in the formats that carry ARA. |
 
 ## Implemented capabilities
@@ -5319,6 +5320,20 @@ Equal minimum and maximum content constraints make a StandaloneWindow fixed-size
 **Tests:** [`crates/ravet-webview/tests/fixed_size_window.rs`](../crates/ravet-webview/tests/fixed_size_window.rs).
 
 **Documentation:** [`docs/window-constraints.md`](../docs/window-constraints.md), [`docs/native-editor.md`](../docs/native-editor.md), [`docs/decisions/0310-standalone-headless.md`](../docs/decisions/0310-standalone-headless.md).
+
+<a id="standalone-editing-while-stopped"></a>
+
+### Standalone editing while audio is stopped
+
+The generic standalone runner's editor works before the first Start and whenever audio is stopped: an idle processor from the instance runs zero-frame blocks on the main thread after every window pump (Engine::process_idle), so parameter edits and product editor messages that the processor applies at block start take effect and their feedback updates; every new processor receives all current values in a zero-frame block at preparation and is reset, as in the exports; on quit a last idle block runs before the state is saved; the editor's edit queue no longer drops large edit bursts; check_hidden_with honours an explicit state path.
+
+**Limits:** macOS arm64 evidence only: unit tests (values at preparation before the first audio block, allocation-free idle blocks, MIDI kept for the next block with frames, 401 commits without a pump, a session with a panel-queue product edited before Start, while stopped, across Stop/Start, a device change and a refused Start with never more than one processor alive, and stopped edits saved on quit) and the MPE synth's hidden-window fixtures, which edit before Start, while running and while stopped, switch from the first audio output to the internal clock, and check the saved state on quit and its restoration at the next launch. Windows and Linux not built or run with this change. Products must accept zero-frame blocks. State held only by a processor is still lost at Start and Stop. Products the engine refuses (auxiliary buses) get no idle processor; their parameter edits apply at the next Start. No sequencer time passes while stopped.
+
+**Source:** [`crates/ravet-plugin/src/standalone.rs`](../crates/ravet-plugin/src/standalone.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Tests:** [`crates/ravet-plugin/src/standalone/tests.rs`](../crates/ravet-plugin/src/standalone/tests.rs), [`examples/mpe-synth-plugin/src/main.rs`](../examples/mpe-synth-plugin/src/main.rs).
+
+**Documentation:** [`docs/plugin-export.md`](../docs/plugin-export.md), [`docs/decisions/0314-standalone-editing-while-stopped.md`](../docs/decisions/0314-standalone-editing-while-stopped.md), [`docs/decisions/0303-standalone-runner.md`](../docs/decisions/0303-standalone-runner.md).
 
 ## Planned capabilities
 
