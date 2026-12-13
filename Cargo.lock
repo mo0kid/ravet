@@ -1726,6 +1726,8 @@ dependencies = [
  "clack-extensions",
  "clack-host",
  "clack-plugin",
+ "jni 0.21.1",
+ "ndk-context",
  "ravet-clap",
  "ravet-clap-smoke",
  "ravet-core-midi",

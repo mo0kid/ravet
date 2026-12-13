@@ -26,6 +26,17 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Added
 
+- The standalone runner on Android (`ravet-plugin` feature `android`,
+  `export_android!`): a product's processor on AAudio output, MIDI input
+  through the NDK AMidi API from byte-stream devices (MIDI 1.0, the fallback)
+  and on Android 13 and later from UMP devices, and the product's editor in an
+  Android `WebView`, with a small Java shell in `templates/android`.
+  `scripts/build-android.py` builds an APK without Gradle, and
+  `scripts/fetch-android-toolchain.py` installs a pinned NDK r29, build-tools
+  36.0.0, platform android-36 and JDK 17. `ravet-midi-device` gains
+  `MidiByteFramer`, `UmpByteAssembler` and (Android) `AMidiInput`.
+  `examples/mpe-synth-plugin` exports the Android library. Prototype: host
+  tests and an emulator run only ([decision 0316](docs/decisions/0316-android-standalone-runner.md)).
 - Products replacing an earlier version built with another framework keep
   its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved
   state: `legacy_au_state_key`, `legacy_aax_state_chunk` and

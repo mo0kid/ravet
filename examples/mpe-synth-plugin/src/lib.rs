@@ -39,3 +39,5 @@ impl PluginExport for MpeSynthPlugin {
     }
 }
 ravet_plugin::export_plugin!(MpeSynthPlugin);
+// The Android standalone application's native library (Android targets only).
+ravet_plugin::export_android!(MpeSynthPlugin);

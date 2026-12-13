@@ -11,15 +11,25 @@
 //!
 //! On Linux, `AlsaUmpInput` connects an ALSA sequencer port as a MIDI 2.0 UMP
 //! client (kernel 6.5 or later, alsa-lib 1.2.10 or later, loaded at run time);
-//! see decision 0309. It is the crate's only `unsafe` code.
+//! see decision 0309. On Android, `AMidiInput` reads a Java `MidiDevice`
+//! through the NDK AMidi API, as a MIDI 1.0 byte stream or as UMP on Android
+//! 13 and later; see decision 0316. [`MidiByteFramer`] and
+//! [`UmpByteAssembler`] frame such unframed bytes on any platform. The two
+//! native modules are the crate's only `unsafe` code.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod alsa_ump;
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+mod amidi;
+mod stream;
 mod ump;
 #[cfg(target_os = "linux")]
 pub use alsa_ump::{AlsaUmpInput, parse_port_id as parse_alsa_port_id};
+#[cfg(target_os = "android")]
+pub use amidi::{AMidiInput, AMidiStatistics, AndroidReceiver};
 pub use midir;
 use ravet_foundation::MidiMessage;
 use std::sync::{
@@ -27,6 +37,7 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+pub use stream::{AndroidTransport, MidiByteFramer, UmpByteAssembler};
 
 /// Process-wide origin of arrival times stored in packet slots.
 fn epoch() -> Instant {

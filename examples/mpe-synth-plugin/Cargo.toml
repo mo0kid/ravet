@@ -34,6 +34,11 @@ unsafe_code = "deny"
 ravet-foundation.workspace = true
 ravet-plugin = { workspace = true, features = ["clap", "native"] }
 
+# The Android standalone application: `export_android!` in the library, packaged
+# by `scripts/build-android.py` (see docs/android.md).
+[target.'cfg(target_os = "android")'.dependencies]
+ravet-plugin = { workspace = true, features = ["clap", "native", "android"] }
+
 [dev-dependencies]
 allocation-counter = "=0.8.1"
 clack-host = { workspace = true, features = ["clack-plugin"] }

@@ -423,9 +423,33 @@ library; `connect` then fails with `MidiDeviceError::Unavailable` and the
 caller can use `open_input` (MIDI 1) instead. A reader thread polls with a
 20 ms timeout and labels packets `UmpProtocol::Midi2` with timestamp 0; use the
 arrival times. Dropping the input stops the thread and closes the client.
-`overruns()` counts kernel input overruns. This module is the crate's only
-`unsafe` code ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
+`overruns()` counts kernel input overruns. This module and the Android one
+below are the crate's only `unsafe` code
+([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
 It has been compile-checked, not run on a Linux machine.
+
+### Unframed byte streams and Android AMidi input
+
+Some backends deliver bytes rather than messages. `MidiByteFramer` frames a
+MIDI 1.0 byte stream: running status, real-time bytes interleaved anywhere
+(even inside SysEx), and SysEx collected across reads up to 1,024 bytes; data
+without a status, undefined status bytes, interrupted or over-long SysEx and
+stray `F7` bytes are dropped and counted. `UmpByteAssembler` builds UMP
+packets from big-endian 32-bit words, sizing each packet by its message type,
+across reads. Both allocate nothing after construction and work on every
+platform.
+
+On Android (API 29 and later), `ravet_midi_device::AMidiInput::open(env,
+midi_device, port, transport, capacity)` reads an output port of a Java
+`android.media.midi.MidiDevice` through the NDK AMidi API on a reader thread
+that polls every millisecond when idle. `AndroidTransport::from_default_protocol`
+maps `MidiDeviceInfo.getDefaultProtocol()`: -1 is a byte-stream device, framed
+into a `MidiReceiver`; 0 to 4 and 17 or 18 are UMP devices (Android 13 and
+later), assembled into a `UmpReceiver` labelled MIDI 1.0 or MIDI 2.0. Android
+does not translate between the two. Drop the input on a thread attached to
+the Java VM, before closing the Java device
+([decision 0316](decisions/0316-android-standalone-runner.md),
+[Android runner](android.md)).
 
 ## Sustain and sostenuto ownership
 

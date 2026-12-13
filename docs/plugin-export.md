@@ -759,9 +759,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Fixtures.** `check_hidden::<P>(scripts, timeout)` runs the window hidden,
   without devices or saved state, until each script evaluates truthy;
   `check_hidden_with` takes other options (such as the internal clock).
+- **Android.** With the `android` feature and `export_android!(P)`, the same
+  engine runs in an Android app: AAudio output, MIDI 1.0 and (Android 13 and
+  later) UMP input through AMidi, and the editor in a `WebView`, packaged by
+  `scripts/build-android.py`. See [Android standalone runner](android.md)
+  ([decision 0316](decisions/0316-android-standalone-runner.md)).
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
-input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
+input on Windows, and macOS-only desktop runtime evidence (Android: one
+emulator run); Windows and Linux
 have not been built or run, including the Linux UMP input (only
 compile-checked), the internal clock and fixed windows
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),

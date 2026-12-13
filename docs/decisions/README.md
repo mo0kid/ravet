@@ -541,3 +541,4 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0309](0309-standalone-midi2-sysex-precision.md) | MIDI 2.0 input, SysEx and f64 processing in the standalone runner | Prototype in ravet-plugin and ravet-midi-device; CoreMIDI runs on macOS, Linux ALSA UMP compile-checked only |
 | [0310](0310-standalone-headless.md) | Processing without an audio device, and fixed-size windows on every platform | Prototype in ravet-plugin (standalone feature) and ravet-webview; macOS evidence only |
 | [0311](0311-legacy-state-keys.md) | Legacy state keys and AAX type IDs for products replacing earlier versions | Prototype in ravet-plugin and the AUv2, AAX and LV2 adapters; offline macOS evidence only |
+| [0316](0316-android-standalone-runner.md) | The standalone runner on Android | Prototype in ravet-plugin (android feature), ravet-midi-device and templates/android; host tests and one emulator run, no device |
