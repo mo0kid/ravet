@@ -107,3 +107,6 @@ The backends differ:
 - `Precision::F64` products work with the runner only through
   `run_standalone!`, `run_kernel` or `check_hidden_kernel`.
 - No hardware MIDI 1 or MIDI 2.0 device has exercised any of it.
+- Update, 13 December 2026: [decision 0316](0316-android-standalone-runner.md)
+  adds the runner on Android, with AMidi input from byte-stream and (Android
+  13 and later) UMP devices.

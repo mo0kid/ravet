@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<devices>
+    <device manufacturer="RAVET" product="Test MIDI source">
+        <output-port name="Test output" />
+    </device>
+</devices>

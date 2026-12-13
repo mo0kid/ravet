@@ -910,15 +910,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   explicit `RunnerOptions::state_path` is loaded at launch and saved when the
   checks end, so a fixture can check what a session saves; without one, no
   state is read or written.
+- **Android.** With the `android` feature and `export_android!(P)`, the same
+  engine runs in an Android app: AAudio output, MIDI 1.0 and (Android 13 and
+  later) UMP input through AMidi, and the editor in a `WebView`, packaged by
+  `scripts/build-android.py`. See [Android standalone runner](android.md)
+  ([decision 0316](decisions/0316-android-standalone-runner.md)).
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only (sent as
 MIDI 1.0 protocol UMP to Windows MIDI Services endpoints), no MIDI 2.0 input
-on Android or on Windows without the Windows MIDI Services API. Runtime
+on Windows without the Windows MIDI Services API. Runtime
 evidence is from macOS, Linux x86_64 (since 13 December 2026: the MPE synth's
 hidden-window fixtures, including an ALSA sequencer source connected as MIDI
 2.0 input) and a Windows 11 24H2 VM (the MPE synth's `--check`,
 `--check-clock` and `--check-audio`; the Windows MIDI Services path only with
-its version check overridden)
+its version check overridden), plus one Android 16 emulator run
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
 [decision 0315](decisions/0315-windows-midi-services.md),
 [work status](WORK_STATUS.md#host-evidence-0-2-0-linux)).

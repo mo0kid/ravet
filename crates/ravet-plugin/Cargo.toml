@@ -38,6 +38,15 @@ editor = ["dep:ravet-webview"]
 # Windows MIDI Services on Windows 11 25H2 or later (ravet-midi-device), with
 # MIDI 1 elsewhere (WinMM on older Windows).
 standalone = ["editor", "dep:ravet-native-dsp", "dep:ravet-device", "dep:ravet-midi-device", "dep:ravet-core-midi", "dep:rtrb"]
+# The Android standalone runner (`ravet_plugin::standalone::android`,
+# `export_android!`): the product's processor on AAudio output through cpal,
+# MIDI input through the NDK AMidi API (MIDI 1.0 byte streams, and UMP on
+# Android 13 and later) and its web editor in an Android WebView driven by a
+# small Java shell (`templates/android`, `scripts/build-android.py`). Builds
+# on any host so the runner's logic is checked there; the JNI entry points and
+# AMidi exist only for `target_os = "android"`. Do not combine with
+# `standalone` or `editor` on Android: those need a desktop web view.
+android = ["dep:ravet-native-dsp", "dep:ravet-device", "dep:ravet-midi-device", "dep:rtrb", "dep:jni", "dep:ndk-context"]
 
 [dependencies]
 ravet-foundation.workspace = true
@@ -55,6 +64,12 @@ sha2 = "=0.10.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ravet-core-midi = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The version midir's Android backend already brings in.
+jni = { version = "=0.21.1", optional = true, default-features = false }
+# cpal's AAudio host reads the Java VM and context from here.
+ndk-context = { version = "=0.1.1", optional = true }
 
 [dev-dependencies]
 allocation-counter = "=0.8.1"

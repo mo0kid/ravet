@@ -545,3 +545,4 @@ and feature status in the same change. Preserve the earlier rationale as history
 | [0314](0314-standalone-editing-while-stopped.md) | Editing in the standalone runner while audio is stopped | Prototype in ravet-plugin (standalone feature); macOS evidence only |
 | [0315](0315-windows-midi-services.md) | Windows MIDI Services for MIDI devices and the standalone runner | Prototype in ravet-midi-device and ravet-plugin; unit tests on every platform, Windows runs in a 24H2 VM only |
 | [0312](0312-processor-parameter-output.md) | Parameter values the processor sets itself | Prototype in ravet-plugin (CLAP, native table, standalone) and the VST3, AUv2, AUv3, AAX and LV2 adapters; offline macOS evidence only |
+| [0316](0316-android-standalone-runner.md) | The standalone runner on Android | Prototype in ravet-plugin (android feature), ravet-midi-device and templates/android; host tests and one emulator run, no device |

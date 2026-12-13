@@ -70,6 +70,10 @@
 //!   [`Editor::keep_aspect_ratio`](crate::Editor::keep_aspect_ratio), to its
 //!   aspect ratio ([decision 0313]).
 //!
+//! - **Android.** With the `android` feature (instead of `standalone`), the
+//!   same [`Engine`] runs in an Android application: `standalone::android`
+//!   and [`export_android!`](crate::export_android) ([decision 0316]).
+//!
 //! Limits: auxiliary buses are not routed; generated MIDI is sent without its
 //! offsets; MIDI outputs carry MIDI 1 messages (a `Midi2` product's output is
 //! translated), sent as MIDI 1.0 protocol UMP to Windows MIDI Services
@@ -83,6 +87,7 @@
 //! [decision 0310]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0310-standalone-headless.md
 //! [decision 0314]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0314-standalone-editing-while-stopped.md
 //! [decision 0315]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0315-windows-midi-services.md
+//! [decision 0316]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0316-android-standalone-runner.md
 //! [`Product::with_sysex`]: crate::Product::with_sysex
 mod midi;
 
@@ -90,28 +95,32 @@ mod midi;
 pub use ravet_midi_device as midi_device;
 
 pub use midi::{
-    MAXIMUM_OUTPUT_SYSEX_BYTES, SysEx7Packets, SysExBytes, UMP_CAPACITY, UmpConnection, UmpRoute,
-    open_ump_input, route_ump, sysex7_packets, wants_ump,
+    MAXIMUM_OUTPUT_SYSEX_BYTES, SysEx7Packets, SysExBytes, UMP_CAPACITY, UmpRoute, route_ump,
+    sysex7_packets, wants_ump,
 };
+#[cfg(feature = "standalone")]
+pub use midi::{UmpConnection, open_ump_input};
 
 use crate::{
     Kernel, NoteModel, PluginExport, ResolvedProduct,
-    editor_host::EditorTarget,
+    editor_bridge::EditorTarget,
     export::{Edit, EditQueue, EditorSession, FnHooks, Instance, ParameterCache},
     notes::NoteOutput,
     policy::{Wrapped, wrap},
 };
+use ravet_device::cpal::{self, traits::DeviceTrait};
+#[cfg(feature = "standalone")]
 use ravet_device::{
     ClockedDuplexOpenError, ClockedDuplexOptions, ClockedDuplexStream, OpenError, OutputStream,
-    cpal::{self, traits::DeviceTrait},
 };
 use ravet_foundation::{
     AudioBuffer, Event, EventData, MidiMessage, OutputEvents, ParameterId, PrepareError,
     ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Sample, Transport,
 };
-use ravet_midi_device::{
-    MidiBlockClock, MidiInputStream, MidiReceiver, PreparedMidiInput, UmpReceiver,
-};
+#[cfg(feature = "standalone")]
+use ravet_midi_device::MidiInputStream;
+use ravet_midi_device::{MidiBlockClock, MidiReceiver, PreparedMidiInput, UmpReceiver};
+#[cfg(feature = "standalone")]
 use ravet_webview::{Callbacks, StandaloneOptions, StandaloneWindow};
 use serde_json::{Value, json};
 use std::{
@@ -120,11 +129,13 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "android")]
+pub mod android;
 pub mod clock;
 mod live_midi;
-use clock::{
-    CLOCK_BUFFERS, CLOCK_DEFAULT_BUFFER, CLOCK_OUTPUT_ID, CLOCK_RATES, ClockConfig, ClockStream,
-};
+#[cfg(feature = "standalone")]
+use clock::ClockStream;
+use clock::{CLOCK_BUFFERS, CLOCK_DEFAULT_BUFFER, CLOCK_OUTPUT_ID, CLOCK_RATES, ClockConfig};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -135,9 +146,11 @@ pub const MAXIMUM_FRAMES: usize = 4096;
 /// MIDI inputs selectable at once.
 pub const MAXIMUM_MIDI_INPUTS: usize = 16;
 /// Packets each MIDI input holds between callbacks.
+#[cfg(feature = "standalone")]
 const MIDI_CAPACITY: usize = 256;
 /// Largest block the idle engine is prepared for; it only runs zero-frame
 /// blocks.
+#[cfg(feature = "standalone")]
 const IDLE_FRAMES: usize = 512;
 
 // ---- Device inventory ----------------------------------------------------
@@ -1064,6 +1077,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engi
 
 // ---- Running streams -----------------------------------------------------
 
+#[cfg(feature = "standalone")]
 enum Stream {
     Output(OutputStream),
     Duplex(ClockedDuplexStream),
@@ -1071,6 +1085,7 @@ enum Stream {
     Clock(ClockStream),
 }
 
+#[cfg(feature = "standalone")]
 impl Stream {
     fn pause(&self) {
         let _ = match self {
@@ -1081,6 +1096,7 @@ impl Stream {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// Popup state and the running stream, owned by the main thread.
 struct Session<P: PluginExport, K: StandaloneKernel<P::Processor>> {
     shared: Arc<RunnerShared<P>>,
@@ -1112,6 +1128,7 @@ struct Session<P: PluginExport, K: StandaloneKernel<P::Processor>> {
     kernel: std::marker::PhantomData<fn() -> K>,
 }
 
+#[cfg(feature = "standalone")]
 impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
     fn new(shared: Arc<RunnerShared<P>>, clock: bool) -> Self {
         let mut session = Self::unscanned(shared, clock);
@@ -1569,6 +1586,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// An open MIDI input of the session.
 struct OpenInput {
     id: String,
@@ -1577,11 +1595,13 @@ struct OpenInput {
     connection: InputConnection,
 }
 
+#[cfg(feature = "standalone")]
 enum InputConnection {
     Midi(MidiInputStream),
     Ump(UmpConnection),
 }
 
+#[cfg(feature = "standalone")]
 impl OpenInput {
     fn close(self) {
         match self.connection {
@@ -1593,6 +1613,7 @@ impl OpenInput {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// Sends generated MIDI from the engine's queue to the selected outputs, off
 /// the audio thread (MIDI output calls may block). Messages leave as soon as
 /// the sender sees them, within about a millisecond of the block that made
@@ -1604,6 +1625,7 @@ struct MidiSender {
     ports: std::sync::mpsc::Sender<Vec<ravet_midi_device::MidiOutputStream>>,
 }
 
+#[cfg(feature = "standalone")]
 impl MidiSender {
     fn start(mut ports: Vec<ravet_midi_device::MidiOutputStream>, mut queue: MidiReceiver) -> Self {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1648,6 +1670,7 @@ impl MidiSender {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// The popup's `sample_rate_mismatch` signal for a failed start.
 fn rate_mismatch(
     error: &(dyn std::error::Error + 'static),
@@ -1675,6 +1698,7 @@ fn rate_mismatch(
     )
 }
 
+#[cfg(feature = "standalone")]
 /// The window's callbacks: popup actions to the session, everything else to
 /// the editor protocol. Snapshots alternate: a pending `io` state first, then
 /// the editor's message (the popup ignores states without `io`, and the
@@ -1685,6 +1709,7 @@ struct RunnerCallbacks<P: PluginExport, K: StandaloneKernel<P::Processor>, E> {
     polls: u32,
 }
 
+#[cfg(feature = "standalone")]
 impl<P: PluginExport, K: StandaloneKernel<P::Processor>, E: Callbacks> Callbacks
     for RunnerCallbacks<P, K, E>
 {
@@ -1721,6 +1746,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>, E: Callbacks> Callbacks
 
 // ---- The application -----------------------------------------------------
 
+#[cfg(feature = "standalone")]
 /// Options for [`run`].
 #[derive(Clone, Debug, Default)]
 pub struct RunnerOptions {
@@ -1743,6 +1769,7 @@ pub struct RunnerOptions {
     pub internal_clock: bool,
 }
 
+#[cfg(feature = "standalone")]
 /// Run product `P` hidden, without opening devices or saved state, until every
 /// script in `checks` evaluates truthy in the page (in order), or fail after
 /// `timeout`. A fixture for the window, editor and settings popup. Processes
@@ -1758,6 +1785,7 @@ where
     check_hidden_with::<P>(RunnerOptions::default(), checks, timeout)
 }
 
+#[cfg(feature = "standalone")]
 /// [`check_hidden`] with other options (such as
 /// [`RunnerOptions::internal_clock`]). The window is always hidden. Saved
 /// state is disabled unless [`RunnerOptions::state_path`] names a file: then
@@ -1774,6 +1802,7 @@ where
     check_hidden_kernel_with::<P, Kernel<0>>(options, checks, timeout)
 }
 
+#[cfg(feature = "standalone")]
 /// [`check_hidden`] at precision `K`, normally `kernel_of!(P)` (the product's
 /// declared precision); works for products declaring `Precision::F64` only.
 pub fn check_hidden_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
@@ -1783,6 +1812,7 @@ pub fn check_hidden_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     check_hidden_kernel_with::<P, K>(RunnerOptions::default(), checks, timeout)
 }
 
+#[cfg(feature = "standalone")]
 /// [`check_hidden_with`] at precision `K`.
 pub fn check_hidden_kernel_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     options: RunnerOptions,
@@ -1906,6 +1936,7 @@ fn save(shared: &RunnerShared<impl PluginExport>, path: &Path) -> Result<(), Err
     Ok(())
 }
 
+#[cfg(feature = "standalone")]
 /// Run product `P` as a standalone application on the main thread until its
 /// window closes, processing in f32. See the [module documentation](self).
 /// [`run_standalone!`](crate::run_standalone) (or [`run_kernel`] with
@@ -1918,6 +1949,7 @@ where
     run_kernel::<P, Kernel<0>>(options)
 }
 
+#[cfg(feature = "standalone")]
 /// [`run`] at precision `K`: `kernel_of!(P)` processes `Precision::F64`
 /// products in f64 behind the f32 device buffers, converting while copying.
 pub fn run_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
@@ -1927,6 +1959,7 @@ pub fn run_kernel<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     run_with::<P, K>(options, |_| !hidden)
 }
 
+#[cfg(feature = "standalone")]
 /// [`run`], calling `tick` after each pump; returning false ends the run as
 /// closing the window does.
 fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
@@ -2012,6 +2045,7 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     Ok(())
 }
 
+#[cfg(feature = "standalone")]
 /// The standalone window's content limits: fixed at its size, or a resizable
 /// editor's minimum and maximum within the window's 320 x 240 to 4096 x 4096.
 /// `None` leaves the window unconstrained (no editor, not fixed).
@@ -2035,5 +2069,5 @@ fn window_constraints(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "standalone"))]
 mod tests;

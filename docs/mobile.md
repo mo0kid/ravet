@@ -1,7 +1,9 @@
 # AUv3 and mobile native adapters
 
 RAVET has reusable native AUv3, iOS/iPadOS standalone and Android standalone
-**prototypes**, with public Gain fixtures. These adapters reuse the
+**prototypes**, with public Gain fixtures. (Products exported with
+`export_plugin!` use the separate [Android standalone runner](android.md)
+instead of the native Android fixture described here.) These adapters reuse the
 [native processor/parameter/live-state entries](native-processing.md). They do
 not establish full mobile or third-party host support: the actual evidence and
 remaining capabilities are listed below and in [work status](WORK_STATUS.md).

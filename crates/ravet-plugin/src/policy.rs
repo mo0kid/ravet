@@ -791,7 +791,12 @@ impl<S: Sample> DryDelay<S> {
 /// the previous floating-point mode is restored afterwards).
 ///
 /// [`DenormalMode::FlushBoth`]: ravet_native_dsp::DenormalMode::FlushBoth
-#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+#[cfg(any(
+    feature = "clap",
+    feature = "native",
+    feature = "standalone",
+    feature = "android"
+))]
 pub(crate) type Wrapped<P> = ravet_native_dsp::DenormalProcessor<
     PolicyProcessor<crate::notes::NoteProcessor<crate::export::ParameterOutput<P>>>,
 >;
@@ -799,7 +804,12 @@ pub(crate) type Wrapped<P> = ravet_native_dsp::DenormalProcessor<
 /// Wrap a product processor for export; `None` when the platform cannot
 /// control denormal handling. Parameter values the processor sets go to
 /// `cache` ([`crate::ParameterOutput`]).
-#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+#[cfg(any(
+    feature = "clap",
+    feature = "native",
+    feature = "standalone",
+    feature = "android"
+))]
 pub(crate) fn wrap<P>(
     processor: P,
     product: &ResolvedProduct<'_>,

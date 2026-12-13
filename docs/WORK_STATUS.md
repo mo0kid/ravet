@@ -427,6 +427,83 @@ Not run: clap-validator (not installed on the machine); DAWs other than
 REAPER; a MIDI 2.0 path into a plug-in (REAPER has none); hardware MIDI or UMP
 devices; macOS and Windows repeats of these runs; opening REAPER's preset menu
 by hand for CLAP.
+<a id="android-standalone"></a>
+
+## Standalone runner on Android — 13 December 2026
+
+The generic runner now builds for Android
+([decision 0316](decisions/0316-android-standalone-runner.md),
+[guide](android.md)): AAudio output through cpal, MIDI input through the NDK
+AMidi API from byte-stream devices and, on Android 13 and later, UMP devices,
+and the editor in an Android `WebView`, with a plain-Java shell and a
+Gradle-free APK script on a pinned toolchain. An emulator is not a device:
+nothing below says anything about phones, tablets, latency or deadlines.
+
+Evidence:
+
+- Host (macOS 27.2 arm64): `ravet-midi-device` framing tests (several messages
+  per read, running status across reads, real-time bytes inside messages and
+  SysEx, SysEx across reads, interrupted, over-long and stray SysEx, undefined
+  and orphan bytes, big-endian UMP words sized by type, packets split one byte
+  at a time, Android default-protocol mapping, no allocation while framing);
+  `ravet-plugin --features android` runner tests (byte-stream input framed and
+  added to a running engine, UMP MIDI 2.0 input reaching an `Expressive`
+  product as `NoteWithId`, a `Midi1` product receiving MIDI 1.0 from UMP type 2
+  and dropping type 4, the editor protocol relayed with assets served by path
+  and content type, the generated page, state saved on drop and restored, an
+  unreadable state reported, MIDI inputs refused while stopped).
+- Cross-builds from macOS with NDK r29: `ravet-midi-device`, `ravet-device`
+  and `ravet-plugin` (feature `android`) clippy-clean for
+  `aarch64-linux-android`; the MPE synth library for `aarch64-linux-android`
+  and `x86_64-linux-android` exports the 13 `Java_ravet_standalone_RavetNative_*`
+  functions and needs only system libraries (`libaaudio`, `libamidi`,
+  `liblog`, `libdl`, `libm`, `libc`). `scripts/build-android.py` produced a
+  signed, verified, 16 KiB-aligned APK (minimum API 29, target 36) with both
+  ABIs, the licence notices, and the `--test-midi` devices.
+- Emulator: Android 16 (API 36) `google_apis` x86_64 system image, emulator
+  37.2.12.0 with KVM on an Arch Linux x86_64 machine, headless, audio backend
+  `none`, 2 GB RAM. The first run found that cpal's AAudio host panics after
+  opening a stream unless `ndk-context` is initialised (it reads a system
+  property through JNI); fixed by registering the application context in
+  `create`. After the fix, with the MPE synth APK:
+  - audio callbacks at 48 kHz, about 39 per second averaging about 1,237
+    frames (1,641,540 frames in 1,327 callbacks), with no stream errors;
+  - the shell connected the virtual "Test MIDI source" as a byte stream and
+    "Test UMP source" as UMP with default protocol 17 (MIDI 2.0);
+  - a MIDI 1.0 note-on (`91 3c 64`, member channel 2) through the byte-stream
+    device made the output audible (peak 0.079 at Level 0.5) and its note-off
+    silenced it; a MIDI 2.0 note-on (`40 92 3e 00 c0 00 00 00`) through the
+    UMP device made it audible (peak 0.075) and its note-off silenced it;
+  - the `WebView` showed the generated page with the product's Level control
+    at 0.500 (screenshot and accessibility dump); a tap set Level to 0.929,
+    the next note peaked at 0.146 (the expected 1.86 times louder), and the
+    value survived Home (state saved on `onStop`), a force-stop and a relaunch;
+  - rotating the display to 90 degrees kept the same stream running (callback
+    counters continued; the activity was not recreated).
+- Checks on macOS: `cargo fmt --check`; clippy `-D warnings` clean for
+  `ravet-plugin` (`--features android` and `--all-features`, all targets) on
+  the host and for `aarch64-linux-android` and `x86_64-linux-android`, and for
+  `ravet-midi-device`, `ravet-device` and the MPE synth library on both Android
+  targets; `cargo test` for `ravet-midi-device`, `ravet-plugin` (`android`: 50
+  library tests; `--all-features`: 107) and the MPE synth; rustdoc
+  `-D warnings` for the workspace, for `ravet-plugin` with `android` on the
+  host and the Android target, and with all features; the workspace doctests;
+  `python3 scripts/check-docs.py`; the script tests (157, 10 of them new for
+  the Android scripts). The desktop runner's `--check`, `--check-clock` and
+  `--check-ump` fixtures still pass after the window-only code was put behind
+  the `standalone` feature. Workspace-wide clippy still reports about twenty
+  `needless_range_loop` and similar findings from clippy 0.1.100 in
+  `ravet-signal`, `ravet-native-dsp`, `ravet-surface` and `ravet-foundation`
+  test code this change does not touch; the two in `ravet-plugin`'s policy
+  tests are fixed. The emulator ran the APK built before two refactors with no
+  behaviour change (a JNI helper and documentation); the final sources were
+  rebuilt into an APK but not run again.
+
+Not done or not shown: any physical Android device or MIDI hardware (USB MIDI
+2.0 byte order in particular), Android versions other than 16, `armeabi-v7a`,
+hot-plugging a device while running, a `Midi1` product on the emulator, audio
+input, MIDI output, latency measurement, and Play-store signing. The emulator
+was deleted after the run.
 
 <a id="linux-windows-0-2-0-rerun"></a>
 

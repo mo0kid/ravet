@@ -7,6 +7,7 @@
 //! [decision 0315]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0315-windows-midi-services.md
 use crate::NoteModel;
 use ravet_foundation::{EventData, SysExForm, UmpMidi1, UmpPacket, UmpSysExChunk};
+#[cfg(feature = "standalone")]
 use ravet_midi_device::UmpReceiver;
 
 /// Packets each UMP input holds between callbacks; long SysEx7 messages take
@@ -26,6 +27,7 @@ pub fn wants_ump(model: NoteModel) -> bool {
 }
 
 /// A native UMP input connection; dropping it disconnects.
+#[cfg(feature = "standalone")]
 pub enum UmpConnection {
     #[cfg(target_os = "macos")]
     CoreMidi(ravet_core_midi::CoreUmpInput),
@@ -44,6 +46,9 @@ pub enum UmpConnection {
 /// which the note model converts as well). Fails where there is no UMP
 /// backend, for WinMM port IDs, or when the backend is unavailable; the runner
 /// then uses MIDI 1.
+/// Android UMP input is opened from Java devices instead (the `android`
+/// feature's runner).
+#[cfg(feature = "standalone")]
 pub fn open_ump_input(id: &str) -> Result<(UmpConnection, UmpReceiver), String> {
     #[cfg(target_os = "macos")]
     {

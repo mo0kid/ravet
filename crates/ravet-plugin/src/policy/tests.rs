@@ -82,9 +82,9 @@ impl Processor<f32> for Lagged {
     fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
         let frames = block.audio.frames();
         for frame in 0..frames {
-            for channel in 0..2 {
+            for (channel, history) in self.history.iter_mut().enumerate().take(2) {
                 let input = block.audio.input(channel).unwrap()[frame];
-                let delayed = std::mem::replace(&mut self.history[channel][self.position], input);
+                let delayed = std::mem::replace(&mut history[self.position], input);
                 block.audio.output_mut(channel).unwrap()[frame] = 2.0 * delayed;
             }
             self.position = (self.position + 1) % LAG;
@@ -714,9 +714,9 @@ impl Processor<f64> for Lagged64 {
     }
     fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f64>) -> ProcessStatus {
         for frame in 0..block.audio.frames() {
-            for channel in 0..2 {
+            for (channel, history) in self.history.iter_mut().enumerate().take(2) {
                 let input = block.audio.input(channel).unwrap()[frame];
-                let delayed = std::mem::replace(&mut self.history[channel][self.position], input);
+                let delayed = std::mem::replace(&mut history[self.position], input);
                 block.audio.output_mut(channel).unwrap()[frame] = 2.0 * delayed;
             }
             self.position = (self.position + 1) % LAG;

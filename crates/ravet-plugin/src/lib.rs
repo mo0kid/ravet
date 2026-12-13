@@ -50,6 +50,13 @@ mod clap_presets;
 #[cfg(feature = "clap")]
 mod clap_sysex;
 pub mod editor;
+#[cfg(any(
+    feature = "clap",
+    feature = "native",
+    feature = "standalone",
+    feature = "android"
+))]
+mod editor_bridge;
 #[cfg(all(
     any(feature = "clap", feature = "native", feature = "standalone"),
     feature = "editor",
@@ -58,15 +65,26 @@ pub mod editor;
 mod editor_host;
 pub mod export;
 pub mod identity;
-#[cfg(any(feature = "clap", feature = "native", feature = "standalone"))]
+#[cfg(any(
+    feature = "clap",
+    feature = "native",
+    feature = "standalone",
+    feature = "android"
+))]
 pub mod notes;
 pub mod policy;
 pub mod preset;
 pub mod product;
-#[cfg(all(
-    feature = "standalone",
-    any(target_os = "macos", target_os = "windows", target_os = "linux")
+#[cfg(any(
+    all(
+        feature = "standalone",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ),
+    feature = "android"
 ))]
+// With only `android`, the window-only items the shared runner docs link to
+// (`run`, `RunnerOptions`, `open_ump_input`, ...) are not compiled.
+#[cfg_attr(not(feature = "standalone"), allow(rustdoc::broken_intra_doc_links))]
 pub mod standalone;
 pub mod state;
 pub mod text;
@@ -117,6 +135,152 @@ macro_rules! run_standalone {
     ($plugin:ty, $options:expr) => {
         $crate::standalone::run_kernel::<$plugin, $crate::kernel_of!($plugin)>($options)
     };
+}
+/// Export product `P` as the native library of an Android standalone
+/// application (feature `android`; see [`standalone::android`]): the native
+/// methods of the Java shell's `ravet.standalone.RavetNative` class, as
+/// `Java_ravet_standalone_RavetNative_*` functions, processing at the
+/// product's declared precision ([`kernel_of!`]). Expands to nothing unless
+/// the target is Android, so a product may call it unconditionally beside
+/// [`export_plugin!`]; without the `android` feature it expands to nothing
+/// everywhere. `scripts/build-android.py` packages the library with the shell.
+///
+/// ```ignore
+/// ravet_plugin::export_plugin!(MyPlugin);
+/// ravet_plugin::export_android!(MyPlugin);
+/// ```
+#[cfg(feature = "android")]
+#[macro_export]
+macro_rules! export_android {
+    ($plugin:ty) => {
+        #[doc(hidden)]
+        #[cfg(target_os = "android")]
+        #[allow(unsafe_code, non_snake_case)]
+        pub mod __ravet_android_export {
+            #[allow(unused_imports)]
+            use super::*;
+            use glue::jni::{
+                JNIEnv,
+                objects::{JClass, JObject, JString},
+                sys::{jboolean, jbyteArray, jint, jstring},
+            };
+            use $crate::standalone::android::jni as glue;
+            type Kernel = $crate::kernel_of!($plugin);
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_create<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                context: JObject<'l>,
+                files_dir: JString<'l>,
+            ) -> jboolean {
+                glue::create::<$plugin, Kernel>(&mut env, &context, &files_dir)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_page<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) -> jstring {
+                glue::page(&mut env)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_asset<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                path: JString<'l>,
+            ) -> jbyteArray {
+                glue::asset(&mut env, &path)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_assetMime<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                path: JString<'l>,
+            ) -> jstring {
+                glue::asset_mime(&mut env, &path)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_message<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                json: JString<'l>,
+            ) {
+                glue::message(&mut env, &json)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_snapshot<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) -> jstring {
+                glue::snapshot(&mut env)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_start<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                sample_rate: jint,
+                frames: jint,
+            ) -> jstring {
+                glue::start(&mut env, sample_rate, frames)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_stop<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) {
+                glue::stop(&mut env)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_addMidi<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                device: JObject<'l>,
+                port: jint,
+                protocol: jint,
+                name: JString<'l>,
+            ) -> jint {
+                glue::add_midi(&mut env, &device, port, protocol, &name)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_removeMidi<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+                key: jint,
+            ) {
+                glue::remove_midi(&mut env, key)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_status<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) -> jstring {
+                glue::status(&mut env)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_save<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) -> jstring {
+                glue::save(&mut env)
+            }
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_ravet_standalone_RavetNative_destroy<'l>(
+                mut env: JNIEnv<'l>,
+                _: JClass<'l>,
+            ) {
+                glue::destroy(&mut env)
+            }
+        }
+    };
+}
+/// Export product `P` as the native library of an Android standalone
+/// application. Without `ravet-plugin`'s `android` feature this expands to
+/// nothing, so a product may call it unconditionally; enable the feature for
+/// Android targets to export the Java shell's native methods (see
+/// `docs/android.md`).
+#[cfg(not(feature = "android"))]
+#[macro_export]
+macro_rules! export_android {
+    ($plugin:ty) => {};
 }
 pub use identity::{Identities, IdentityOverrides};
 pub use policy::{AutomationPolicy, BypassPolicy, PolicyProcessor};

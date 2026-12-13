@@ -18,18 +18,28 @@
 //! and service present), and from WinMM through midir otherwise. Its port IDs
 //! start with [`windows_midi::ENDPOINT_ID_PREFIX`]; MIDI 1 input and output
 //! on them are translated to and from UMP ([`UmpToMidi1`], [`midi1_to_ump`]),
-//! and `WindowsUmpInput` connects them as UMP; see decision 0315. The ALSA
-//! and Windows MIDI Services backends are the crate's only `unsafe` code.
+//! and `WindowsUmpInput` connects them as UMP; see decision 0315. On Android,
+//! `AMidiInput` reads a Java `MidiDevice` through the NDK AMidi API, as a MIDI
+//! 1.0 byte stream or as UMP on Android 13 and later; see decision 0316.
+//! [`MidiByteFramer`] and [`UmpByteAssembler`] frame such unframed bytes on any
+//! platform. The ALSA, Windows MIDI Services and Android modules are the
+//! crate's only `unsafe` code.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod alsa_ump;
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+mod amidi;
+mod stream;
 mod ump;
 mod ump_bytes;
 pub mod windows_midi;
 #[cfg(target_os = "linux")]
 pub use alsa_ump::{AlsaUmpInput, parse_port_id as parse_alsa_port_id};
+#[cfg(target_os = "android")]
+pub use amidi::{AMidiInput, AMidiStatistics, AndroidReceiver};
 pub use midir;
 use ravet_foundation::MidiMessage;
 use std::sync::{
@@ -37,6 +47,7 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+pub use stream::{AndroidTransport, MidiByteFramer, UmpByteAssembler};
 pub use ump_bytes::{MAXIMUM_PACKET_WORDS, UmpToMidi1, midi1_to_ump};
 #[cfg(windows)]
 pub use windows_midi::WindowsUmpInput;
