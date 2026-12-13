@@ -6,6 +6,65 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="clap-presets-reaper"></a>
+
+## CLAP factory presets in REAPER — 13 December 2026
+
+REAPER 7.82 listed no CLAP factory presets for the Delay
+([Linux run](#host-evidence-0-2-0-linux)). The cause was on RAVET's side, in
+a convention REAPER relies on: REAPER creates only the preset provider whose
+ID equals the ID of the plug-in being instantiated, and RAVET's provider was
+`<CLAP ID>.factory-presets`. The provider ID is now the plug-in's CLAP ID
+([decision 0307 amendment](decisions/0307-factory-presets.md)). CLAP asks
+only that provider IDs be unique, so this is within the specification.
+
+How it was found (REAPER 7.82/macOS-arm64, the harness's private copy of
+REAPER.app, whose arm64 slice carries C++ symbols; disassembled with Xcode's
+`llvm-objdump`):
+
+- `Clap_Plugin::StartPresetReaders` runs when a CLAP plug-in is
+  instantiated. It gets `clap.preset-discovery-factory/2` from the entry,
+  falling back to `clap.preset-discovery-factory/draft-2`, then for each
+  provider index calls `get_descriptor` and `strcmp`s the descriptor's `id`
+  with `Clap_Plugin::get_ident()`. Only on a match does it call `create`,
+  wrap the provider in a `ClapPresetReader` and start the `presetScanProc`
+  thread. The constructor sets that ident (`WDL_FastString::Set`) from the
+  same plug-in ID it passes to the plug-in factory's `create_plugin`. This
+  matches the Linux gdb trace: count and descriptor, never `create`.
+- So the factory ID, descriptor version and fields, location kind and flags
+  were not the cause. REAPER does support preset discovery in 7.82. Nothing
+  about presets is cached at scan time: `reaper-clap-macos-aarch64.ini` held
+  the same `org.ravet.delay=0|RAVET Delay (RAVET)` line before and after the
+  fix, and the presets were found when the plug-in was instantiated, so no
+  rescan is needed. REAPER also has `.clappreset` import and export of its
+  own, unrelated to discovery.
+
+Evidence, macOS 27.2.1 arm64 (Apple M4 Pro, rustc 1.100.0), Delay CLAP built
+with `scripts/bundle-plugin.py --package ravet-delay-plugin --formats clap
+--release`, disposable REAPER configuration (`-cfgfile`, private bundle copy;
+the harness confirmed the normal REAPER directory unchanged after each run),
+the built-in output as audio device (`presets.py` gained `--ini` for it):
+
+| Run | Result |
+| --- | --- |
+| `presets.py --format clap --product "RAVET Delay"`, before the fix | REAPER lists 0 presets (fail, as on Linux) |
+| The same, after the fix | REAPER lists 3; `TrackFX_SetPresetByIndex` 0 (on a fresh instance), 1, 2, 0 load Slapback, Ping-pong eighths, Dark repeats and Slapback with every parameter as declared, and `TrackFX_GetPreset` then names the loaded preset (pass) |
+| clap-validator 0.4.1, after the fix, crawl and load excluded | 42 run, 35 passed, 0 failed, 7 skipped; `preset-discovery-descriptor-consistency` passes |
+| `cargo test -p ravet-plugin --all-features`, `-p ravet-delay-plugin` | pass; the in-process host test now expects the plug-in's ID as the provider ID |
+
+Notes and limits:
+
+- After loading a CLAP preset REAPER's `TrackFX_GetPresetIndex` reports
+  index −1 (count 3), while `TrackFX_GetPreset` names the preset. This was
+  not traced further.
+- Hosts that index presets by provider ID see a new provider. No release
+  carried the old ID: factory presets are still unreleased.
+- Not run: REAPER on Linux or Windows with the fix (the same REAPER version's
+  code was read only for macOS arm64), other CLAP hosts (Bitwig and others
+  may index differently), opening REAPER's preset menu by hand, and
+  clap-validator's crawl and load tests (they deadlock inside clap-validator
+  with more than one preset, see [factory presets](#factory-presets)).
+
 <a id="standalone-editing-while-stopped"></a>
 
 ## Standalone runner: editing while audio is stopped — 13 December 2026

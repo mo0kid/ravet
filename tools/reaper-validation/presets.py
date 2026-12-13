@@ -144,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--reaper', type=Path)
     parser.add_argument('--work', type=Path, help='new work directory (default: target/reaper-presets/...)')
     parser.add_argument('--timeout', type=float, default=240.0)
+    parser.add_argument('--ini', action='append', default=[],
+                        help="extra disposable reaper.ini entry, passed to delay.py (for example a macOS audio device)")
     arguments = parser.parse_args(argv)
     spec = json.loads(arguments.expect.read_text())
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -169,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
                '--timeout', str(arguments.timeout)]
     if arguments.reaper:
         command += ['--reaper', str(arguments.reaper)]
+    for item in arguments.ini:
+        command += ['--ini', item]
     return delay.main(command)
 
 
