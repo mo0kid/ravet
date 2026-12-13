@@ -703,7 +703,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   device refuses is reported with `sample_rate_mismatch`.
 - **Processing.** The callback runs the product's processor wrapped as in the
   plug-in exports (policies, note model, denormal guard). Editor edits reach
-  the processor at the next block. MIDI inputs are placed at the offsets their
+  the processor at the next block. Each new processor receives every current
+  value in a zero-frame block at preparation and is then reset, as in the
+  exports. MIDI inputs are placed at the offsets their
   arrival times map to, one block late (`MidiBlockClock`). Generated MIDI goes
   to the selected MIDI outputs through a sender thread, without its offsets.
 - **MIDI changes while running.** MIDI inputs and outputs can be changed in the
@@ -742,6 +744,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Engine ownership.** The product instance outlives streams; each Start
   prepares a fresh processor from it, and Stop drops it with the stream. The
   callback takes no locks and allocates nothing.
+- **Editing while stopped.** The editor works fully before the first Start
+  and whenever audio is stopped
+  ([decision 0314](decisions/0314-standalone-editing-while-stopped.md)). An
+  idle processor from the instance runs on the main thread, and after every
+  window pump it gets a zero-frame block (`Engine::process_idle`). Parameter
+  edits reach it, and products that act on editor messages in their processor
+  apply them and publish feedback. For example, a front panel whose session
+  queues presses for the processor to apply at block start. No time passes,
+  and no audio or MIDI is processed. One processor of the instance exists at a
+  time: the idle one is dropped before Start creates the stream's, and comes
+  back after Stop or a failed Start. Edits made while stopped therefore reach
+  the next Start, including after a device change, and on quit a last idle
+  block runs before the state is saved. Products must accept zero-frame
+  blocks, as the exports already require. State that only a processor holds is
+  lost at every Start and Stop, as on a host's reactivation, so keep it in the
+  instance.
 - **No device.** With `RunnerOptions::internal_clock`, the popup also lists
   "Internal clock (no audio output)" (`clock::CLOCK_OUTPUT_ID`). Start runs
   the engine on a `clock::ClockStream` thread at the chosen rate (44.1 to
@@ -757,8 +775,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   `<data directory>/RAVET/<plugin ID>/state.ravet` (`default_state_path`;
   `RunnerOptions::state_path` changes or, when empty, disables it).
 - **Fixtures.** `check_hidden::<P>(scripts, timeout)` runs the window hidden,
-  without devices or saved state, until each script evaluates truthy;
-  `check_hidden_with` takes other options (such as the internal clock).
+  without devices or saved state, until each script evaluates truthy.
+  `check_hidden_with` takes other options, such as the internal clock. An
+  explicit `RunnerOptions::state_path` is loaded at launch and saved when the
+  checks end, so a fixture can check what a session saves; without one, no
+  state is read or written.
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only, no MIDI 2.0
 input on Windows or Android, and macOS-only runtime evidence; Windows and Linux
@@ -767,10 +788,14 @@ compile-checked), the internal clock and fixed windows
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
 [work status](WORK_STATUS.md#standalone-headless)).
 `examples/mpe-synth-plugin` has a `standalone` feature and binary
-(`ravet-mpe-synth`, with `--check`, `--check-audio`, `--check-clock` and, on
-macOS, `--check-ump` fixtures; the last selects a CoreMIDI virtual source and
-checks that it is connected as MIDI 2.0 input; `--internal-clock` offers the
-clock).
+(`ravet-mpe-synth`). It has the fixtures `--check`, `--check-audio`,
+`--check-clock` and `--check-state`, and on macOS `--check-ump` and
+`--check-live-midi`. The first four edit the level before Start, while running
+and while stopped. `--check-audio` also changes the output to the internal
+clock between two Starts. `--check-state` checks that an edit made while
+stopped is saved on quit and shown at the next launch. `--check-ump` selects a
+CoreMIDI virtual source and checks that it is connected as MIDI 2.0 input.
+`--internal-clock` offers the clock.
 
 ## Robustness at the host boundary
 

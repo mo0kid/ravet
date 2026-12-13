@@ -1059,3 +1059,351 @@ fn live_input_slots_are_bounded_and_hand_back_what_does_not_fit() {
     assert!(inputs.midi.iter().all(|(key, _)| *key != 3));
     control.collect();
 }
+
+// ---- Editing while audio is stopped ---------------------------------------
+
+#[test]
+fn edits_before_start_reach_the_processor_at_preparation() {
+    let shared = RunnerShared::<LevelPlugin>::new().unwrap();
+    // The editor commits a value before any processor exists.
+    let mut editor = crate::editor_host::bridge_for(shared.clone());
+    editor.message(r#"{"type":"ready","protocol":1}"#);
+    editor.message(r#"{"type":"commit","key":"level","value":0.8}"#);
+    assert_eq!(shared.parameters().get(0), 0.8);
+    SEEN.with_borrow_mut(Vec::clear);
+    let engine = Engine::new(shared.clone(), vec![0, 1], Vec::new(), Vec::new(), None).unwrap();
+    // Preparing delivers every value in a zero-frame block, before any audio.
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 256).unwrap();
+    let seen = SEEN.with_borrow(Clone::clone);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(matches!(
+        seen[0],
+        (0, EventData::ParameterValue { value: 0.8, .. })
+    ));
+    // The first audio block plays the edited value and resends nothing.
+    SEEN.with_borrow_mut(Vec::clear);
+    let mut buffer = vec![0.0f32; 2 * 256];
+    output.render(&mut buffer);
+    assert!(buffer.iter().all(|sample| *sample == 0.8));
+    assert!(SEEN.with_borrow(Vec::is_empty));
+    // An idle block delivers later edits without audio and allocates nothing.
+    let mut engine = output.into_processor();
+    Processor::<f32>::prepare(
+        &mut engine,
+        ProcessConfig::new(48000.0, 512, MAXIMUM_EVENTS, AudioLayout::STEREO_INSTRUMENT).unwrap(),
+    )
+    .unwrap();
+    shared.parameters().set(0, 0.4);
+    SEEN.with_borrow_mut(|seen| {
+        seen.clear();
+        seen.reserve(8);
+    });
+    let counts = allocation_counter::measure(|| {
+        assert_eq!(engine.process_idle(), ProcessStatus::Continue);
+    });
+    assert_eq!(counts.count_total, 0);
+    let seen = SEEN.with_borrow(Clone::clone);
+    assert!(matches!(
+        seen[..],
+        [(0, EventData::ParameterValue { value: 0.4, .. })]
+    ));
+}
+
+#[test]
+fn zero_frame_blocks_leave_midi_for_the_next_audio_block() {
+    let shared = RunnerShared::<LevelPlugin>::new().unwrap();
+    let (mut producer, receiver) = PreparedMidiInput::new(8).unwrap();
+    let engine = Engine::new(shared, vec![0, 1], Vec::new(), vec![receiver], None).unwrap();
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 256).unwrap();
+    producer.capture_received(0, &[0x90, 60, 100], Instant::now());
+    let mut engine = output.into_processor();
+    Processor::<f32>::prepare(
+        &mut engine,
+        ProcessConfig::new(48000.0, 512, MAXIMUM_EVENTS, AudioLayout::STEREO_INSTRUMENT).unwrap(),
+    )
+    .unwrap();
+    SEEN.with_borrow_mut(Vec::clear);
+    engine.process_idle();
+    assert!(SEEN.with_borrow(Vec::is_empty));
+    output = ravet_device::PreparedOutput::new(engine, 48000, 2, 256).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 256];
+    output.render(&mut buffer);
+    let seen = SEEN.with_borrow(Clone::clone);
+    assert!(
+        seen.iter()
+            .any(|(_, data)| matches!(data, EventData::Midi(_))),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn the_editor_queue_never_drops_standalone_edits() {
+    // Hundreds of commits within one pump (a preset applied by the page)
+    // all reach the cache; nothing drains the queue between them.
+    let shared = RunnerShared::<LevelPlugin>::new().unwrap();
+    let mut editor = crate::editor_host::bridge_for(shared.clone());
+    editor.message(r#"{"type":"ready","protocol":1}"#);
+    for step in 0..=400 {
+        let value = step as f32 / 400.0;
+        editor.message(&format!(
+            r#"{{"type":"commit","key":"level","value":{value}}}"#
+        ));
+        assert_eq!(shared.parameters().get(0), value);
+    }
+}
+
+/// What a [`Panel`] product shares with the test: like a hardware panel
+/// product, its editor session queues presses that the processor applies at
+/// block start and publishes as the instance's extra state.
+struct Probe {
+    /// Presses queued by the editor session.
+    pending: std::sync::atomic::AtomicU32,
+    /// Presses applied by a processor: the saved extra state.
+    memory: std::sync::atomic::AtomicU32,
+    /// Processors alive, and the most alive at once.
+    live: std::sync::atomic::AtomicI32,
+    most_live: std::sync::atomic::AtomicI32,
+    /// The level a processor held when its first audio block began.
+    first_level: std::sync::atomic::AtomicU32,
+}
+impl Probe {
+    const fn new() -> Self {
+        use std::sync::atomic::{AtomicI32, AtomicU32};
+        Self {
+            pending: AtomicU32::new(0),
+            memory: AtomicU32::new(0),
+            live: AtomicI32::new(0),
+            most_live: AtomicI32::new(0),
+            first_level: AtomicU32::new(u32::MAX),
+        }
+    }
+}
+/// One probe per test, so the tests can run in parallel.
+static PROBES: [Probe; 2] = [const { Probe::new() }; 2];
+use std::sync::atomic::Ordering::SeqCst;
+
+struct Panel<const N: usize> {
+    level: f32,
+    presses: u32,
+    audio: bool,
+}
+impl<const N: usize> Panel<N> {
+    fn new() -> Self {
+        let probe = &PROBES[N];
+        let live = probe.live.fetch_add(1, SeqCst) + 1;
+        probe.most_live.fetch_max(live, SeqCst);
+        Self {
+            level: 0.0,
+            presses: probe.memory.load(SeqCst),
+            audio: false,
+        }
+    }
+}
+impl<const N: usize> Drop for Panel<N> {
+    fn drop(&mut self) {
+        PROBES[N].live.fetch_sub(1, SeqCst);
+    }
+}
+impl<const N: usize> Processor<f32> for Panel<N> {
+    fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+        Ok(())
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+        let probe = &PROBES[N];
+        self.presses += probe.pending.swap(0, SeqCst);
+        probe.memory.store(self.presses, SeqCst);
+        if block.audio.frames() > 0 && !self.audio {
+            self.audio = true;
+            probe.first_level.store(self.level.to_bits(), SeqCst);
+        }
+        for event in block.events {
+            if let EventData::ParameterValue { value, .. } = event.data {
+                self.level = value;
+            }
+        }
+        for channel in 0..block.audio.output_channels() {
+            block.audio.output_mut(channel).unwrap().fill(self.level);
+        }
+        ProcessStatus::Continue
+    }
+    fn reset(&mut self) {}
+    fn deactivate(&mut self) {}
+}
+
+struct PanelInstance<const N: usize>;
+impl<const N: usize> crate::InstanceState for PanelInstance<N> {
+    fn save_extra(&self) -> Result<Vec<u8>, crate::state::StateError> {
+        Ok(PROBES[N].memory.load(SeqCst).to_le_bytes().to_vec())
+    }
+    fn load_extra(&self, extra: &[u8]) -> Result<(), crate::state::StateError> {
+        let bytes = <[u8; 4]>::try_from(extra).map_err(|_| crate::state::StateError::Malformed)?;
+        PROBES[N].memory.store(u32::from_le_bytes(bytes), SeqCst);
+        Ok(())
+    }
+    fn editor_session(&self) -> Option<Box<dyn crate::EditorSession>> {
+        Some(Box::new(PanelSession::<N>(None)))
+    }
+}
+impl<const N: usize> crate::Instance<Panel<N>> for PanelInstance<N> {
+    fn processor(&self) -> Panel<N> {
+        Panel::new()
+    }
+}
+/// Queues presses; reports the applied count as product feedback.
+struct PanelSession<const N: usize>(Option<u32>);
+impl<const N: usize> crate::EditorSession for PanelSession<N> {
+    fn message(&mut self, data: &Value) -> Option<Value> {
+        if data["press"] == true {
+            PROBES[N].pending.fetch_add(1, SeqCst);
+        }
+        None
+    }
+    fn update(&mut self) -> Option<Value> {
+        let presses = PROBES[N].memory.load(SeqCst);
+        (self.0 != Some(presses)).then(|| {
+            self.0 = Some(presses);
+            json!({ "presses": presses })
+        })
+    }
+}
+
+struct PanelPlugin<const N: usize>;
+impl<const N: usize> PluginExport for PanelPlugin<N> {
+    type Processor = Panel<N>;
+    const PRODUCT: Product<'static> = LevelPlugin::PRODUCT;
+    fn create() -> Panel<N> {
+        Panel::new()
+    }
+    fn create_instance() -> Arc<dyn crate::Instance<Panel<N>>> {
+        Arc::new(PanelInstance::<N>)
+    }
+}
+
+/// A runner session with the internal clock and the editor bridge, as the
+/// window wires them, without a window or devices.
+fn panel_runner<const N: usize>() -> (
+    Arc<RunnerShared<PanelPlugin<N>>>,
+    RunnerCallbacks<PanelPlugin<N>, Kernel<0>, impl Callbacks>,
+) {
+    let shared = RunnerShared::<PanelPlugin<N>>::new().unwrap();
+    let session = Session::<PanelPlugin<N>, Kernel<0>>::unscanned(shared.clone(), true);
+    let mut callbacks = RunnerCallbacks {
+        session: std::rc::Rc::new(std::cell::RefCell::new(session)),
+        editor: crate::editor_host::bridge_for(shared.clone()),
+        polls: 0,
+    };
+    callbacks.message(r#"{"type":"ready","protocol":1}"#);
+    (shared, callbacks)
+}
+
+/// The messages the page receives over a few polls.
+fn polled(callbacks: &mut impl Callbacks) -> Vec<Value> {
+    (0..8)
+        .filter_map(|_| callbacks.snapshot())
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect()
+}
+
+fn start_clock(rate: u32, frames: u32) -> String {
+    json!({"type": "action", "action": "start", "output": clock::CLOCK_OUTPUT_ID,
+        "input": "", "sample_rate": rate, "buffer_size": frames, "output_pairs": [0],
+        "input_pairs": [], "midis": [], "midi_outputs": []})
+    .to_string()
+}
+
+/// Wait for the running processor's first audio block; its level then.
+fn first_level(probe: &Probe) -> f32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.first_level.load(SeqCst) == u32::MAX && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    f32::from_bits(probe.first_level.swap(u32::MAX, SeqCst))
+}
+
+#[test]
+fn edits_while_stopped_apply_and_survive_into_every_start() {
+    let probe = &PROBES[0];
+    let (shared, mut callbacks) = panel_runner::<0>();
+    let session = callbacks.session.clone();
+    // Before the first Start: a parameter edit and two panel presses.
+    callbacks.message(r#"{"type":"commit","key":"level","value":0.8}"#);
+    for _ in 0..2 {
+        callbacks.message(r#"{"type":"product","data":{"press":true}}"#);
+    }
+    session.borrow_mut().tick();
+    // The idle processor applied the presses; the page sees the value and
+    // the product's feedback while audio is stopped.
+    assert_eq!(probe.memory.load(SeqCst), 2);
+    let messages = polled(&mut callbacks);
+    assert!(messages.iter().any(|m| {
+        m["type"] == "snapshot"
+            && m["parameters"]["level"]
+                .as_f64()
+                .is_some_and(|v| (v - 0.8).abs() < 1e-6)
+    }));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["type"] == "product" && m["data"]["presses"] == 2)
+    );
+    // Start: the stream's fresh processor holds the value before its first block.
+    callbacks.message(&start_clock(48000, 64));
+    assert!(
+        session.borrow().stream.is_some(),
+        "{}",
+        session.borrow().status
+    );
+    assert!(session.borrow().idle.is_none());
+    assert_eq!(first_level(probe), 0.8);
+    // Stop, edit, Start again at another rate and block size.
+    callbacks.message(r#"{"type":"action","action":"stop"}"#);
+    assert!(session.borrow().idle.is_some());
+    callbacks.message(r#"{"type":"commit","key":"level","value":0.3}"#);
+    callbacks.message(r#"{"type":"product","data":{"press":true}}"#);
+    session.borrow_mut().tick();
+    assert_eq!(probe.memory.load(SeqCst), 3);
+    callbacks.message(&start_clock(96000, 128));
+    assert_eq!(first_level(probe), 0.3);
+    // A device change restarts without Stop; edits made while running carry over.
+    shared.parameters().set(0, 0.6);
+    callbacks.message(&start_clock(44100, 256));
+    assert_eq!(first_level(probe), 0.6);
+    // A refused start brings the idle processor back.
+    callbacks.message(&start_clock(22050, 256));
+    assert!(session.borrow().stream.is_none());
+    assert!(session.borrow().idle.is_some());
+    callbacks.message(r#"{"type":"product","data":{"press":true}}"#);
+    session.borrow_mut().tick();
+    assert_eq!(probe.memory.load(SeqCst), 4);
+    session.borrow_mut().finish();
+    // Never more than one processor of the instance at a time.
+    assert_eq!(probe.most_live.load(SeqCst), 1);
+    assert_eq!(probe.live.load(SeqCst), 0);
+}
+
+#[test]
+fn edits_while_stopped_are_saved_on_quit() {
+    let probe = &PROBES[1];
+    let (shared, mut callbacks) = panel_runner::<1>();
+    let session = callbacks.session.clone();
+    // Run, stop, then edit and quit before any further pump.
+    callbacks.message(&start_clock(48000, 64));
+    assert!(session.borrow().stream.is_some());
+    callbacks.message(r#"{"type":"action","action":"stop"}"#);
+    callbacks.message(r#"{"type":"commit","key":"level","value":0.65}"#);
+    for _ in 0..3 {
+        callbacks.message(r#"{"type":"product","data":{"press":true}}"#);
+    }
+    // Quitting runs a last idle block, so the presses are in the state.
+    session.borrow_mut().finish();
+    assert_eq!(probe.live.load(SeqCst), 0);
+    let directory = std::env::temp_dir().join(format!("ravet-quit-{}", std::process::id()));
+    let path = directory.join("state.ravet");
+    save(&shared, &path).unwrap();
+    probe.memory.store(0, SeqCst);
+    let restored = RunnerShared::<PanelPlugin<1>>::new().unwrap();
+    load(&restored, &path).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    assert_eq!(restored.parameters().get(0), 0.65);
+    assert_eq!(probe.memory.load(SeqCst), 3);
+}

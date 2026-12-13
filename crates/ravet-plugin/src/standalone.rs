@@ -15,7 +15,10 @@
 //!   product's main channels map, in order, onto the selected device channels.
 //! - **Parameters.** Editor edits write the shared [`ParameterCache`]; the
 //!   engine delivers changed values at the start of the next block, without
-//!   locks or allocation in the callback.
+//!   locks or allocation in the callback. Each processor receives every
+//!   current value in a zero-frame block at preparation and is then reset, as
+//!   in the plug-in exports, so edits made while no audio ran are in place
+//!   before its first audio block.
 //! - **MIDI.** Selected inputs are read in the callback and each message is
 //!   placed at the sample offset its arrival time maps to ([`MidiBlockClock`]),
 //!   one block late, instead of at block start. Products whose note model is
@@ -37,6 +40,16 @@
 //!   prepares a fresh processor from the instance for the new device rate, and
 //!   Stop or a device change drops it, so stream rebuilds never share a
 //!   processor between threads or need a lock.
+//! - **Editing while stopped.** Before the first Start and whenever audio is
+//!   stopped, the runner keeps an idle processor from the instance on the main
+//!   thread and runs it with a zero-frame block after every window pump
+//!   ([`Engine::process_idle`]): parameter edits reach it, and products that
+//!   act on editor messages in their processor (a panel queue drained at block
+//!   start, say) apply them and publish feedback without audio, time passing
+//!   or MIDI. Only one processor of the instance exists at a time: the idle
+//!   one is dropped before Start creates the stream's and recreated after
+//!   Stop. On quit, a last idle block runs before the state is saved
+//!   ([decision 0314]).
 //! - **State.** The instance's state is loaded at launch and saved when the
 //!   window closes, in the per-user application-data directory
 //!   ([`RunnerOptions::state_path`]).
@@ -60,6 +73,7 @@
 //! [decision 0304]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0304-sysex-in-plugin-exports.md
 //! [decision 0309]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0309-standalone-midi2-sysex-precision.md
 //! [decision 0310]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0310-standalone-headless.md
+//! [decision 0314]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0314-standalone-editing-while-stopped.md
 //! [`Product::with_sysex`]: crate::Product::with_sysex
 mod midi;
 
@@ -113,6 +127,9 @@ pub const MAXIMUM_FRAMES: usize = 4096;
 pub const MAXIMUM_MIDI_INPUTS: usize = 16;
 /// Packets each MIDI input holds between callbacks.
 const MIDI_CAPACITY: usize = 256;
+/// Largest block the idle engine is prepared for; it only runs zero-frame
+/// blocks.
+const IDLE_FRAMES: usize = 512;
 
 // ---- Device inventory ----------------------------------------------------
 
@@ -602,7 +619,12 @@ impl<P: PluginExport> EditorTarget for Arc<RunnerShared<P>> {
     fn editor_session(&self) -> Option<Box<dyn EditorSession>> {
         self.instance.editor_session()
     }
-    fn queued(&self, _: &[Edit]) {}
+    /// The cache already holds the values and the next block (or idle tick)
+    /// delivers them; a standalone runner has no host to send the edits to,
+    /// so they are dropped at once and the queue never fills.
+    fn queued(&self, _: &[Edit]) {
+        self.discard_edits();
+    }
 }
 
 /// The device processor: the product's wrapped processor with parameter and
@@ -726,6 +748,32 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
     pub fn dropped_sysex_output(&self) -> u64 {
         self.sysex_out.dropped()
     }
+    /// A zero-frame block: parameter values changed since the last block
+    /// reach the processor, and the product does its block-start work (such
+    /// as draining queues its editor session fills, or publishing editor
+    /// feedback) without time passing, audio or MIDI. The runner calls it on
+    /// the main thread while audio is stopped; it allocates nothing and takes
+    /// no locks. Faults like [`Processor::process`] before `prepare`.
+    pub fn process_idle(&mut self) -> ProcessStatus {
+        let mut outputs: [&mut [f32]; 0] = [];
+        match AudioBuffer::separate(&[], &mut outputs, 0) {
+            Ok(audio) => self.process(&mut ProcessBlock::new(audio, &[], Transport::default())),
+            Err(_) => ProcessStatus::Fault(ProcessError::LayoutMismatch),
+        }
+    }
+    /// Send every cached value to the freshly prepared processor in a
+    /// zero-frame block, then reset it, as the plug-in exports do on
+    /// activation: edits made while no processor ran (before Start, while
+    /// stopped, or between streams) are in place before the first audio
+    /// block, so smoothing starts from them and latency reflects them. Later
+    /// blocks deliver only changes since. A fault here is left to the first
+    /// block to report, as in the CLAP export.
+    fn synchronize(&mut self) {
+        self.values.fill(f32::NAN);
+        self.generation = u64::MAX;
+        let _ = self.process_idle();
+        K::reset(&mut self.processor);
+    }
     /// Changed parameter values since the last block, at offset 0: every
     /// cached value is compared (at most 1,024 atomic loads), and a restore
     /// (a new cache generation) resends them all.
@@ -758,14 +806,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
     /// events, in offset order (arrival order among equal offsets). A MIDI 1
     /// SysEx message becomes SysEx7 packets for products declaring SysEx,
     /// all or nothing.
-    fn midi_events(&mut self, start: usize, frames: usize, clock: MidiBlockClock) -> usize {
-        let offset_of = |received| {
-            if frames == 0 {
-                0
-            } else {
-                clock.offset(received)
-            }
-        };
+    fn midi_events(&mut self, start: usize, clock: MidiBlockClock) -> usize {
+        let offset_of = |received| clock.offset(received);
         let mut count = start;
         self.midi_inputs.apply();
         for (_, receiver) in &mut self.midi_inputs.midi {
@@ -881,10 +923,8 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engi
         ];
         self.generated = vec![self.events[0]; config.maximum_output_events()];
         self.sysex_out.reset();
-        // Deliver every value on the first block.
-        self.values.fill(f32::NAN);
-        self.generation = u64::MAX;
         self.config = Some(config);
+        self.synchronize();
         Ok(())
     }
     fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
@@ -902,8 +942,14 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engi
             });
         }
         let parameters = self.parameter_events();
-        let clock = MidiBlockClock::new(callback, frames, config.sample_rate());
-        let count = self.midi_events(parameters, frames, clock);
+        // MIDI waits for a block with frames, so a zero-frame block (idle, or
+        // the synchronization at prepare) neither drops nor mistimes it.
+        let count = if frames == 0 {
+            parameters
+        } else {
+            let clock = MidiBlockClock::new(callback, frames, config.sample_rate());
+            self.midi_events(parameters, clock)
+        };
         // Inputs from the selected device channels, converted to the
         // processing precision.
         let device_inputs = block.audio.input_channels();
@@ -1020,7 +1066,7 @@ impl Stream {
 }
 
 /// Popup state and the running stream, owned by the main thread.
-struct Session<P: PluginExport, K> {
+struct Session<P: PluginExport, K: StandaloneKernel<P::Processor>> {
     shared: Arc<RunnerShared<P>>,
     inventory: IoInventory,
     status: String,
@@ -1040,11 +1086,24 @@ struct Session<P: PluginExport, K> {
     clock: bool,
     /// The popup needs a fresh `io` snapshot.
     dirty: bool,
+    /// While no stream runs: the product's processor, prepared and run with
+    /// zero-frame blocks on the main thread ([`Session::tick`]), so editor
+    /// edits and product messages take effect while audio is stopped. Never
+    /// alive together with a stream's processor.
+    idle: Option<Engine<P, K>>,
+    /// The rate the idle engine is prepared at: the last started one.
+    idle_rate: u32,
     kernel: std::marker::PhantomData<fn() -> K>,
 }
 
 impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
     fn new(shared: Arc<RunnerShared<P>>, clock: bool) -> Self {
+        let mut session = Self::unscanned(shared, clock);
+        session.refresh();
+        session
+    }
+    /// A stopped session with an empty inventory and its idle engine.
+    fn unscanned(shared: Arc<RunnerShared<P>>, clock: bool) -> Self {
         let mut session = Self {
             shared,
             inventory: IoInventory::default(),
@@ -1059,10 +1118,67 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
             sender: None,
             clock,
             dirty: true,
+            idle: None,
+            idle_rate: 48000,
             kernel: std::marker::PhantomData,
         };
-        session.refresh();
+        session.start_idle();
         session
+    }
+    /// Prepare a fresh idle engine when no stream runs. A product the
+    /// engine refuses (auxiliary buses) or that fails to prepare keeps
+    /// editing parameters and state, which then apply at the next Start.
+    fn start_idle(&mut self) {
+        if self.stream.is_some() || self.idle.is_some() {
+            return;
+        }
+        let layout = self.shared.product.product().layouts()[0];
+        let engine = Engine::<P, K>::with_kernel(
+            self.shared.clone(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .and_then(|mut engine| {
+            let config = ProcessConfig::new(
+                f64::from(self.idle_rate),
+                IDLE_FRAMES,
+                MAXIMUM_EVENTS,
+                layout,
+            )?;
+            Processor::<f32>::prepare(&mut engine, config).map_err(|e| format!("{e:?}"))?;
+            Ok(engine)
+        });
+        match engine {
+            Ok(engine) => self.idle = Some(engine),
+            Err(error) => eprintln!(
+                "{}: edits apply at Start only ({error})",
+                self.shared.product.product().name()
+            ),
+        }
+    }
+    /// Deactivate and drop the idle engine, before a stream's processor is
+    /// created or the state is saved.
+    fn stop_idle(&mut self) {
+        if let Some(mut engine) = self.idle.take() {
+            Processor::<f32>::deactivate(&mut engine);
+        }
+    }
+    /// Run one zero-frame block on the idle engine, if any; called after
+    /// every pump of the window.
+    fn tick(&mut self) {
+        if let Some(engine) = &mut self.idle {
+            let _ = engine.process_idle();
+        }
+    }
+    /// Stop audio and finish the session for quitting: edits that arrived
+    /// since the last tick reach the product, then no processor remains, so
+    /// the saved state includes everything edited while stopped.
+    fn finish(&mut self) {
+        self.stop();
+        self.tick();
+        self.stop_idle();
     }
     /// Channels of the internal clock: the product's main outputs, at least two.
     fn clock_channels(&self) -> u16 {
@@ -1092,24 +1208,40 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
         }
         self.dirty = true;
     }
+    /// Stop audio; the idle engine takes over.
     fn stop(&mut self) {
-        if let Some(stream) = self.stream.take() {
-            stream.pause();
-        }
-        self.close_midi();
+        self.halt();
+        self.start_idle();
         self.mismatch = None;
         self.status = "Stopped".into();
         self.dirty = true;
     }
+    /// Stop and drop the stream (joining its processor) and close MIDI.
+    fn halt(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            stream.pause();
+            drop(stream);
+        }
+        self.close_midi();
+    }
+    /// Start (or restart, after a device change) audio for the popup's
+    /// `start` action.
     fn start(&mut self, message: &Value) {
-        self.stop();
+        self.halt();
+        self.mismatch = None;
+        self.dirty = true;
         let request = match StartRequest::parse(message) {
             Ok(request) => request,
             Err(error) => {
+                self.start_idle();
                 self.status = error.to_string();
                 return;
             }
         };
+        // One processor per instance at a time: the idle engine goes before
+        // the stream's processor is created (and prepared with every current
+        // value), and comes back if the stream fails to open.
+        self.stop_idle();
         match self.open(&request) {
             Ok(stream) => {
                 self.running_status = match &stream {
@@ -1121,11 +1253,13 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Session<P, K> {
                     _ => format!("Running · {} Hz", request.sample_rate),
                 };
                 self.stream = Some(stream);
+                self.idle_rate = request.sample_rate;
                 self.midi_outputs = request.midi_outputs.clone();
                 self.status = self.running_status();
             }
             Err(error) => {
                 self.close_midi();
+                self.start_idle();
                 self.mismatch = rate_mismatch(error.as_ref(), &request);
                 self.status = error.to_string();
             }
@@ -1529,7 +1663,7 @@ fn rate_mismatch(
 /// the editor protocol. Snapshots alternate: a pending `io` state first, then
 /// the editor's message (the popup ignores states without `io`, and the
 /// editor client ignores messages without a known `type`).
-struct RunnerCallbacks<P: PluginExport, K, E> {
+struct RunnerCallbacks<P: PluginExport, K: StandaloneKernel<P::Processor>, E> {
     session: std::rc::Rc<std::cell::RefCell<Session<P, K>>>,
     editor: E,
     polls: u32,
@@ -1609,8 +1743,10 @@ where
 }
 
 /// [`check_hidden`] with other options (such as
-/// [`RunnerOptions::internal_clock`]); the window is always hidden and saved
-/// state always disabled.
+/// [`RunnerOptions::internal_clock`]). The window is always hidden. Saved
+/// state is disabled unless [`RunnerOptions::state_path`] names a file: then
+/// it is loaded at launch and saved when the checks end, as [`run`] does on
+/// quit, so a fixture can check what a session saves.
 pub fn check_hidden_with<P: PluginExport>(
     options: RunnerOptions,
     checks: &[&str],
@@ -1639,7 +1775,8 @@ pub fn check_hidden_kernel_with<P: PluginExport, K: StandaloneKernel<P::Processo
 ) -> Result<(), Error> {
     let options = RunnerOptions {
         hidden: true,
-        state_path: Some(PathBuf::new()),
+        // Never the user's default state file.
+        state_path: Some(options.state_path.clone().unwrap_or_default()),
         ..options
     };
     let deadline = Instant::now() + timeout;
@@ -1843,12 +1980,12 @@ fn run_with<P: PluginExport, K: StandaloneKernel<P::Processor>>(
     view.set_visible(true);
     loop {
         let open = window.pump(0.01);
-        shared.discard_edits();
+        session.borrow_mut().tick();
         if (!open && window.state().is_none_or(|state| state.closed)) || !tick(&window) {
             break;
         }
     }
-    session.borrow_mut().stop();
+    session.borrow_mut().finish();
     drop(view);
     if let Some(path) = &state_path {
         save(&shared, path)?;

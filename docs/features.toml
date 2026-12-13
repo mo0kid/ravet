@@ -3644,6 +3644,16 @@ tests = ["crates/ravet-webview/tests/fixed_size_window.rs"]
 docs = ["docs/window-constraints.md", "docs/native-editor.md", "docs/decisions/0310-standalone-headless.md"]
 
 [[feature]]
+id = "standalone-editing-while-stopped"
+title = "Standalone editing while audio is stopped"
+status = "prototype"
+summary = "The generic standalone runner's editor works before the first Start and whenever audio is stopped: an idle processor from the instance runs zero-frame blocks on the main thread after every window pump (Engine::process_idle), so parameter edits and product editor messages that the processor applies at block start take effect and their feedback updates; every new processor receives all current values in a zero-frame block at preparation and is reset, as in the exports; on quit a last idle block runs before the state is saved; the editor's edit queue no longer drops large edit bursts; check_hidden_with honours an explicit state path."
+limits = "macOS arm64 evidence only: unit tests (values at preparation before the first audio block, allocation-free idle blocks, MIDI kept for the next block with frames, 401 commits without a pump, a session with a panel-queue product edited before Start, while stopped, across Stop/Start, a device change and a refused Start with never more than one processor alive, and stopped edits saved on quit) and the MPE synth's hidden-window fixtures, which edit before Start, while running and while stopped, switch from the first audio output to the internal clock, and check the saved state on quit and its restoration at the next launch. Windows and Linux not built or run with this change. Products must accept zero-frame blocks. State held only by a processor is still lost at Start and Stop. Products the engine refuses (auxiliary buses) get no idle processor; their parameter edits apply at the next Start. No sequencer time passes while stopped."
+sources = ["crates/ravet-plugin/src/standalone.rs", "examples/mpe-synth-plugin/src/main.rs"]
+tests = ["crates/ravet-plugin/src/standalone/tests.rs", "examples/mpe-synth-plugin/src/main.rs"]
+docs = ["docs/plugin-export.md", "docs/decisions/0314-standalone-editing-while-stopped.md", "docs/decisions/0303-standalone-runner.md"]
+
+[[feature]]
 id = "ara-extension"
 title = "ARA plug-in extension"
 status = "planned"

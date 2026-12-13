@@ -194,6 +194,16 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
 
 ### Fixed
 
+- The standalone runner's editor works before the first Start and while audio
+  is stopped. An idle processor runs zero-frame blocks on the main thread
+  (`standalone::Engine::process_idle`), so product editor messages that the
+  processor applies, such as panel presses, take effect, and their feedback
+  updates. The changes reach the next Start and the state saved on quit. Each
+  new processor receives every current value at preparation, as in the
+  exports, instead of in its first audio block. A page that sends hundreds of
+  edits at once no longer loses the later ones. `check_hidden_with` now loads
+  and saves an explicit `RunnerOptions::state_path`. See
+  [decision 0314](docs/decisions/0314-standalone-editing-while-stopped.md).
 - Linux: a fixed-size `StandaloneWindow` policy installed on a window that
   was already shown now resizes it to the fixed size; it kept its default
   size before.
