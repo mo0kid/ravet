@@ -39,7 +39,9 @@ enum : uint32_t { Gain, Mode, Bypass, Peak, Calibration, Count };
 const RavetPluginLayoutV1 layouts[] = {{1, 1, 0x526d4d31 /* RmM1 */, 0}, {2, 2, 0x526d5332 /* RmS2 */, 0}};
 
 const RavetPluginParameterV1 parameters[Count] = {
-    {0x47414e00, RAVET_PLUGIN_PARAMETER_AUTOMATABLE, 0, 0, -60., 12., 0., "gain_db", "Gain", "dB"},
+    // Processor-editable: a gain of exactly +6 dB is a one-shot the processor
+    // turns down to -6 dB itself (decision 0312).
+    {0x47414e00, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE, 0, 0, -60., 12., 0., "gain_db", "Gain", "dB"},
     {0x4d4f4445, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 2, 0., 2., 0., "mode", "Mode", ""},
     {0x42595053, RAVET_PLUGIN_PARAMETER_AUTOMATABLE | RAVET_PLUGIN_PARAMETER_BYPASS | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 1, 0., 1., 0., "bypass", "Bypass", ""},
     {0x5045414b, RAVET_PLUGIN_PARAMETER_READ_ONLY, 0, 0, 0., 1., 0., "peak", "Output Peak", ""},
@@ -143,6 +145,8 @@ struct Instance {
     void *editorParent = nullptr;
     uint32_t editorKind = 0;
     std::atomic<uint32_t> parameterEvents{0};
+    // The processor set Gain itself (decision 0312) since the last take.
+    std::atomic<bool> gainChanged{false};
     Instance() {
         for (uint32_t i = 0; i < Count; ++i) values[i] = processorValues[i] = parameters[i].default_value;
     }
@@ -319,6 +323,10 @@ int32_t process(void *i, const RavetNativeProcessorBusV1 *buses, uint32_t busCou
     // Cached host-side changes and editor edits arrive at the start of the block.
     for (uint32_t k = 0; k < Count; ++k)
         if (k != Peak) self->processorValues[k] = self->values[k];
+    if (std::fabs(self->processorValues[Gain] - 6.) < 1e-9) {
+        self->values[Gain] = self->processorValues[Gain] = -6.;
+        self->gainChanged = true;
+    }
     uint32_t events = 0;
     for (uint32_t e = 0; e < inputCount; ++e) {
         if (input[e].kind == RAVET_NATIVE_PARAMETER_VALUE) {
@@ -397,6 +405,12 @@ uint32_t takeEdits(void *i, RavetPluginEditV1 *edits, uint32_t capacity) {
     }
     return n;
 }
+uint32_t takeParameterChanges(void *i, RavetPluginEditV1 *changes, uint32_t capacity) {
+    auto *self = static_cast<Instance *>(i);
+    if (!self || !changes || !capacity || !self->gainChanged.exchange(false)) return 0;
+    changes[0] = {RAVET_PLUGIN_EDIT_VALUE, Gain, self->values[Gain].load()};
+    return 1;
+}
 int32_t editorOpen(void *i, uint32_t kind, void *parent, uint32_t width, uint32_t height) {
     auto *self = static_cast<Instance *>(i);
     if (!self || !parent || width != 480 || height != 320) return 1;
@@ -418,6 +432,7 @@ const RavetPluginEntryV1 table = {
     create, destroy, getValue, setValue, saveState, loadState,
     prepare, process, reset, deactivate, timing, latencyChanged, takeEdits,
     editorOpen, editorResize, editorClose, editorIdle,
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, takeParameterChanges,
 };
 
 const RavetPluginEntryV1 auxiliaryTable = {

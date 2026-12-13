@@ -108,6 +108,15 @@ properties follow the parameter:
 - logarithmic scale is `pprops:logarithmic`; non-automatable parameters are
   `pprops:notAutomatic`; hidden ones `pprops:notOnGUI`;
 - read-only parameters are control **outputs**, written after each block;
+- a [processor-editable](plugin-export.md#parameters-the-processor-changes)
+  parameter also gets a control output, `<symbol>_out` named "<name> (Out)",
+  written after each block with the value the processor set
+  ([decision 0312](decisions/0312-processor-parameter-output.md)). These
+  ports come after every other port, so products without such parameters keep
+  their indexes. LV2 offers no way for a plug-in to change its input control,
+  so the host's input keeps the host's last value; a host that sends it again
+  (the adapter also resends every control after activation) returns the
+  parameter to it;
 - units map to the LV2 units vocabulary (dB, Hz, kHz, ms, s, %, bpm, semitones,
   cents and others); any other unit string becomes a custom `units:Unit`.
 
@@ -212,7 +221,8 @@ The UI never accesses the DSP instance. Hosts may run UIs out of process, and
 `instance-access` is not universal, so the UI creates its own **mirror
 instance** of the product table that is never prepared or processed:
 
-- host to UI: `port_event` on a parameter port calls `set_value` on the mirror,
+- host to UI: `port_event` on a parameter port, or on a processor-editable
+  parameter's `<symbol>_out` report port, calls `set_value` on the mirror,
   which the editor shows (`editor_idle` runs on every UI idle call);
 - UI to host: each idle call drains the mirror's `take_edits`. Values go to the
   host through the UI write function on the same control port (float

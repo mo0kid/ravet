@@ -15,6 +15,9 @@ struct Instance {
     bool active = false, editor = false, changed = false;
     uint32_t latency = 0, bits = 32;
     std::vector<RavetPluginEditV1> edits;
+    // Parameters the processor changed since take_parameter_changes (fixed
+    // storage: set during process).
+    std::array<bool, 5> processorChanged{};
 };
 const RavetPluginLayoutV1 layouts[] = {{2, 2, 0, 0}, {1, 1, 0, 0}};
 // A stereo sidechain and a stereo auxiliary output. The product declares none
@@ -66,7 +69,8 @@ RavetPluginProductV1 product = {
 const RavetPluginParameterV1 parameters[] = {
     {101, 1, 0, 0, 0., 2., 1., "gain", "Gain", "x"},
     {102, 3 | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 1, 0., 1., 0., "bypass", "Bypass", ""},
-    {103, 1 | RAVET_PLUGIN_PARAMETER_STEPPED, 0, 3, 0., 3., 1., "mode", "Mode", ""},
+    // Processor-editable: mode 2 is a one-shot the processor ends (decision 0312).
+    {103, 1 | RAVET_PLUGIN_PARAMETER_STEPPED | RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE, 0, 3, 0., 3., 1., "mode", "Mode", ""},
     {0x60000000, RAVET_PLUGIN_PARAMETER_HIDDEN, 0, 0, 0., 1., .5, "hidden", "Hidden", ""},
     {105, RAVET_PLUGIN_PARAMETER_READ_ONLY, 0, 0, 0., 1., .25, "meter", "Meter", ""}
 };
@@ -163,6 +167,11 @@ int32_t processAs(void* p, const RavetNativeProcessorBusV1* b, uint32_t buses, u
             if (e.kind == RAVET_NATIVE_PARAMETER_VALUE) {
                 auto i = index(e.parameter_id); if (i >= 0) s.values[uint32_t(i)] = e.value;
                 if (i == 2 && e.value == 3.) { s.latency = 32; s.changed = true; }
+                // Mode 2 ends itself: the processor sets mode 0 and the meter.
+                if (i == 2 && e.value == 2.) {
+                    s.values[2] = 0.; s.values[4] = .75;
+                    s.processorChanged[2] = s.processorChanged[4] = true;
+                }
             } else output[result->event_count++] = e;
         }
         if (frame == frames) break;
@@ -228,9 +237,17 @@ const RavetPluginPresetV1 presetRecords[3] = {
     {"Double", "", 0, 48, nullptr, reinterpret_cast<const uint8_t*>(&presetStates[1])},
     {"Bypassed", "", 0, 48, nullptr, reinterpret_cast<const uint8_t*>(&presetStates[2])}};
 RavetPluginPresetsV1 presets = {3, 0, presetRecords};
+const RavetPluginLegacyStateV1 legacyState = {"", "", 0, 0};
+uint32_t parameterChanges(void* p, RavetPluginEditV1* out, uint32_t cap) {
+    auto& s = *static_cast<Instance*>(p); uint32_t n = 0;
+    for (uint32_t i = 0; i < 5 && n < cap; ++i)
+        if (s.processorChanged[i]) { s.processorChanged[i] = false; out[n++] = {RAVET_PLUGIN_EDIT_VALUE, i, s.values[i]}; }
+    return n;
+}
 const RavetPluginEntryV1 table = {1, sizeof(RavetPluginEntryV1), &product,
     parameter, index, text, parse, normalize, denormalize, create, destroy, get, set,
     save, load, prepare, process, reset, deactivate, timing, changed, edits, open, resize, close, idle,
-    preparePrecision, process64, &notes, setNoteOutput, &presets, nullptr, valueNames, &editorSize};
+    preparePrecision, process64, &notes, setNoteOutput, &presets, &legacyState, valueNames, &editorSize,
+    parameterChanges};
 } // namespace ravet_mock
 extern "C" const RavetPluginEntryV1* ravet_plugin_v1() { return &ravet_mock::table; }

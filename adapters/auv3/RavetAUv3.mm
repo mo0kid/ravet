@@ -616,8 +616,38 @@ using namespace ravet::auv3;
     publishing = previous;
 }
 
+// Parameters the processor changed (decision 0312), already in the cache:
+// editable ones reach host observers as one touch, value and release
+// gesture; read-only ones as a value (publishParameterValues would also
+// find them, but taking them here keeps the table's marks clear).
+- (void)reportProcessorChanges {
+    std::array<RavetPluginEditV1, 64> changes{};
+    for (;;) {
+        const auto count = std::min(ravet_plugin_take_parameter_changes(_entry, _instance, changes.data(), uint32_t(changes.size())),
+                                    uint32_t(changes.size()));
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &change = changes[i];
+            if (change.index >= _render->parameters.size()) continue;
+            const auto &info = _render->parameters[change.index];
+            AUParameter *parameter = [_tree parameterWithAddress:info.id];
+            if (!parameter) continue;
+            const AUValue value = AUValue(_entry->get_value(_instance, change.index));
+            const void *previous = publishing; publishing = _instance;
+            if (info.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY) {
+                [parameter setValue:value originator:nil];
+            } else {
+                for (const auto type : {AUParameterAutomationEventTypeTouch, AUParameterAutomationEventTypeValue,
+                                        AUParameterAutomationEventTypeRelease})
+                    [parameter setValue:value originator:nil atHostTime:0 eventType:type];
+            }
+            publishing = previous;
+        }
+        if (count < changes.size()) break;
+    }
+}
+
 // 30 Hz on the main run loop: editor idle, editor edits as host gestures and
-// automation, and latency/tail changes as KVO notifications.
+// automation, processor changes, and latency/tail changes as KVO notifications.
 - (void)poll {
     if (!_instance) return;
     if (_editorOpen) _entry->editor_idle(_instance);
@@ -636,6 +666,7 @@ using namespace ravet::auv3;
         [parameter setValue:value originator:nil atHostTime:0 eventType:type];
         publishing = previous;
     }
+    [self reportProcessorChanges];
     [self publishParameterValues:NO];
     if (_render->timingChanged.exchange(false, std::memory_order_acquire)) {
         [self willChangeValueForKey:@"latency"]; [self didChangeValueForKey:@"latency"];

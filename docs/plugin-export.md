@@ -164,6 +164,61 @@ The processor receives parameter changes as `ParameterValue` events with the
 product's host IDs and physical values, already clamped and snapped to range.
 `migrate_state` and `import_state` supply the [state hooks](#saved-state).
 
+### Parameters the processor changes
+
+A processor can set two kinds of parameter itself
+([decision 0312](decisions/0312-processor-parameter-output.md)):
+[read-only](#product-description) ones (`Parameter::read_only`: meters, status)
+and ones marked `Parameter::processor_editable()`, which the host and the
+editor change too, for example a run button that the product's sequencer
+stops:
+
+```rust
+use ravet_foundation::ParameterId;
+use ravet_plugin::{Parameter, set_parameter};
+
+const PARAMETERS: &[Parameter] = &[
+    Parameter::toggle("run", "Run", false).with_id(1).processor_editable(),
+    Parameter::linear("level", "Level", 0.0, 1.0, 0.0).with_id(2).read_only(),
+];
+
+// Inside Processor::process, at the frame where the sequence ends. It fails
+// only when the output is full or the offset goes backwards.
+let _ = set_parameter(block, frame, ParameterId(1), 0.0);
+```
+
+`set_parameter` pushes a `ParameterValue` event into the block's
+`output_events`, caller-owned storage, so it never allocates or locks. Products
+that declare such parameters always receive output events, with room for
+`PARAMETER_OUTPUT_EVENTS` (256) beyond their note output. Every export takes
+these events out of the processor's output, clamps and snaps the value and,
+when it differs, writes it to the parameter cache: saved state (for editable
+parameters), the host's value queries and the [editor](#editors) follow at
+once. Values for other parameters are ignored, as are gestures the processor
+emits; the bypass parameter cannot be processor-editable.
+
+Hosts learn of the change as an edit: a complete gesture (begin, value, end)
+for an editable parameter, which hosts record as automation, and a value for a
+read-only one. Reports coalesce: a parameter changed several times before the
+export reports it is reported once, with its latest value. The processor does
+not receive its own change back from the export, though a host may send it
+back as automation; treat parameter events as ordinary sets.
+
+| Format | How the host learns of a processor change |
+| --- | --- |
+| CLAP | Gesture begin, value and gesture end output events (value only for read-only) at the block's last frame, after the processor's own events; also from `params.flush`. A change the host's queue refuses is reported in the next block. |
+| VST3 | Output parameter changes at the block's last frame; for editable parameters the controller also performs `beginEdit`/`performEdit`/`endEdit` on its 30 Hz timer. See [VST3](vst3.md). |
+| AUv2 | Begin gesture, value change and end gesture listener events (value change only for read-only) on the 30 Hz main-thread timer. See [Audio Units](audio-unit.md). |
+| AUv3 | Touch, value and release automation events on the parameter tree on its timer. |
+| AAX | `SetParameterNormalizedValue` (touch, set, release) on `TimerWakeup`; read-only values follow the cache as before. See [AAX](aax.md). |
+| LV2 | A control output `<symbol>_out` per editable parameter, after every other port (read-only parameters already are outputs). LV2 has no way to change the host's input control. See [LV2](lv2.md). |
+| Standalone | No host; the editor shows the change, and the runner does not send it back to the processor. |
+
+Limits: changes are not sample-accurate in the host (block end in CLAP and
+VST3, the next timer tick in AU and AAX) and intermediate values are lost.
+While a host plays automation, or an LV2 host resends its input controls, the
+host's value can replace the processor's.
+
 ### Automation and bypass policies
 
 Every format runs the product's processor inside a `PolicyProcessor`, so these
@@ -712,6 +767,15 @@ the contract; the Rust side (`ravet_plugin::native`) behaves as follows:
   `editor_resize` accepts any size within the limits. `take_edits` returns the editor's begin/value/end edits for
   the adapter to report to the host. The web view polls the cache itself;
   `editor_idle` pumps GTK on Linux and does nothing elsewhere.
+- **Processor changes.** Values the processor [sets
+  itself](#parameters-the-processor-changes) go to the cache during `process`
+  and mark the parameter. `take_parameter_changes` (after `legacy_state`;
+  read it with `ravet_plugin_take_parameter_changes(entry, instance, …)`,
+  which returns 0 for older tables) clears the marks and returns one
+  `RAVET_PLUGIN_EDIT_VALUE` record per changed parameter, with its current
+  value, from any thread. `RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE` (32)
+  marks parameters the processor may change besides the host; adapters report
+  their changes as complete gestures and read-only ones as values.
 
 Named-host runs of the Delay through the native adapters are
 recorded separately in the [support matrix](support-matrix.md); those runs do
@@ -763,7 +827,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   plug-in exports (policies, note model, denormal guard). Editor edits reach
   the processor at the next block. Each new processor receives every current
   value in a zero-frame block at preparation and is then reset, as in the
-  exports. MIDI inputs are placed at the offsets their
+  exports. Values the processor [sets itself](#parameters-the-processor-changes)
+  reach the editor through the cache and are not sent back to the processor.
+  MIDI inputs are placed at the offsets their
   arrival times map to, one block late (`MidiBlockClock`). Generated MIDI goes
   to the selected MIDI outputs through a sender thread, without its offsets.
 - **MIDI changes while running.** MIDI inputs and outputs can be changed in the

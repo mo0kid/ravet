@@ -170,6 +170,7 @@ pub struct Parameter<'a> {
     read_only: bool,
     value_names: &'a [&'a str],
     display_range: Option<(f32, f32)>,
+    processor_editable: bool,
 }
 
 /// Most names in [`Parameter::with_value_names`].
@@ -205,6 +206,7 @@ impl<'a> Parameter<'a> {
             read_only: false,
             value_names: &[],
             display_range: None,
+            processor_editable: false,
         }
     }
     /// A continuous linear parameter.
@@ -296,6 +298,9 @@ impl<'a> Parameter<'a> {
         self
     }
     /// Written by the processor only, for example a meter or status value.
+    /// The processor sets it with an output event (see
+    /// [`set_parameter`](crate::set_parameter)); hosts show the value but
+    /// cannot change it.
     pub const fn read_only(mut self) -> Self {
         self.read_only = true;
         self.automatable = false;
@@ -337,6 +342,19 @@ impl<'a> Parameter<'a> {
     /// [`Product::resolve`].
     pub const fn with_display_range(mut self, minimum: f32, maximum: f32) -> Self {
         self.display_range = Some((minimum, maximum));
+        self
+    }
+    /// The processor may change this parameter itself, besides the host and
+    /// the editor: for example a run button that a sequencer stops. The
+    /// processor reports the new value with an output event (see
+    /// [`set_parameter`](crate::set_parameter)); every export writes it to
+    /// the parameter cache, so state and the editor follow, and reports it to
+    /// the host as a complete edit gesture ([decision 0312]). Not allowed on
+    /// the bypass parameter.
+    ///
+    /// [decision 0312]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0312-processor-parameter-output.md
+    pub const fn processor_editable(mut self) -> Self {
+        self.processor_editable = true;
         self
     }
     pub fn key(&self) -> &'a str {
@@ -413,6 +431,16 @@ impl<'a> Parameter<'a> {
             return false;
         }
         true
+    }
+    /// Whether the processor may change this parameter
+    /// ([`processor_editable`](Self::processor_editable)).
+    pub fn is_processor_editable(&self) -> bool {
+        self.processor_editable
+    }
+    /// Whether the processor may set this parameter's value: read-only and
+    /// processor-editable parameters.
+    pub fn is_processor_output(&self) -> bool {
+        self.read_only || self.processor_editable
     }
     /// The explicit ID, if one was supplied.
     pub fn explicit_id(&self) -> Option<ParameterId> {
@@ -1098,6 +1126,7 @@ impl<'a> Product<'a> {
                     || range.maximum() != 1.0
                     || range.intervals() != Some(1)
                     || parameter.read_only
+                    || parameter.processor_editable
                 {
                     return Err(ProductError::InvalidBypass(index));
                 }

@@ -120,6 +120,20 @@ collects editor edits from both instances. Without a connection, or with the
 component in another process, the editor runs on the mirror
 ([decision 0300](decisions/0300-plugin-instance-state.md)).
 
+Parameters the [processor changes
+itself](plugin-export.md#parameters-the-processor-changes)
+([decision 0312](decisions/0312-processor-parameter-output.md)) are taken
+from the table on the audio thread right after `process` and written to
+`outputParameterChanges` (normalized, at the block's last frame), which hosts
+pass to the controller. For processor-editable (not read-only) parameters the
+component also sends `RAVET.Edit` to the controller on its timer; the
+controller updates its mirror and performs `beginEdit`, `performEdit` and
+`endEdit`, so the host records the change as automation. The value is not
+sent back to the component. Read-only values keep reaching the controller
+through `RAVET.Value`. Contract evidence only (mock): output changes in index
+order at the last frame, one controller gesture per coalesced change, nothing
+in later blocks.
+
 Local macOS arm64 evidence: the C++ mock, real Delay and real Gain bundles each
 pass the SDK validator with **47 passed, 0 failed**. The mock focused CTest
 reports **1 passed, 0 failed**. The fixture covers gain,

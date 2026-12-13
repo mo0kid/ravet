@@ -1511,3 +1511,69 @@ fn window_constraints_follow_the_editor() {
         Some(((320.0, 240.0), (1600.0, 1200.0)))
     );
 }
+
+#[test]
+fn processor_changes_reach_the_cache_without_coming_back() {
+    /// Stops itself in the block after it is started, setting its run
+    /// parameter, and records the run values it receives.
+    #[derive(Default)]
+    struct Sequencer {
+        running: bool,
+    }
+    impl Processor<f32> for Sequencer {
+        fn prepare(&mut self, _: ProcessConfig) -> Result<(), PrepareError> {
+            Ok(())
+        }
+        fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, f32>) -> ProcessStatus {
+            let mut started = false;
+            for event in block.events {
+                SEEN.with_borrow_mut(|seen| seen.push((event.frame_offset, event.data)));
+                if let EventData::ParameterValue { value, .. } = event.data {
+                    started = value >= 0.5 && !self.running;
+                    self.running = value >= 0.5;
+                }
+            }
+            if self.running && !started {
+                crate::set_parameter(block, 0, ParameterId(1), 0.0).unwrap();
+                self.running = false;
+            }
+            block.audio.clear_outputs();
+            ProcessStatus::Continue
+        }
+        fn reset(&mut self) {}
+        fn deactivate(&mut self) {}
+    }
+    struct SequencerPlugin;
+    impl PluginExport for SequencerPlugin {
+        type Processor = Sequencer;
+        const PRODUCT: Product<'static> =
+            LevelPlugin::PRODUCT.with_parameters(&[Parameter::toggle("run", "Run", false)
+                .with_id(1)
+                .processor_editable()]);
+        fn create() -> Sequencer {
+            Sequencer::default()
+        }
+    }
+    let shared = RunnerShared::<SequencerPlugin>::new().unwrap();
+    let engine = Engine::new(shared.clone(), vec![0, 1], Vec::new(), Vec::new(), None).unwrap();
+    let mut output = ravet_device::PreparedOutput::new(engine, 48000, 2, 64).unwrap();
+    let mut buffer = vec![0.0f32; 2 * 64];
+    output.render(&mut buffer);
+    // The editor starts the sequencer; in its next block it stops itself.
+    shared.parameters().set(0, 1.0);
+    output.render(&mut buffer);
+    output.render(&mut buffer);
+    assert_eq!(shared.parameters().get(0), 0.0);
+    // The editor's page sees the change: it polls the cache.
+    let mut editor = crate::editor_host::bridge_for(shared.clone());
+    use ravet_webview::Callbacks;
+    editor.message(r#"{"type":"ready","protocol":1}"#);
+    let _info = editor.snapshot();
+    let snapshot = editor.snapshot().unwrap();
+    assert!(snapshot.contains(r#""run":0"#), "{snapshot}");
+    // The processor's own change is not sent back to it.
+    SEEN.with_borrow_mut(Vec::clear);
+    output.render(&mut buffer);
+    output.render(&mut buffer);
+    assert_eq!(SEEN.with_borrow(Clone::clone), []);
+}

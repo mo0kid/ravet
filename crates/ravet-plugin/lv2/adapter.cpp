@@ -249,11 +249,14 @@ LV2_Handle instantiate(const LV2_Descriptor *, double rate, const char *, const 
             case PortKind::EventsIn: self->eventsIn = int32_t(i); break;
             case PortKind::MidiOut: self->midiOut = int32_t(i); break;
             case PortKind::Latency: self->latency = int32_t(i); break;
-            case PortKind::Parameter: case PortKind::Enabled: case PortKind::ParameterOut: {
+            // A processor-editable parameter's report port is a control output
+            // like a read-only parameter's (decision 0312).
+            case PortKind::Parameter: case PortKind::Enabled: case PortKind::ParameterOut: case PortKind::ParameterReport: {
                 RavetPluginParameterV1 info{};
                 entry->parameter(port.parameter, &info);
                 self->parameters.push_back({i, port.parameter, info.id, port.kind == PortKind::Enabled,
-                                            port.kind == PortKind::ParameterOut, info.minimum, info.maximum, 0.f, false});
+                                            port.kind == PortKind::ParameterOut || port.kind == PortKind::ParameterReport,
+                                            info.minimum, info.maximum, 0.f, false});
                 break;
             }
             }
@@ -551,7 +554,8 @@ void run(LV2_Handle handle, uint32_t frames) {
         }
     }
 
-    // Read-only parameters report the value after this block.
+    // Read-only parameters, and the report ports of processor-editable ones,
+    // carry the value after this block.
     for (const auto &parameter : self->parameters)
         if (parameter.output)
             if (auto *port = static_cast<float *>(self->data[parameter.port]))

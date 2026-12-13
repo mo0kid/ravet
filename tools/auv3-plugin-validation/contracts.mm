@@ -208,6 +208,38 @@ static void effectContracts(const Context &context) {
     [unit removeObserver:watcher forKeyPath:@"latency"];
 }
 
+// Decision 0312: automation of gain to 1.75 makes the mock processor set .5
+// itself. The tree reads the value at once; observers get one touch, value
+// and release gesture on the next timer tick.
+static void processorChangeContracts(const Context &context) {
+    AUAudioUnit *unit = create(context);
+    allocate(unit);
+    __block uint32_t touch = 0, value = 0, release = 0; __block AUValue last = 0;
+    AUParameterAutomationObserver observer = ^(NSInteger count, const AUParameterAutomationEvent *events) {
+        for (NSInteger i = 0; i < count; ++i) {
+            if (events[i].address != 101) continue;
+            if (events[i].eventType == AUParameterAutomationEventTypeTouch) ++touch;
+            if (events[i].eventType == AUParameterAutomationEventTypeValue) { ++value; last = events[i].value; }
+            if (events[i].eventType == AUParameterAutomationEventTypeRelease) ++release;
+        }
+    };
+    AUParameterObserverToken token = [unit.parameterTree tokenByAddingParameterAutomationObserver:observer];
+    AURenderEvent automated{};
+    automated.parameter.eventType = AURenderEventParameter;
+    automated.parameter.eventSampleTime = 4; automated.parameter.parameterAddress = 101; automated.parameter.value = 1.75f;
+    Output out;
+    require(render(unit.internalRenderBlock, out, 2, 64, 0, &automated) == noErr, "processor change render");
+    require(near([unit.parameterTree parameterWithAddress:101].value, .5f), "the tree reads the processor's value");
+    pump(.15);
+    require(touch == 1 && value >= 1 && release == 1 && near(last, .5f), "one processor gesture: touch, value, release");
+    require(render(unit.internalRenderBlock, out, 2, 64, 64) == noErr, "render after the change");
+    pump(.1);
+    require(touch == 1 && release == 1, "a change is reported once");
+    [unit.parameterTree removeParameterObserver:token];
+    [unit deallocateRenderResources];
+    std::cout << "PASS processor parameter change: cached value, one touch/value/release gesture\n";
+}
+
 static void midiContracts(const Context &context, bool instrument) {
     AUAudioUnit *unit = create(context);
     require(unit.musicDeviceOrEffect && unit.virtualMIDICableCount == 1, "MIDI input");
@@ -521,7 +553,7 @@ int main(int argc, char **argv) {
             } else {
                 const auto &s = context.subtype;
                 @autoreleasepool {
-                    if (s == "RvT1") effectContracts(context);
+                    if (s == "RvT1") { effectContracts(context); processorChangeContracts(context); }
                     else if (s == "RvI1") midiContracts(context, true);
                     else if (s == "RvM1") midiContracts(context, false);
                     else if (s == "Rv21") midi2Contracts(context);

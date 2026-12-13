@@ -562,7 +562,8 @@ standalone_kernel!(2, f32);
 /// Shared by the window (editor, popup) and the audio engine.
 pub struct RunnerShared<P: PluginExport> {
     product: ResolvedProduct<'static>,
-    parameters: ParameterCache,
+    /// Shared with the processor's [`crate::ParameterOutput`] layer.
+    parameters: Arc<ParameterCache>,
     edits: EditQueue,
     instance: Arc<dyn Instance<P::Processor>>,
 }
@@ -572,7 +573,7 @@ impl<P: PluginExport> RunnerShared<P> {
     /// product description.
     pub fn new() -> Result<Arc<Self>, Error> {
         let product = P::PRODUCT.resolve()?;
-        let parameters = ParameterCache::new(&product);
+        let parameters = Arc::new(ParameterCache::new(&product));
         Ok(Arc::new(Self {
             product,
             parameters,
@@ -711,6 +712,7 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Engine<P, K> {
             shared.instance.processor(),
             &shared.product,
             NoteOutput::Midi1,
+            shared.parameters.clone(),
         )
         .ok_or("Denormal flushing is unavailable on this platform")?;
         let parameters = shared.parameters.len();
@@ -1020,6 +1022,11 @@ impl<P: PluginExport, K: StandaloneKernel<P::Processor>> Processor<f32> for Engi
                 Err(_) => ProcessStatus::Fault(ProcessError::LayoutMismatch),
             }
         };
+        // Values the processor set itself (already in the cache, where the
+        // editor sees them) are not sent back to it.
+        let cache = &self.shared.parameters;
+        let values = &mut self.values;
+        cache.take_processor_changes(usize::MAX, |index| values[index] = cache.get(index));
         block.clear_outputs();
         if matches!(status, ProcessStatus::Fault(_)) {
             return status;

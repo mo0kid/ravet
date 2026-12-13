@@ -114,7 +114,8 @@ inline std::string moduleDirectory(const void *address) {
     return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
 }
 
-enum class PortKind { AudioIn, AudioOut, EventsIn, MidiOut, Latency, Parameter, Enabled, ParameterOut, AuxIn, AuxOut };
+enum class PortKind { AudioIn, AudioOut, EventsIn, MidiOut, Latency, Parameter, Enabled, ParameterOut, AuxIn, AuxOut,
+                      ParameterReport };
 
 struct Port {
     PortKind kind;
@@ -159,10 +160,14 @@ inline bool isBypassed(const RavetPluginParameterV1 &bypass, double physical) {
 //   then one control port per parameter in declaration order. The bypass
 //   parameter becomes the inverted lv2:enabled port; read-only parameters are
 //   control outputs.
-//   Last, one audio port per auxiliary-bus channel, bus by bus in table order,
+//   Then one audio port per auxiliary-bus channel, bus by bus in table order,
 //   inputs before outputs: symbol aux<B>_in_<C> / aux<B>_out_<C> (B the 1-based
 //   bus, C the 1-based channel), named after the bus. Products without
 //   auxiliary buses therefore keep every port index and symbol.
+//   Last, for each processor-editable parameter (decision 0312) in declaration
+//   order, a control output reporting the value the processor set: symbol
+//   <parameter symbol>_out ('_' appended until unique), named "<name> (Out)".
+//   Products without such parameters keep every port index and symbol.
 // Fixed symbols (audio, events, latency, enabled, the auxiliary symbols and,
 // for products with auxiliary buses, the port-group symbols) win: a parameter key that is not a valid LV2 symbol or collides with one
 // becomes p<host ID> (then '_' is appended until unique).
@@ -253,6 +258,23 @@ inline std::vector<Port> portLayout(const RavetPluginEntryV1 &entry) {
         ports.push_back(std::move(port));
     }
     for (auto &port : auxiliary) ports.push_back(std::move(port));
+    std::vector<Port> reports;
+    for (const auto &port : ports) {
+        if (port.kind != PortKind::Parameter) continue;
+        RavetPluginParameterV1 parameter{};
+        if (entry.parameter(port.parameter, &parameter) != 0 || !(parameter.flags & RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE))
+            continue;
+        reports.push_back({PortKind::ParameterReport, 0, port.parameter, port.symbol + "_out", port.name + " (Out)"});
+    }
+    for (auto &report : reports) {
+        auto clash = [&](const std::string &symbol) {
+            if (taken(symbol)) return true;
+            for (const auto &other : reports) if (&other != &report && other.symbol == symbol) return true;
+            return false;
+        };
+        while (clash(report.symbol)) report.symbol += "_";
+        ports.push_back(report);
+    }
     return ports;
 }
 

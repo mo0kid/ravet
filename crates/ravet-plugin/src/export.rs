@@ -4,6 +4,11 @@ use crate::{
     Product, ResolvedProduct,
     state::{self, SavedState, StateError, StateHooks},
 };
+use ravet_foundation::{
+    AudioBuffer, Event, EventData, EventError, OutputEvents, ParameterId, ParameterRange,
+    PrepareError, ProcessBlock, ProcessConfig, ProcessError, ProcessStatus, Processor, Sample,
+    Tail,
+};
 use std::marker::PhantomData;
 use std::sync::{
     Arc,
@@ -198,11 +203,20 @@ impl StateHooks for FnHooks {
 ///
 /// The main thread writes values when the host sets them, when state loads and
 /// when the editor edits them, so saved state is always current. The audio thread
-/// writes values it receives as automation. A restore increments the generation,
-/// which tells the audio thread to resend every value to the processor.
+/// writes values it receives as automation, and values the processor sets
+/// itself ([`set_by_processor`](Self::set_by_processor)). A restore increments
+/// the generation, which tells the audio thread to resend every value to the
+/// processor.
+///
+/// Processor changes also mark their parameter, so that the export can report
+/// them to the host: [`take_processor_changes`](Self::take_processor_changes)
+/// clears and returns the marks. Marks coalesce, so the host learns the latest
+/// value of each changed parameter rather than every intermediate one.
 pub struct ParameterCache {
     values: Box<[AtomicU32]>,
     generation: AtomicU64,
+    /// One bit per parameter the processor changed since its last report.
+    processor_changes: Box<[AtomicU64]>,
 }
 
 impl ParameterCache {
@@ -215,6 +229,9 @@ impl ParameterCache {
                 .map(|value| AtomicU32::new(value.to_bits()))
                 .collect(),
             generation: AtomicU64::new(0),
+            processor_changes: (0..product.parameter_ids().len().div_ceil(64))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
         }
     }
     pub fn len(&self) -> usize {
@@ -243,10 +260,249 @@ impl ParameterCache {
         for (slot, value) in self.values.iter().zip(values) {
             slot.store(value.to_bits(), Ordering::Release);
         }
+        // Processor changes made before the restore are no longer current.
+        for word in self.processor_changes.iter() {
+            word.store(0, Ordering::Release);
+        }
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+    /// Store a canonical value the processor set itself and mark the
+    /// parameter for the next [`take_processor_changes`](Self::take_processor_changes).
+    /// Any thread; lock-free.
+    pub fn set_by_processor(&self, index: usize, value: f32) {
+        self.values[index].store(value.to_bits(), Ordering::Release);
+        self.mark_processor_change(index);
+    }
+    /// Mark a parameter as changed by the processor without changing its
+    /// value, for example to report it again after the host refused it.
+    pub fn mark_processor_change(&self, index: usize) {
+        self.processor_changes[index / 64].fetch_or(1 << (index % 64), Ordering::AcqRel);
+    }
+    /// Whether any processor change waits to be taken.
+    pub fn has_processor_changes(&self) -> bool {
+        self.processor_changes
+            .iter()
+            .any(|word| word.load(Ordering::Acquire) != 0)
+    }
+    /// Clear the marks of at most `limit` parameters the processor changed,
+    /// in declaration order, calling `report` with each index; read the value
+    /// with [`get`](Self::get). Marks beyond `limit` stay for the next call.
+    /// Returns the number reported. Any thread, lock-free and allocation-free;
+    /// concurrent callers each receive distinct parameters.
+    pub fn take_processor_changes(&self, limit: usize, mut report: impl FnMut(usize)) -> usize {
+        let mut taken = 0;
+        for (word_index, word) in self.processor_changes.iter().enumerate() {
+            if taken == limit {
+                break;
+            }
+            if word.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            let mut bits = word.swap(0, Ordering::AcqRel);
+            while bits != 0 {
+                if taken == limit {
+                    // Put back what this call cannot report.
+                    word.fetch_or(bits, Ordering::AcqRel);
+                    break;
+                }
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                report(word_index * 64 + bit);
+                taken += 1;
+            }
+        }
+        taken
+    }
+}
+
+/// Events the processor may add to its output beyond its note output
+/// capacity, for parameter values ([`set_parameter`]).
+pub const PARAMETER_OUTPUT_EVENTS: usize = 256;
+
+/// Set a parameter from inside [`Processor::process`]: push a
+/// `ParameterValue` event with the parameter's host ID and physical value at
+/// `frame_offset` to the block's output events.
+///
+/// Only [read-only](crate::Parameter::read_only) and
+/// [processor-editable](crate::Parameter::processor_editable) parameters can
+/// be set; every export clamps and snaps the value to the parameter's range,
+/// writes it to the parameter cache (so saved state and the editor follow)
+/// and reports it to the host ([decision 0312]). Events for other parameters
+/// are ignored. Products that declare such parameters always receive output
+/// events, with room for [`PARAMETER_OUTPUT_EVENTS`] beyond their note output.
+/// Real-time safe: the event goes to caller-owned storage.
+///
+/// Fails like [`OutputEvents::push`](ravet_foundation::OutputEvents::push):
+/// offsets must not decrease within a block, and a block without output events
+/// (a product with no such parameters and no note output) or a full one
+/// rejects the event.
+///
+/// [decision 0312]: https://github.com/mo0kid/ravet/blob/main/docs/decisions/0312-processor-parameter-output.md
+pub fn set_parameter<S: Sample>(
+    block: &mut ProcessBlock<'_, '_, '_, S>,
+    frame_offset: usize,
+    id: ParameterId,
+    value: f32,
+) -> Result<(), EventError> {
+    let Some(output) = block.output_events.as_mut() else {
+        return Err(EventError::TooMany {
+            count: 1,
+            maximum: 0,
+        });
+    };
+    output.push(Event {
+        frame_offset,
+        data: EventData::ParameterValue { id, value },
+    })
+}
+
+/// The innermost layer of every export's processor: takes the parameter
+/// values the product's processor sets ([`set_parameter`]) out of its output
+/// events and writes them to the shared [`ParameterCache`]
+/// ([`ParameterCache::set_by_processor`]).
+///
+/// Products without read-only or processor-editable parameters pass through
+/// unchanged. Otherwise the processor is prepared with
+/// [`PARAMETER_OUTPUT_EVENTS`] more output events than the export asked for,
+/// in scratch allocated by `prepare`. After each block that does not fault,
+/// global `ParameterValue` events for those parameters are clamped and
+/// snapped, and change the cache when the value differs; other parameter
+/// values and every `ParameterGesture` are dropped (exports make the host
+/// gestures themselves). The remaining events go to the export's output, in
+/// order; those beyond its capacity are dropped. Processing never allocates
+/// or locks.
+pub struct ParameterOutput<P> {
+    processor: P,
+    cache: Arc<ParameterCache>,
+    /// (host ID, declaration index, range) of each parameter the processor
+    /// may set, sorted by ID.
+    settable: Box<[(u32, usize, ParameterRange)]>,
+    generated: Vec<Event>,
+}
+
+impl<P> ParameterOutput<P> {
+    /// Wrap `processor`, writing its parameter values to `cache` (main thread).
+    pub fn new(processor: P, product: &ResolvedProduct<'_>, cache: Arc<ParameterCache>) -> Self {
+        let mut settable: Vec<_> = product
+            .product()
+            .parameters()
+            .iter()
+            .zip(product.parameter_ids())
+            .enumerate()
+            .filter(|(_, (parameter, _))| parameter.is_processor_output())
+            .map(|(index, (parameter, id))| (id.0, index, parameter.range()))
+            .collect();
+        settable.sort_unstable_by_key(|(id, _, _)| *id);
+        Self {
+            processor,
+            cache,
+            settable: settable.into_boxed_slice(),
+            generated: Vec::new(),
+        }
+    }
+    pub fn processor(&self) -> &P {
+        &self.processor
+    }
+    pub fn processor_mut(&mut self) -> &mut P {
+        &mut self.processor
+    }
+    /// Apply one generated parameter value to the cache.
+    fn apply(&self, id: ParameterId, value: f32) {
+        let Ok(position) = self
+            .settable
+            .binary_search_by_key(&id.0, |(candidate, _, _)| *candidate)
+        else {
+            return;
+        };
+        let (_, index, range) = self.settable[position];
+        if let Some(value) = range.canonicalize(value)
+            && self.cache.get(index).to_bits() != value.to_bits()
+        {
+            self.cache.set_by_processor(index, value);
+        }
+    }
+}
+
+impl<S: Sample, P: Processor<S>> Processor<S> for ParameterOutput<P> {
+    fn prepare(&mut self, config: ProcessConfig) -> Result<(), PrepareError> {
+        if self.settable.is_empty() {
+            return self.processor.prepare(config);
+        }
+        let capacity = config.maximum_output_events() + PARAMETER_OUTPUT_EVENTS;
+        let empty = Event {
+            frame_offset: 0,
+            data: EventData::ParameterValue {
+                id: ParameterId(0),
+                value: 0.0,
+            },
+        };
+        self.generated = vec![empty; capacity];
+        self.processor.prepare(config.with_output_events(capacity))
+    }
+    fn start_audio(&mut self) -> Result<(), ProcessError> {
+        self.processor.start_audio()
+    }
+    fn stop_audio(&mut self) {
+        self.processor.stop_audio();
+    }
+    fn process(&mut self, block: &mut ProcessBlock<'_, '_, '_, S>) -> ProcessStatus {
+        if self.settable.is_empty() {
+            return self.processor.process(block);
+        }
+        let frames = block.audio.frames();
+        // A buffer without channels or frames always validates; matching keeps
+        // the audio path free of panics.
+        let Ok(empty) = AudioBuffer::separate(&[], &mut [], 0) else {
+            block.clear_outputs();
+            return ProcessStatus::Fault(ProcessError::LayoutMismatch);
+        };
+        let audio = std::mem::replace(&mut block.audio, empty);
+        let mut generated = std::mem::take(&mut self.generated);
+        let mut inner = ProcessBlock {
+            audio,
+            auxiliary: block.auxiliary.take(),
+            output_events: Some(OutputEvents::new(&mut generated, frames)),
+            events: block.events,
+            transport: block.transport,
+        };
+        let status = self.processor.process(&mut inner);
+        block.audio = inner.audio;
+        block.auxiliary = inner.auxiliary;
+        let count = inner.output_events.map_or(0, |output| output.len());
+        if !matches!(status, ProcessStatus::Fault(_)) {
+            for event in &generated[..count] {
+                match event.data {
+                    EventData::ParameterValue { id, value } => self.apply(id, value),
+                    EventData::ParameterGesture { .. } => {}
+                    _ => {
+                        if let Some(caller) = block.output_events.as_mut() {
+                            // Same frames and order; only capacity can refuse.
+                            let _ = caller.push(*event);
+                        }
+                    }
+                }
+            }
+        }
+        self.generated = generated;
+        status
+    }
+    fn reset(&mut self) {
+        self.processor.reset();
+    }
+    fn try_reset(&mut self) -> Result<(), ProcessError> {
+        self.processor.try_reset()
+    }
+    fn deactivate(&mut self) {
+        self.processor.deactivate();
+    }
+    fn latency_samples(&self) -> u32 {
+        self.processor.latency_samples()
+    }
+    fn tail(&self) -> Tail {
+        self.processor.tail()
     }
 }
 

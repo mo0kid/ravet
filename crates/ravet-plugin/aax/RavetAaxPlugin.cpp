@@ -512,6 +512,31 @@ void Parameters::reportEdits() {
     }
 }
 
+// Editable parameters the processor changed (decision 0312) become a complete
+// automation gesture: SetParameterNormalizedValue posts touch, set and release
+// (AAX_CParameter::SetValue). Read-only ones follow the cache in wake(), like
+// meters.
+void Parameters::reportProcessorChanges() {
+    if (!owner_->instance) return;
+    std::array<RavetPluginEditV1, 64> changes{};
+    for (;;) {
+        const uint32_t count = std::min(
+            ravet_plugin_take_parameter_changes(table_, owner_->instance, changes.data(), uint32_t(changes.size())),
+            uint32_t(changes.size()));
+        for (uint32_t i = 0; i < count; ++i) {
+            const RavetPluginEditV1 &change = changes[i];
+            if (change.index >= ids_.size() || ids_[change.index].empty()) continue;
+            RavetPluginParameterV1 info{};
+            double normalized = 0.;
+            if (table_->parameter(change.index, &info) != 0 || (info.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY) ||
+                table_->normalize(change.index, change.value, &normalized) != 0)
+                continue;
+            SetParameterNormalizedValue(ids_[change.index].c_str(), normalized);
+        }
+        if (count < changes.size()) break;
+    }
+}
+
 void Parameters::reportLatency() {
     if (!prepared_) return;
     if (table_->latency_changed(owner_->instance))
@@ -544,6 +569,7 @@ AAX_Result Parameters::TimerWakeup() {
 
 AAX_Result Parameters::wake() {
     reportEdits();
+    reportProcessorChanges();
     reportLatency();
     // Read-only parameters (meters and similar) follow the table.
     for (uint32_t index = 0; index < ids_.size(); ++index) {

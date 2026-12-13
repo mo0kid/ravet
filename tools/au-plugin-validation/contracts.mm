@@ -342,6 +342,55 @@ static void midi2Contracts(AudioComponent component, uint32_t (*umps)(RavetNativ
     okay(AudioUnitUninitialize(unit), "midi2 uninitialize after event lists");
     okay(AudioComponentInstanceDispose(unit), "midi2 dispose");
 }
+// Decision 0312: a gain of 1.75 makes the mock processor set .5 itself. The
+// host reads the new value at once, and listeners hear one complete gesture
+// on the next editor timer tick.
+struct Recorded { std::vector<std::pair<AudioUnitEventType, AudioUnitParameterValue>> events; };
+static void recordEvent(void *data, void *, const AudioUnitEvent *e, UInt64, AudioUnitParameterValue value) {
+    static_cast<Recorded *>(data)->events.push_back({e->mEventType, value});
+}
+static void processorChangeContracts(AudioComponent component) {
+    AudioUnit unit = nullptr; okay(AudioComponentInstanceNew(component, &unit), "processor change create");
+    AudioStreamBasicDescription format{}; format.mSampleRate = 48000.; format.mFormatID = kAudioFormatLinearPCM;
+    format.mFormatFlags = UInt32(kAudioFormatFlagsNativeFloatPacked) | UInt32(kAudioFormatFlagIsNonInterleaved);
+    format.mBytesPerPacket = format.mBytesPerFrame = 4; format.mFramesPerPacket = 1; format.mChannelsPerFrame = 2; format.mBitsPerChannel = 32;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format)), "processor change input");
+    AURenderCallbackStruct callback{input, nullptr};
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback)), "processor change callback");
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, sizeof(format)), "processor change output");
+    UInt32 maximum = 64;
+    okay(AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maximum, sizeof(maximum)), "processor change frames");
+    okay(AudioUnitInitialize(unit), "processor change prepare");
+    Recorded recorded; AUEventListenerRef listener = nullptr;
+    okay(AUEventListenerCreate(recordEvent, &recorded, CFRunLoopGetMain(), kCFRunLoopDefaultMode, 0, 0, &listener), "processor change listener");
+    for (const auto kind : {kAudioUnitEvent_BeginParameterChangeGesture, kAudioUnitEvent_ParameterValueChange, kAudioUnitEvent_EndParameterChangeGesture}) {
+        AudioUnitEvent e{}; e.mEventType = kind; e.mArgument.mParameter = {unit, 101, kAudioUnitScope_Global, 0};
+        okay(AUEventListenerAddEventType(listener, &recorded, &e), "processor change subscription");
+    }
+    std::array<float, 64> left{}, right{};
+    struct Buffers { UInt32 count; AudioBuffer buffers[2]; } buffers{2, {{1, 256, left.data()}, {1, 256, right.data()}}};
+    AudioTimeStamp time{}; time.mFlags = kAudioTimeStampSampleTimeValid;
+    auto render = [&] {
+        AudioUnitRenderActionFlags flags = 0;
+        okay(AudioUnitRender(unit, &flags, &time, 0, 64, reinterpret_cast<AudioBufferList *>(&buffers)), "processor change render");
+        time.mSampleTime += 64;
+    };
+    // Automation at frame 1 of the next render reaches the processor as an event.
+    okay(AudioUnitSetParameter(unit, 101, kAudioUnitScope_Global, 0, 1.75f, 1), "one-shot gain");
+    render();
+    AudioUnitParameterValue value = 0;
+    okay(AudioUnitGetParameter(unit, 101, kAudioUnitScope_Global, 0, &value), "processor value");
+    require(value == .5f, "the host reads the processor's value at once");
+    pump(.15);
+    require(recorded.events.size() == 3 && recorded.events[0].first == kAudioUnitEvent_BeginParameterChangeGesture &&
+        recorded.events[1].first == kAudioUnitEvent_ParameterValueChange && recorded.events[1].second == .5f &&
+        recorded.events[2].first == kAudioUnitEvent_EndParameterChangeGesture, "one complete processor gesture reaches listeners");
+    render(); pump(.1);
+    require(recorded.events.size() == 3, "a change is reported once");
+    okay(AUListenerDispose(listener), "processor change listener teardown");
+    okay(AudioUnitUninitialize(unit), "processor change stop"); okay(AudioComponentInstanceDispose(unit), "processor change dispose");
+    std::cout << "PASS processor parameter change: cached value, one complete listener gesture\n";
+}
 int main(int argc, char **argv) {
     @autoreleasepool { try {
         require(argc == 2 || argc == 3, "usage: contracts component-path [real]");
@@ -653,6 +702,7 @@ int main(int argc, char **argv) {
             require(counts[0] == 0 && counts[1] == 3 && counts[2] == 3 && counts[4] == 0 && counts[5] > 0,
                 "balanced view/instance lifetime, main-thread table calls and transported host context");
             const auto idles = counts[3]; pump(.1); stats(counts); require(counts[3] == idles, "no retired editor timer calls");
+            if (description.componentSubType == 0x52765431) processorChangeContracts(component);
             if (description.componentSubType == 0x52765331) sidechainContracts(component, stats);
             if (description.componentSubType == 0x52764331 || description.componentSubType == 0x52764e31)
                 inputlessContracts(component, stats, true);

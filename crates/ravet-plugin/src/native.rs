@@ -55,6 +55,11 @@
 //!   ([`Editor`](crate::Editor)); adapters fit host sizes with the header's
 //!   `ravet_plugin_editor_constrain`, the same rule as
 //!   [`Editor::constrain`](crate::Editor::constrain).
+//! - **Processor parameter changes.** Values the processor sets for read-only
+//!   and processor-editable parameters ([`crate::set_parameter`]) go straight
+//!   to the cache during `process`; `take_parameter_changes` returns each
+//!   changed parameter once, with its latest value, for the adapter to report
+//!   to the host (decision 0312).
 //!
 //! The processor's zero-frame synchronization blocks discard any events the
 //! processor generates in them.
@@ -112,6 +117,8 @@ pub mod parameter_flags {
     pub const READ_ONLY: u32 = 4;
     pub const HIDDEN: u32 = 8;
     pub const STEPPED: u32 = 16;
+    /// The processor may change the parameter itself (decision 0312).
+    pub const PROCESSOR_EDITABLE: u32 = 32;
 }
 /// `RavetPluginEditKindV1`.
 pub mod edit_kind {
@@ -381,6 +388,10 @@ pub struct RavetPluginEntryV1 {
     pub value_names: *const RavetPluginValueNamesV1,
     /// Editor size limits; added in 0.2.0, after `value_names`. Never null.
     pub editor_size: *const RavetPluginEditorSizeV1,
+    /// Parameters the processor changed (decision 0312); added in 0.2.0,
+    /// after `editor_size`.
+    pub take_parameter_changes:
+        unsafe extern "C" fn(*mut c_void, *mut RavetPluginEditV1, u32) -> u32,
 }
 
 /// `RavetPluginPrecisionV1`: the product's internal processing precision.
@@ -746,6 +757,9 @@ impl NativeStatics {
                 if parameter.is_hidden() {
                     flags |= parameter_flags::HIDDEN;
                 }
+                if parameter.is_processor_editable() {
+                    flags |= parameter_flags::PROCESSOR_EDITABLE;
+                }
                 if range.intervals().is_some() {
                     flags |= parameter_flags::STEPPED;
                 }
@@ -990,7 +1004,8 @@ pub fn entry<H: NativeExport>() -> *const RavetPluginEntryV1 {
 /// State shared by every thread of one instance (and its editor).
 struct Shared {
     statics: &'static NativeStatics,
-    parameters: ParameterCache,
+    /// Shared with the processor's [`crate::ParameterOutput`] layer.
+    parameters: Arc<ParameterCache>,
     edits: EditQueue,
     /// One bit per parameter whose cached value the processor has not received.
     dirty: Box<[AtomicU64]>,
@@ -1171,6 +1186,7 @@ impl<H: NativeExport> Table<H> {
         legacy_state: ptr::null(),
         value_names: ptr::null(),
         editor_size: ptr::null(),
+        take_parameter_changes: Self::take_parameter_changes,
     };
 
     /// Run a static (instance-free) function, returning 2 on panic.
@@ -1338,16 +1354,18 @@ impl<H: NativeExport> Table<H> {
             };
             let product = &statics.product;
             let product_instance = Plugin::<H>::create_instance();
+            let parameters = Arc::new(ParameterCache::new(product));
             let Some(processor) = wrap(
                 product_instance.processor(),
                 product,
                 crate::notes::NoteOutput::Midi1,
+                parameters.clone(),
             ) else {
                 return ptr::null_mut();
             };
             let shared = Arc::new(Shared {
                 statics,
-                parameters: ParameterCache::new(product),
+                parameters,
                 edits: EditQueue::new(),
                 dirty: (0..product.parameter_ids().len().div_ceil(64))
                     .map(|_| AtomicU64::new(0))
@@ -1618,6 +1636,7 @@ impl<H: NativeExport> Table<H> {
                     owner.product.processor(),
                     shared.product(),
                     audio.note_output,
+                    shared.parameters.clone(),
                 );
             }
             let Some(processor) = &mut audio.processor else {
@@ -2118,6 +2137,31 @@ impl<H: NativeExport> Table<H> {
                 written += 1;
             }
             written
+        })
+    }
+
+    unsafe extern "C" fn take_parameter_changes(
+        instance: *mut c_void,
+        changes: *mut RavetPluginEditV1,
+        capacity: u32,
+    ) -> u32 {
+        Self::guard(instance, 0, 0, |owner| {
+            if changes.is_null() || !aligned(changes) {
+                return 0;
+            }
+            let parameters = &owner.shared.parameters;
+            let mut written = 0;
+            parameters.take_processor_changes(capacity as usize, |index| {
+                let record = RavetPluginEditV1 {
+                    kind: edit_kind::VALUE,
+                    index: index as u32,
+                    value: f64::from(parameters.get(index)),
+                };
+                // SAFETY: the caller provides `capacity` records, and at most
+                // `capacity` are taken.
+                unsafe { changes.add(written).write(record) };
+                written += 1;
+            }) as u32
         })
     }
 

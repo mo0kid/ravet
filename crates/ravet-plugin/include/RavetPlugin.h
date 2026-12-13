@@ -157,9 +157,13 @@ enum RavetPluginCategoryV1 {
 enum RavetPluginParameterFlagsV1 {
     RAVET_PLUGIN_PARAMETER_AUTOMATABLE = 1,
     RAVET_PLUGIN_PARAMETER_BYPASS = 2,
+    /* Set by the processor only (meters, status); hosts cannot change it. */
     RAVET_PLUGIN_PARAMETER_READ_ONLY = 4,
     RAVET_PLUGIN_PARAMETER_HIDDEN = 8,
-    RAVET_PLUGIN_PARAMETER_STEPPED = 16
+    RAVET_PLUGIN_PARAMETER_STEPPED = 16,
+    /* 0.2.0: an ordinary (writable) parameter that the processor may also
+       change itself; see take_parameter_changes. Earlier tables never set it. */
+    RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE = 32
 };
 
 /* One supported main-bus layout: channel counts of the main input and output. */
@@ -297,6 +301,8 @@ typedef struct RavetPluginEntryV1 {
        total reach the processor; changes that do not fit wait for the next
        block), applies the product's automation and bypass policies, and
        flushes denormals. Output events: notes/MIDI the product generates.
+       Parameter values the processor sets are not output events: they go to
+       the cache (see take_parameter_changes).
        process returns the RavetNativeProcessorEntryV1 codes and fills result. */
     int32_t (*prepare)(void *instance, const RavetNativeProcessorConfigV1 *config);
     int32_t (*process)(void *instance, const RavetNativeProcessorBusV1 *buses, uint32_t bus_count,
@@ -406,6 +412,25 @@ typedef struct RavetPluginEntryV1 {
        then. Earlier tables accept one to four times the editor size, without
        an aspect ratio. Read through ravet_plugin_editor_constrain. */
     const RavetPluginEditorSizeV1 *editor_size;
+    /* ---- Processor parameter changes (0.2.0, decision 0312) ----
+       Present when RAVET_PLUGIN_ENTRY_HAS(entry, take_parameter_changes);
+       never NULL then. Earlier tables report no processor changes.
+       During process the processor may set READ_ONLY and PROCESSOR_EDITABLE
+       parameters. The table writes such a value (clamped and snapped) to the
+       cache at once, so get_value, saved state and the editor follow, and
+       marks the parameter. take_parameter_changes clears the marks of at most
+       capacity parameters, in index order, and writes one record each:
+       kind RAVET_PLUGIN_EDIT_VALUE, the index and the current physical value.
+       Changes coalesce: a parameter changed several times since the last
+       call appears once, with its latest value. Unread marks stay. Any
+       thread, lock-free and allocation-free (callable on AUDIO right after
+       process); each mark goes to exactly one caller. A load_state clears
+       the marks.
+       Adapters report a PROCESSOR_EDITABLE change to the host as a complete
+       gesture (begin, value, end), like an editor edit, and a READ_ONLY one
+       as a value only. The values are already in the cache: do not pass them
+       to set_value. */
+    uint32_t (*take_parameter_changes)(void *instance, RavetPluginEditV1 *changes, uint32_t capacity);
 } RavetPluginEntryV1;
 
 /* Whether a table of byte_size has the member `field` (a function or pointer). */
@@ -490,6 +515,14 @@ static inline void ravet_plugin_editor_constrain(const RavetPluginEntryV1 *entry
     chosen = chosen < lower ? lower : chosen > upper ? upper : chosen;
     *width = (uint32_t)chosen;
     *height = (uint32_t)((2 * chosen * h + w) / (2 * w));
+}
+
+/* Take processor parameter changes (take_parameter_changes); 0 for tables
+   without the field. */
+static inline uint32_t ravet_plugin_take_parameter_changes(const RavetPluginEntryV1 *entry, void *instance,
+                                                           RavetPluginEditV1 *changes, uint32_t capacity) {
+    return RAVET_PLUGIN_ENTRY_HAS(entry, take_parameter_changes) && entry->take_parameter_changes
+        ? entry->take_parameter_changes(instance, changes, capacity) : 0;
 }
 
 /* The smallest valid table: version 1 as built before 0.2.0, ending at

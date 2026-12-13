@@ -92,7 +92,10 @@ add_library(ravet_lv2_mock_stems SHARED mock/mock_plugin.cpp)
 target_compile_definitions(ravet_lv2_mock_stems PRIVATE RAVET_MOCK_AUXILIARY=2)
 add_library(ravet_lv2_mock_stems44 SHARED mock/mock_plugin.cpp)
 target_compile_definitions(ravet_lv2_mock_stems44 PRIVATE RAVET_MOCK_AUXILIARY=2 RAVET_MOCK_STEM_COUNT=44)
-foreach(target ravet_lv2_mock ravet_lv2_mock_aux ravet_lv2_mock_stems ravet_lv2_mock_stems44)
+# A processor-editable mode that the processor changes itself (decision 0312).
+add_library(ravet_lv2_mock_edits SHARED mock/mock_plugin.cpp)
+target_compile_definitions(ravet_lv2_mock_edits PRIVATE RAVET_MOCK_PROCESSOR_EDITS=1)
+foreach(target ravet_lv2_mock ravet_lv2_mock_aux ravet_lv2_mock_stems ravet_lv2_mock_stems44 ravet_lv2_mock_edits)
     target_include_directories(${target} PRIVATE ${ravet_include})
     set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX "${ravet_lv2_suffix}")
 endforeach()
@@ -141,6 +144,7 @@ ravet_lv2_bundle(ravet_lv2_mock "$<TARGET_FILE:ravet_lv2_mock>" ravet_lv2_mock O
 ravet_lv2_bundle(ravet_lv2_mock_aux "$<TARGET_FILE:ravet_lv2_mock_aux>" ravet_lv2_mock_aux ON)
 ravet_lv2_bundle(ravet_lv2_mock_stems "$<TARGET_FILE:ravet_lv2_mock_stems>" ravet_lv2_mock_stems ON)
 ravet_lv2_bundle(ravet_lv2_mock_stems44 "$<TARGET_FILE:ravet_lv2_mock_stems44>" ravet_lv2_mock_stems44 ON)
+ravet_lv2_bundle(ravet_lv2_mock_edits "$<TARGET_FILE:ravet_lv2_mock_edits>" ravet_lv2_mock_edits ON)
 
 enable_testing()
 foreach(mock ravet_lv2_mock ravet_lv2_mock_aux)
@@ -154,6 +158,9 @@ foreach(mock ravet_lv2_mock_stems ravet_lv2_mock_stems44)
              COMMAND ravet_lv2_contracts "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2"
                      "ravet_lv2${ravet_lv2_suffix}" "ravet_lv2_ui${ravet_lv2_suffix}")
 endforeach()
+add_test(NAME ravet_lv2_mock_edits_contracts
+         COMMAND ravet_lv2_contracts "${CMAKE_BINARY_DIR}/bundles/ravet_lv2_mock_edits.lv2"
+                 "ravet_lv2${ravet_lv2_suffix}" "ravet_lv2_ui${ravet_lv2_suffix}" --edits)
 # Products without auxiliary buses keep their Turtle byte for byte: the plain
 # mock's plugin.ttl must equal the golden copy (generated before auxiliary-bus
 # support; only the platform's UI class is substituted).
@@ -181,7 +188,7 @@ if(RAVET_LV2_LILV AND LILV_FOUND)
         add_test(NAME ${mock}_lilv
                  COMMAND ravet_lv2_lilv_host "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2" --mock)
     endforeach()
-    foreach(mock ravet_lv2_mock_stems ravet_lv2_mock_stems44)
+    foreach(mock ravet_lv2_mock_stems ravet_lv2_mock_stems44 ravet_lv2_mock_edits)
         add_test(NAME ${mock}_lilv
                  COMMAND ravet_lv2_lilv_host "${CMAKE_BINARY_DIR}/bundles/${mock}.lv2")
     endforeach()

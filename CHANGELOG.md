@@ -61,6 +61,19 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   pinned metadata (`scripts/generate-winmidi-bindings.py`). Prototype: runs in
   a Windows 11 24H2 VM only. See [MIDI](docs/midi.md#windows-midi-services-windows)
   and [decision 0315](docs/decisions/0315-windows-midi-services.md).
+- Processors can set parameters themselves, and every export reports the
+  change to the host. Mark a parameter `Parameter::processor_editable()` (or
+  use a read-only one) and call `ravet_plugin::set_parameter` from `process`:
+  the value goes to the parameter cache, so state and the editor follow, and
+  hosts receive it as a complete edit gesture (a value for read-only
+  parameters) — CLAP output events, VST3 output parameter changes and
+  controller edits, AUv2 listener gestures, AUv3 tree automation events, AAX
+  `SetParameterNormalizedValue`, and an LV2 control output `<symbol>_out`.
+  The native table adds `take_parameter_changes` (a compatible tail field,
+  read with `ravet_plugin_take_parameter_changes`) and
+  `RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE`. See
+  [plug-in export](docs/plugin-export.md#parameters-the-processor-changes) and
+  [decision 0312](docs/decisions/0312-processor-parameter-output.md).
 - Products replacing an earlier version built with another framework keep
   its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved
   state: `legacy_au_state_key`, `legacy_aax_state_chunk` and

@@ -59,6 +59,28 @@ struct Life : std::enable_shared_from_this<Life> {
             AUEventListenerNotify(nullptr, nullptr, &event);
         }
     }
+    // Parameters the processor changed (decision 0312): listeners hear a
+    // complete gesture for editable parameters and a value change for
+    // read-only ones. The values are already in the cache, which
+    // GetParameter reads.
+    void processorChanges() {
+        std::array<RavetPluginEditV1, 64> changes{};
+        for (;;) {
+            const auto count = std::min(ravet_plugin_take_parameter_changes(entry, instance, changes.data(), uint32_t(changes.size())),
+                                        uint32_t(changes.size()));
+            for (uint32_t i = 0; i < count; ++i) {
+                RavetPluginParameterV1 p{};
+                if (changes[i].index >= entry->product->parameter_count || entry->parameter(changes[i].index, &p)) continue;
+                AudioUnitEvent event{};
+                event.mArgument.mParameter = {unit, p.id, kAudioUnitScope_Global, 0};
+                const bool gesture = !(p.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY);
+                if (gesture) { event.mEventType = kAudioUnitEvent_BeginParameterChangeGesture; AUEventListenerNotify(nullptr, nullptr, &event); }
+                event.mEventType = kAudioUnitEvent_ParameterValueChange; AUEventListenerNotify(nullptr, nullptr, &event);
+                if (gesture) { event.mEventType = kAudioUnitEvent_EndParameterChangeGesture; AUEventListenerNotify(nullptr, nullptr, &event); }
+            }
+            if (count < changes.size()) break;
+        }
+    }
     void closeEditor() {
         if (editorOpen) { editorOpen = false; entry->editor_close(instance); edits(); }
     }
@@ -926,6 +948,7 @@ private:
     void poll() {
         if (life_->editorOpen) entry_.editor_idle(life_->instance);
         life_->edits();
+        life_->processorChanges();
         if (timingChanged_.exchange(false, std::memory_order_acquire)) {
             this->PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
             this->PropertyChanged(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);

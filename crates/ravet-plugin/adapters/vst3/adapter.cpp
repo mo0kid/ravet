@@ -368,10 +368,10 @@ bool save(Instance& instance, IBStream* stream) {
     }
     return true;
 }
-bool sendValue(ComponentBase& sender, uint32_t index, double value) {
+bool sendValue(ComponentBase& sender, uint32_t index, double value, const char* id = "RAVET.Value") {
     auto message = owned(sender.allocateMessage());
     if (!message) return false;
-    message->setMessageID("RAVET.Value");
+    message->setMessageID(id);
     message->getAttributes()->setInt("index", index);
     message->getAttributes()->setFloat("value", value);
     return sender.sendMessage(message) == kResultOk;
@@ -624,6 +624,7 @@ public:
         refreshTiming();
         if (changed) latencyPending.store(true, std::memory_order_release);
         if (!deliverOutput(data, result.event_count)) return kResultFalse;
+        reportProcessorChanges(data);
         if (layout.outputs && data.numOutputs && data.outputs) data.outputs[0].silenceFlags = result.status == 1
             ? channelMask(layout.outputs) : 0;
         for (uint32_t i = 0; i < auxiliaryCount; ++i) if (mapped[i] >= 0)
@@ -825,10 +826,43 @@ private:
         for (uint32_t i = 0; i < hostCount; ++i) if (data.outputEvents->addEvent(hostOutput[i]) != kResultOk) return false;
         return true;
     }
+    // AUDIO. Parameters the processor changed (decision 0312) become output
+    // parameter changes at the block's last frame, which hosts pass to the
+    // controller; editable ones are also flagged for idle(), which asks the
+    // controller to perform them as edits the host records.
+    void reportProcessorChanges(ProcessData& data) {
+        std::array<RavetPluginEditV1, 64> changes{};
+        const int32 offset = data.numSamples > 0 ? data.numSamples - 1 : 0;
+        for (;;) {
+            const uint32_t count = ravet_plugin_take_parameter_changes(instance.api, instance.handle, changes.data(),
+                                                                       uint32_t(changes.size()));
+            for (uint32_t i = 0; i < count && i < changes.size(); ++i) {
+                const auto& change = changes[i];
+                RavetPluginParameterV1 meta{}; double normalized = 0.;
+                if (change.index >= instance.api->product->parameter_count || instance.api->parameter(change.index, &meta) ||
+                    instance.api->normalize(change.index, change.value, &normalized)) continue;
+                if (data.outputParameterChanges) {
+                    int32 queueIndex = 0, pointIndex = 0;
+                    if (auto* queue = data.outputParameterChanges->addParameterData(meta.id, queueIndex))
+                        queue->addPoint(offset, normalized, pointIndex);
+                }
+                if (!(meta.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY))
+                    processorEdits[change.index].store(true, std::memory_order_release);
+            }
+            if (count < changes.size()) break;
+        }
+    }
     void idle() {
         IPtr<Component> keepAlive(this);
         if (!getPeer()) return;
         if (latencyPending.exchange(false, std::memory_order_acq_rel)) sendMessageID("RAVET.Latency");
+        // Processor edits first, so the value reflection below skips them.
+        for (uint32_t i = 0; i < instance.api->product->parameter_count; ++i) {
+            if (!processorEdits[i].exchange(false, std::memory_order_acq_rel)) continue;
+            auto value = instance.api->get_value(instance.handle, i);
+            if (sendValue(*this, i, value, "RAVET.Edit")) reflected[i] = value;
+            else processorEdits[i].store(true, std::memory_order_release);
+        }
         for (uint32_t i = 0; i < instance.api->product->parameter_count; ++i) {
             auto value = instance.api->get_value(instance.handle, i);
             if (value != reflected[i] && sendValue(*this, i, value)) reflected[i] = value;
@@ -851,6 +885,8 @@ private:
     std::atomic<uint32_t> latency{0}, tail{0};
     std::atomic<bool> latencyPending{false};
     std::array<double, capacity> reflected{};
+    // Editable parameters the processor changed, set on AUDIO, sent on MAIN.
+    std::array<std::atomic<bool>, capacity> processorEdits{};
     std::array<RavetNativeEventV1, capacity> input{}, output{};
     std::array<Event, capacity> hostOutput{};
     // SysEx: host messages split into records, product records reassembled.
@@ -1116,14 +1152,19 @@ public:
         if (!std::strcmp(message->getMessageID(), "RAVET.Latency")) {
             return componentHandler ? componentHandler->restartComponent(kLatencyChanged) : kResultFalse;
         }
-        if (!std::strcmp(message->getMessageID(), "RAVET.Value")) {
+        const bool edit = !std::strcmp(message->getMessageID(), "RAVET.Edit");
+        if (edit || !std::strcmp(message->getMessageID(), "RAVET.Value")) {
             int64 index = -1; double physical = 0.; auto a = message->getAttributes();
             auto& instance = life->instance;
             if (a->getInt("index", index) != kResultOk || a->getFloat("value", physical) != kResultOk || index < 0 ||
                 index >= instance.api->product->parameter_count || instance.api->set_value(instance.handle, uint32_t(index), physical)) return kResultFalse;
             RavetPluginParameterV1 meta{}; double value = 0.; instance.api->parameter(uint32_t(index), &meta);
             instance.api->normalize(uint32_t(index), physical, &value);
-            EditController::setParamNormalized(meta.id, value); return kResultOk;
+            EditController::setParamNormalized(meta.id, value);
+            // A processor edit (decision 0312): a complete gesture the host
+            // records. The component already has the value, so it is not sent back.
+            if (edit && life->alive) { beginEdit(meta.id); performEdit(meta.id, value); endEdit(meta.id); }
+            return kResultOk;
         }
         return EditController::notify(message);
     }

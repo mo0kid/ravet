@@ -190,7 +190,7 @@ where
         let product = P::PRODUCT
             .resolve()
             .map_err(|_| PluginError::Message("invalid RAVET product description"))?;
-        let parameters = ParameterCache::new(&product);
+        let parameters = Arc::new(ParameterCache::new(&product));
         let instance = P::create_instance();
         Ok(ClapShared {
             product,
@@ -236,7 +236,8 @@ pub struct ClapShared {
     product: ResolvedProduct<'static>,
     /// Precision flags of every audio port.
     port_flags: AudioPortFlags,
-    parameters: ParameterCache,
+    /// Shared with the processor's [`crate::ParameterOutput`] layer.
+    parameters: Arc<ParameterCache>,
     hooks: FnHooks,
     /// Editor edits waiting to be delivered to the host and processor.
     edits: EditQueue,
@@ -324,6 +325,40 @@ impl ClapShared {
             }
             self.edits.pop();
         }
+    }
+    /// Report parameters the processor changed (decision 0312) at `time`:
+    /// a value event for read-only parameters, and a complete gesture (begin,
+    /// value, end) for processor-editable ones. A change the host's queue
+    /// refuses is reported again next time.
+    fn report_processor_changes(&self, output: &mut OutputEvents, time: u32) {
+        let parameters = self.product.product().parameters();
+        let mut refused = false;
+        self.parameters.take_processor_changes(usize::MAX, |index| {
+            if refused {
+                self.parameters.mark_processor_change(index);
+                return;
+            }
+            let id = ClapId::new(self.product.parameter_ids()[index].0);
+            let value = f64::from(self.parameters.get(index));
+            let gesture = !parameters[index].is_read_only();
+            if gesture
+                && output
+                    .try_push(ParamGestureBeginEvent::new(time, id))
+                    .is_err()
+            {
+                refused = true;
+            } else {
+                refused = output
+                    .try_push(ParamValueEvent::new(time, id, Pckn::match_all(), value))
+                    .is_err();
+                if gesture {
+                    let _ = output.try_push(ParamGestureEndEvent::new(time, id));
+                }
+            }
+            if refused {
+                self.parameters.mark_processor_change(index);
+            }
+        });
     }
     fn index(&self, id: ClapId) -> Option<usize> {
         self.product
@@ -704,6 +739,8 @@ impl PluginMainThreadParams for ClapMain<'_> {
         // Inactive: editor values are already cached; report them to the host.
         let mut ignored = EventBuffer::new();
         self.shared.deliver_edits(output, &mut ignored, usize::MAX);
+        // Processor changes from before deactivation that were not yet reported.
+        self.shared.report_processor_changes(output, 0);
         // Store host values; activation sends the whole cache to the processor.
         for event in input {
             if let Some((index, value)) =
@@ -899,6 +936,7 @@ where
             processors.processor(),
             &shared.product,
             crate::notes::NoteOutput::Native,
+            shared.parameters.clone(),
         )
         .ok_or(PluginError::Message("denormal flushing is unavailable"))?;
         let note_port = product.notes().input.then_some(0);
@@ -979,6 +1017,10 @@ where
                 events.output,
             ),
         };
+        // After the processor's own events, at the block's last frame, so the
+        // output stays in time order.
+        self.shared
+            .report_processor_changes(events.output, audio.frames_count().saturating_sub(1));
         self.after_processing(result.as_ref().is_ok_and(|r| r.delivery.reason.is_none()));
         Ok(ProcessStatus::Continue)
     }
@@ -1007,6 +1049,7 @@ where
         self.shared.deliver_edits(output, &mut self.events, room);
         self.canonicalize(input);
         let result = self.bridge.flush(&self.events.as_input(), output);
+        self.shared.report_processor_changes(output, 0);
         self.after_processing(result.as_ref().is_ok_and(|r| r.delivery.reason.is_none()));
     }
 }
