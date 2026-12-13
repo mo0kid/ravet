@@ -38,6 +38,7 @@ members = [
     "examples/tutorials",
     "tools/clap-smoke",
     "tools/auv3-plugin-validation/f64-product",
+    "tools/reaper-validation/host-fixture",
     "tools/editor-smoke",
     "crates/ravet-device",
     "crates/ravet-runtime",

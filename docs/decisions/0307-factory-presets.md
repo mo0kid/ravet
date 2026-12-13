@@ -83,3 +83,18 @@ in Turtle with port values and state, and AAX reads `.tfx` files.
 - AUv2 saved state now names the present preset; it always named the product
   before (an adapter bug the new contracts found).
 - No host or DAW has listed or loaded these presets yet.
+
+## Amendment: VST3 program values (13 December 2026)
+
+The program-change parameter converted values with
+`round(value × (count − 1))`. REAPER 7.82's preset menu writes
+`index / count`, so its third of three programs (2/3) rounded to the second.
+The adapter now uses the VST 3 SDK's discrete conversion,
+`min(stepCount, value × (stepCount + 1))` (with a 1e-6 allowance for inexact
+thirds), which accepts both `index / stepCount` and `index / count`; the
+parameter still reads `index / stepCount`. REAPER then lists and loads each of
+the Delay's programs, but names the program after the one loaded for middle
+programs, because it reads `index / stepCount` back with its own conversion
+([work status](../WORK_STATUS.md#host-evidence-0-2-0-linux)). REAPER 7.82 asks
+the CLAP preset-discovery factory for its provider count and descriptor but
+never creates the provider, so it lists no CLAP factory presets.

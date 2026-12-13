@@ -231,13 +231,29 @@ program-change parameter (`kIsProgramChange | kIsList`, after every other
 parameter, ID the highest free one below the MIDI controller range). Choosing a
 program loads the preset's envelope into the controller's mirror, sends it to
 the component as controller state (`RAVET.State`, in or out of process) and
-calls `restartComponent(kParamValuesChanged)`. Choosing the current program
-again does nothing, and the parameter starts at program 0, so a host that
-writes values back while restoring a session cannot replace it. Program names
-only; `getProgramInfo` and `setUnitProgramData` are not implemented. Offline
-evidence: the mock contracts and the SDK validator (47/0, "Scan Units" and
-"Scan Programs" list the mock's and the Delay's presets); no host has shown the
-list yet. This replaces nothing in the historical
+calls `restartComponent(kParamValuesChanged)`. A value selects a program as the
+SDK converts discrete values, `min(stepCount, value × (stepCount + 1))`, so
+both `program / stepCount` and `program / count` (what REAPER's preset menu
+writes) select it; the parameter then reads `program / stepCount`. Choosing the
+current program again does nothing, and the parameter starts at program 0, so a
+host that writes values back while restoring a session cannot replace it. Program names
+only; `getProgramInfo` and `setUnitProgramData` are not implemented. Evidence:
+the mock contracts and the SDK validator (47/0, "Scan Units" and "Scan
+Programs" list the mock's and the Delay's presets), and REAPER 7.82 on Linux,
+which lists the Delay's three programs and loads each from its preset menu
+([work status](WORK_STATUS.md#host-evidence-0-2-0-linux)). There REAPER shows
+the name of the program after the one loaded for middle programs (it reads
+0.5 of three programs as the third), and choosing the first program on a fresh
+instance does nothing because it is already current. After a session reopens,
+REAPER names program 0 as the current preset, since the selected program is
+not saved.
+
+Controller state carries parameter values to the component: when a host
+restores the controller's state after the component's, the controller sends
+each writable parameter's value (`RAVET.Value`), not its mirror's envelope.
+The component's own state is authoritative for product extra state, which the
+mirror never sees change while the product runs (13 December 2026; before, a
+restored session lost extra state changed during processing). This replaces nothing in the historical
 [gain factory programs](#optional-vst3-factory-programs), which remain a
 separate reference.
 

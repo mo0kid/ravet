@@ -303,4 +303,86 @@ mod tests {
         assert_eq!(parse_port_id("14"), None);
         assert_eq!(parse_port_id("300:0"), None);
     }
+
+    /// A MIDI 2.0 sequencer client (a native UMP source, as a MIDI 2.0
+    /// device or application presents itself) reaches the input with a
+    /// 16-bit velocity and a per-note pitch bend unchanged, so no MIDI 1 step
+    /// lies in between. Needs the ALSA sequencer with UMP support (kernel 6.5
+    /// or later, alsa-lib 1.2.10 or later), so it is ignored by default:
+    /// `cargo test -p ravet-midi-device native_ump -- --ignored`.
+    #[test]
+    #[ignore = "needs the ALSA sequencer with UMP support"]
+    fn a_native_ump_source_reaches_the_input_unchanged() {
+        type Output = unsafe extern "C" fn(*mut Seq, *mut UmpEvent) -> c_int;
+        type Drain = unsafe extern "C" fn(*mut Seq) -> c_int;
+        type ClientId = unsafe extern "C" fn(*mut Seq) -> c_int;
+        const OPEN_OUTPUT: c_int = 1;
+        const CAP_READ: c_uint = 1;
+        const CAP_SUBS_READ: c_uint = 1 << 5;
+        const QUEUE_DIRECT: u8 = 253;
+        const ADDRESS_SUBSCRIBERS: u8 = 254;
+        const ADDRESS_UNKNOWN: u8 = 253;
+        // SAFETY: loading the system alsa-lib runs only its initialisers.
+        let library = unsafe { libloading::Library::new("libasound.so.2") }.unwrap();
+        // SAFETY: alsa-lib's symbol has this signature.
+        let output: Output = *unsafe { library.get(b"snd_seq_ump_event_output\0") }.unwrap();
+        // SAFETY: alsa-lib's symbol has this signature.
+        let drain: Drain = *unsafe { library.get(b"snd_seq_drain_output\0") }.unwrap();
+        // SAFETY: alsa-lib's symbol has this signature.
+        let client_id: ClientId = *unsafe { library.get(b"snd_seq_client_id\0") }.unwrap();
+        let api = Api::load().unwrap();
+        let mut seq = std::ptr::null_mut();
+        // SAFETY: `seq` is a valid out pointer and the name is terminated.
+        assert!(unsafe { (api.open)(&mut seq, c"default".as_ptr(), OPEN_OUTPUT, 0) } >= 0);
+        let source = Handle { api, seq };
+        // SAFETY: the handle is open; names are terminated.
+        let (client, port) = unsafe {
+            assert!((source.api.set_client_midi_version)(seq, SND_SEQ_CLIENT_UMP_MIDI_2_0) >= 0);
+            assert!((source.api.set_client_name)(seq, c"RAVET UMP test source".as_ptr()) >= 0);
+            let port = (source.api.create_simple_port)(
+                seq,
+                c"RAVET UMP test source".as_ptr(),
+                CAP_READ | CAP_SUBS_READ,
+                SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION,
+            );
+            (client_id(seq), port)
+        };
+        assert!(client >= 0 && port >= 0);
+        let (input, mut receiver) =
+            AlsaUmpInput::connect("RAVET UMP test input", &format!("{client}:{port}"), 64).unwrap();
+        // Group 0, channel 3: note on key 60 with velocity 0x1234, then a
+        // per-note pitch bend on that key.
+        let sent = [[0x4092_3c00, 0x1234_0000], [0x4062_3c00, 0x8765_4321]];
+        for words in sent {
+            let mut event = UmpEvent {
+                kind: 0,
+                flags: SND_SEQ_EVENT_UMP,
+                tag: 0,
+                queue: QUEUE_DIRECT,
+                time: [0; 2],
+                source: [0, port as u8],
+                destination: [ADDRESS_SUBSCRIBERS, ADDRESS_UNKNOWN],
+                ump: [words[0], words[1], 0, 0],
+            };
+            // SAFETY: the handle is open and the event is a complete UMP event.
+            assert!(unsafe { output(seq, &mut event) } >= 0);
+        }
+        // SAFETY: the handle is open.
+        assert!(unsafe { drain(seq) } >= 0);
+        let mut received = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while received.len() < sent.len() && Instant::now() < deadline {
+            match receiver.pop_received() {
+                Some((record, _)) => {
+                    assert_eq!(record.protocol, UmpProtocol::Midi2);
+                    received.push(record.packet.as_words().to_vec());
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
+        assert_eq!(received, sent.map(|words| words.to_vec()).to_vec());
+        assert_eq!(input.overruns(), 0);
+        drop(input);
+        drop(source);
+    }
 }

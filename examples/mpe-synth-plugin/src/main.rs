@@ -4,15 +4,16 @@
 //! the product's controls and the settings popup has received the device list,
 //! then edits the level before any audio starts and checks the page shows it.
 //! `--check-audio` also starts and stops the first audio output, edits while
-//! stopped, and changes the output to the internal clock before starting again. `--check-ump`
-//! (macOS) does that with a CoreMIDI virtual source selected as MIDI input and
-//! checks that the runner connected it as MIDI 2.0 (UMP) input, as it does for
-//! this `Expressive` product. `--check-clock` starts and stops the internal
-//! clock (no audio device), editing the level before Start, while running and
-//! while stopped. `--check-state` edits while stopped, quits, and checks the
-//! saved state file and that a second launch shows the saved value.
-//! `--check-live-midi` (macOS) connects and
-//! disconnects a CoreMIDI virtual source while the clock runs. `--internal-clock`
+//! stopped, and changes the output to the internal clock before starting again.
+//! `--check-ump` (macOS and Linux) does that with a virtual MIDI source
+//! (CoreMIDI, or an ALSA sequencer port) selected as MIDI input and checks that
+//! the runner connected it as MIDI 2.0 (UMP) input, as it does for this
+//! `Expressive` product. `--check-clock` starts and stops the internal clock
+//! (no audio device), editing the level before Start, while running and while
+//! stopped. `--check-state` edits while stopped, quits, and checks the saved
+//! state file and that a second launch shows the saved value.
+//! `--check-live-midi` (macOS and Linux) connects and disconnects a virtual
+//! source while the clock runs. `--internal-clock`
 //! runs the application with the internal clock offered in the popup.
 use ravet_mpe_synth_plugin::MpeSynthPlugin;
 use ravet_plugin::standalone::{
@@ -89,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if std::env::args().any(|argument| argument == "--check-ump") {
         use ravet_plugin::standalone::midi_device::midir::{self, os::unix::VirtualOutput};
         let name = format!("RAVET MPE Synth check source {}", std::process::id());
@@ -119,7 +120,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_secs(20),
         )?;
         drop(source);
-        println!("PASS standalone runner: CoreMIDI source connected as MIDI 2.0 input (hidden)");
+        println!(
+            "PASS standalone runner: virtual MIDI source connected as MIDI 2.0 input (hidden)"
+        );
         return Ok(());
     }
     if std::env::args().any(|argument| argument == "--check-clock") {
@@ -219,10 +222,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if std::env::args().any(|argument| argument == "--check-live-midi") {
         // Starts the internal clock without MIDI input, then connects and
-        // disconnects a CoreMIDI virtual source while it keeps running.
+        // disconnects a virtual MIDI source while it keeps running.
         use ravet_plugin::standalone::midi_device::midir::{self, os::unix::VirtualOutput};
         let name = format!("RAVET MPE Synth live source {}", std::process::id());
         let source = midir::MidiOutput::new(&name)?.create_virtual(&name)?;

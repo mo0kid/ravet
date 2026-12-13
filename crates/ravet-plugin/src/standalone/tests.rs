@@ -746,6 +746,27 @@ fn the_runner_macros_name_the_declared_precision() {
 #[test]
 #[ignore = "needs the CoreMIDI server"]
 fn coremidi_translates_a_midi1_source_into_ump_for_the_runner() {
+    midi1_source_reaches_the_runner_as_ump(|connection| {
+        matches!(connection, UmpConnection::CoreMidi(_))
+    });
+}
+
+/// The ALSA sequencer translates a MIDI 1 source (a midir virtual sequencer
+/// port) into MIDI 2.0 protocol UMP for the runner's UMP input, SysEx
+/// included. Needs the ALSA sequencer (kernel 6.5 or later with
+/// `CONFIG_SND_SEQ_UMP`, alsa-lib 1.2.10 or later), so it is ignored by default:
+/// `cargo test -p ravet-plugin --features standalone alsa_translates -- --ignored`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the ALSA sequencer with UMP support"]
+fn alsa_translates_a_midi1_source_into_ump_for_the_runner() {
+    midi1_source_reaches_the_runner_as_ump(|connection| {
+        matches!(connection, UmpConnection::Alsa(_))
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn midi1_source_reaches_the_runner_as_ump(expected: fn(&UmpConnection) -> bool) {
     use ravet_midi_device::midir::{self, os::unix::VirtualOutput};
     let name = format!("RAVET runner UMP probe {}", std::process::id());
     let mut source = midir::MidiOutput::new(&name)
@@ -762,7 +783,7 @@ fn coremidi_translates_a_midi1_source_into_ump_for_the_runner() {
         std::thread::sleep(Duration::from_millis(10));
     };
     let (connection, mut receiver) = open_ump_input(&id).unwrap();
-    assert!(matches!(connection, UmpConnection::CoreMidi(_)));
+    assert!(expected(&connection));
     let message = [0xf0, 0x7d, 1, 2, 3, 4, 5, 6, 7, 0xf7];
     source.send(&[0x90, 60, 100]).unwrap();
     source.send(&message).unwrap();

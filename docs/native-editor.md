@@ -421,8 +421,16 @@ file types, titles and import policy remain consumer-supplied.
 Evidence ([work status](WORK_STATUS.md#file-dialogs)): on macOS arm64 the
 `ravet-file-dialog` CMake probe and the standalone-window section of
 `scripts/check-window-lifecycle.py` attach each kind of panel as a sheet and end
-it programmatically, including accepting a save panel. Nobody has clicked
-through the dialogs, and the Windows and Linux dialogs have not been shown.
+it programmatically, including accepting a save panel. On Arch Linux x86_64
+(GTK 3.24.52, Hyprland with XWayland), `tools/file-dialog/drive-gtk.py` runs
+the `file-dialog-probe` example of `ravet-webview` and answers each GTK dialog
+through AT-SPI accessibility actions: a save dialog accepted with its suggested
+name, an open dialog with a file selected and accepted, an open-multiple dialog
+cancelled and a folder dialog accepted return the expected results. The first
+run found that every accepted Linux dialog reported `Failed` in GCC builds;
+fixed ([work status](WORK_STATUS.md#host-evidence-0-2-0-linux)). Nobody has
+clicked through the dialogs by hand, and the Windows dialogs have not been
+shown on Windows itself.
 
 ## Rust-owned native C ABI
 

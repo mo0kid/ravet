@@ -74,6 +74,15 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   `RAVET_PLUGIN_PARAMETER_PROCESSOR_EDITABLE`. See
   [plug-in export](docs/plugin-export.md#parameters-the-processor-changes) and
   [decision 0312](docs/decisions/0312-processor-parameter-output.md).
+- REAPER host evidence tools: `session.py` (save, then reopen in a new REAPER
+  process), `presets.py` (list and load factory presets through REAPER's
+  preset API), and `fixture.py` with the RAVET Host Fixture test product
+  (sidechain input, stem output, SysEx-set extra state, precision marker);
+  see [host validation](docs/host-validation.md).
+- The MPE synth's standalone `--check-ump` and `--check-live-midi` run on
+  Linux with an ALSA sequencer virtual source.
+- `ravet-webview` has a `file-dialog-probe` example, and
+  `tools/file-dialog/drive-gtk.py` answers its GTK dialogs through AT-SPI.
 - Products replacing an earlier version built with another framework keep
   its AAX type IDs (`IdentityOverrides::aax_types`) and name where it saved
   state: `legacy_au_state_key`, `legacy_aax_state_chunk` and
@@ -252,6 +261,18 @@ See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
   edits at once no longer loses the later ones. `check_hidden_with` now loads
   and saves an explicit `RunnerOptions::state_path`. See
   [decision 0314](docs/decisions/0314-standalone-editing-while-stopped.md).
+- Linux: accepting a GTK file dialog (`ravet_webview::FileDialog`, the C++
+  `showFileDialog` and `openFile`) reported `Failed` instead of the chosen
+  path when built with GCC: the status was computed in the same call that
+  moved the paths out, and GCC moved first.
+- VST3: restoring a session no longer resets product extra state. The
+  controller's own state, which the host restores after the component's,
+  sent its mirror's whole envelope to the component, whose extra state the
+  mirror never saw change; it now sends parameter values only.
+- VST3: a factory program is chosen with the SDK's discrete conversion,
+  `min(stepCount, value × (stepCount + 1))`. REAPER's preset menu writes
+  `index / count`, which loaded the wrong program (the second of three for the
+  third).
 - Linux: a fixed-size `StandaloneWindow` policy installed on a window that
   was already shown now resizes it to the fixed size; it kept its default
   size before.

@@ -11,6 +11,9 @@
 namespace ravet_mock {
 struct Instance {
     std::array<double, 5> values{{1., 0., 1., .5, .25}};
+    // Product state beside the parameters, like a product's extra state; it
+    // is saved (as 8 more bytes) only when nonzero.
+    double extra = 0.;
     RavetNativeProcessorConfigV1 config{};
     bool active = false, editor = false, changed = false;
     uint32_t latency = 0, bits = 32;
@@ -122,17 +125,25 @@ int32_t set(void* p, uint32_t i, double v) {
 }
 int32_t save(void* p, uint8_t* out, uint32_t cap, uint32_t* length) {
     if (!length) return 1;
-    *length = 48; if (!out) return 0;
-    if (cap < 48) return 1;
+    const auto extra = static_cast<Instance*>(p)->extra;
+    *length = extra != 0. ? 56 : 48; if (!out) return 0;
+    if (cap < *length) return 1;
     std::memcpy(out, "MOCK0001", 8);
-    std::memcpy(out + 8, static_cast<Instance*>(p)->values.data(), 40); return 0;
+    std::memcpy(out + 8, static_cast<Instance*>(p)->values.data(), 40);
+    if (extra != 0.) std::memcpy(out + 48, &extra, 8);
+    return 0;
 }
 int32_t load(void* p, const uint8_t* data, uint32_t length) {
-    if (!data || length != 48 || std::memcmp(data, "MOCK0001", 8)) return 1;
+    if (!data || (length != 48 && length != 56) || std::memcmp(data, "MOCK0001", 8)) return 1;
     std::array<double, 5> values{}; std::memcpy(values.data(), data + 8, 40);
     for (uint32_t i = 0; i < 5; ++i) if (!std::isfinite(values[i]) || snap(i, values[i]) != values[i]) return 1;
-    static_cast<Instance*>(p)->values = values; return 0;
+    double extra = 0.; if (length == 56) std::memcpy(&extra, data + 48, 8);
+    if (!std::isfinite(extra)) return 1;
+    static_cast<Instance*>(p)->values = values; static_cast<Instance*>(p)->extra = extra; return 0;
 }
+// Test access to an instance's extra state, as a processor would change it.
+double extra(const void* p) { return static_cast<const Instance*>(p)->extra; }
+void setExtra(void* p, double value) { static_cast<Instance*>(p)->extra = value; }
 uint32_t preparedBuses = 0;
 int32_t preparePrecision(void* p, const RavetNativeProcessorConfigV1* c, uint32_t bits);
 int32_t prepare(void* p, const RavetNativeProcessorConfigV1* c) { return preparePrecision(p, c, 32); }

@@ -1,0 +1,18 @@
+{
+  "product": "RAVET Delay (examples/delay-plugin/src/lib.rs)",
+  "parameters": [
+    {"name": "Time", "min": 1, "max": 2000, "scale": "log", "default": 375},
+    {"name": "Feedback", "min": 0, "max": 95, "default": 45},
+    {"name": "Mix", "min": 0, "max": 100, "default": 35},
+    {"name": "Bypass", "min": 0, "max": 1, "steps": 1, "default": 0, "lv2": {"name": "Enabled", "invert": true}},
+    {"name": "Ping-pong", "min": 0, "max": 1, "steps": 1, "default": 0},
+    {"name": "Sync", "min": 0, "max": 1, "steps": 1, "default": 1},
+    {"name": "Division", "min": 0, "max": 11, "steps": 11, "default": 4},
+    {"name": "Tone", "min": 500, "max": 20000, "scale": "log", "default": 6000}
+  ],
+  "presets": [
+    {"name": "Slapback", "values": {"Sync": 0, "Time": 90, "Feedback": 10, "Mix": 25}},
+    {"name": "Ping-pong eighths", "values": {"Ping-pong": 1, "Division": 5, "Mix": 30}},
+    {"name": "Dark repeats", "values": {"Feedback": 70, "Tone": 1500, "Mix": 30}}
+  ]
+}

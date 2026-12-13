@@ -429,7 +429,13 @@ arrival times. Dropping the input stops the thread and closes the client.
 `overruns()` counts kernel input overruns. This module and the Windows MIDI
 Services backend below are the crate's only `unsafe` code
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md)).
-It has been compile-checked, not run on a Linux machine.
+On Arch Linux x86_64 (kernel 7.2, alsa-lib 1.2.16) two ignored tests pass: a
+native MIDI 2.0 sequencer client's note-on (16-bit velocity) and per-note pitch
+bend arrive unchanged (`cargo test -p ravet-midi-device native_ump -- --ignored`),
+and a midir MIDI 1 virtual port's note and SysEx reach the standalone runner as
+MIDI 2.0 UMP (`cargo test -p ravet-plugin --features standalone alsa_translates
+-- --ignored`) ([work status](WORK_STATUS.md#host-evidence-0-2-0-linux)).
+No hardware or UMP-native device has been connected.
 
 ### Windows MIDI Services (Windows)
 

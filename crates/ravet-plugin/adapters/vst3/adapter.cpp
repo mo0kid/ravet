@@ -1309,11 +1309,15 @@ private:
     // send it to the component like a controller-side state (RAVET.State).
     // Setting the current program again changes nothing, so hosts that resend
     // parameter values after restoring a session do not overwrite it.
+    // A value selects a program as the VST 3 SDK converts discrete values,
+    // min(stepCount, value * (stepCount + 1)), so both program / stepCount and
+    // program / count (REAPER's preset menu) select the program; the epsilon
+    // keeps an inexact third from falling into the bucket below.
     // Precondition: the table has factory presets.
     tresult selectProgram(ParamValue value) {
         const auto* presets = factoryPresets(life->instance.api);
         const auto last = presets->count - 1;
-        const auto program = last ? uint32_t(std::lround(value * last)) : 0u;
+        const auto program = std::min(last, uint32_t(value * presets->count + 1e-6));
         const ParamValue snapped = last ? double(program) / double(last) : 0.;
         if (program == currentProgram) return EditController::setParamNormalized(programParameter(), snapped);
         const auto& preset = presets->presets[program];
@@ -1334,7 +1338,20 @@ private:
         if (!readState(stream, bytes) || instance.api->load_state(instance.handle, bytes.data(), uint32_t(bytes.size()))) return kResultFalse;
         syncParameters();
         pending.fill(false); pendingState.clear();
-        if (send) { pendingState = std::move(bytes); sendPending(); }
+        // Controller state (setState) brings the component up to the saved
+        // parameter values, which reach it only through the controller while
+        // a host suspends processing. It sends the values, not the envelope:
+        // the component's own state holds the product's extra state, which
+        // the mirror never sees change (a processor can change it, for example
+        // on SysEx), so the mirror's copy would replace the restored one.
+        // Read-only parameters are the product's to set.
+        if (send) {
+            for (uint32_t i = 0; i < instance.api->product->parameter_count; ++i) {
+                RavetPluginParameterV1 meta{}; instance.api->parameter(i, &meta);
+                pending[i] = !(meta.flags & RAVET_PLUGIN_PARAMETER_READ_ONLY);
+            }
+            sendPending();
+        }
         return kResultOk;
     }
     void sendPending() {

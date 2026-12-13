@@ -913,22 +913,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Limits: no auxiliary buses, no file dialogs, MIDI 1 outputs only (sent as
 MIDI 1.0 protocol UMP to Windows MIDI Services endpoints), no MIDI 2.0 input
-on Android or on Windows without the Windows MIDI Services API, and mostly
-macOS runtime evidence: the Linux UMP input is only compile-checked, and the
-Windows MIDI Services path has run only in a Windows 11 24H2 VM with its
-version check overridden
+on Android or on Windows without the Windows MIDI Services API. Runtime
+evidence is from macOS, Linux x86_64 (since 13 December 2026: the MPE synth's
+hidden-window fixtures, including an ALSA sequencer source connected as MIDI
+2.0 input) and a Windows 11 24H2 VM (the MPE synth's `--check`,
+`--check-clock` and `--check-audio`; the Windows MIDI Services path only with
+its version check overridden)
 ([decision 0309](decisions/0309-standalone-midi2-sysex-precision.md),
 [decision 0315](decisions/0315-windows-midi-services.md),
-[work status](WORK_STATUS.md#windows-midi-services)).
+[work status](WORK_STATUS.md#host-evidence-0-2-0-linux)).
 `examples/mpe-synth-plugin` has a `standalone` feature and binary
 (`ravet-mpe-synth`). It has the fixtures `--check`, `--check-audio`,
-`--check-clock` and `--check-state`, and on macOS `--check-ump` and
+`--check-clock` and `--check-state`, and on macOS and Linux `--check-ump` and
 `--check-live-midi`. The first four edit the level before Start, while running
 and while stopped. `--check-audio` also changes the output to the internal
 clock between two Starts. `--check-state` checks that an edit made while
 stopped is saved on quit and shown at the next launch. `--check-ump` selects a
-CoreMIDI virtual source and checks that it is connected as MIDI 2.0 input.
-`--internal-clock` offers the clock.
+virtual source (CoreMIDI, or an ALSA sequencer port) and checks that it is
+connected as MIDI 2.0 input; `--check-live-midi` does so while the internal
+clock runs. `--internal-clock` offers the clock.
 
 ## Robustness at the host boundary
 
