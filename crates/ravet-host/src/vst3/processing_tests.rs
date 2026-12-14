@@ -1,3 +1,5 @@
+// Channel loops index several per-channel arrays in step.
+#![allow(clippy::needless_range_loop)]
 use super::*;
 use std::{
     cell::{Cell, RefCell},

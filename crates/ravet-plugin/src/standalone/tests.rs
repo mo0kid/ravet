@@ -1048,6 +1048,7 @@ fn a_clock_stream_runs_midi_through_the_product_without_a_device() {
     let (queue, mut sent) = PreparedMidiInput::new(8).unwrap();
     let engine = Engine::new(shared, vec![0, 1], Vec::new(), vec![receiver], Some(queue)).unwrap();
     // 64 frames at 48 kHz: a block every 1.33 ms.
+    let started = Instant::now();
     let stream = ClockStream::start(engine, ClockConfig::new(48000, 64, 2).unwrap()).unwrap();
     input.capture_received(0, &[0x92, 67, 80], Instant::now());
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1057,13 +1058,17 @@ fn a_clock_stream_runs_midi_through_the_product_without_a_device() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(echoed, Some(vec![0x92, 67, 80]));
-    // The clock keeps its rate: about 75 blocks in 100 ms (loose bounds for
-    // a loaded test machine).
-    let before = stream.statistics();
+    // The clock keeps its rate: 750 blocks a second since it started. It
+    // catches up after a stall, so a short window on a loaded machine can see
+    // a burst; measure from the start instead, with loose bounds.
     std::thread::sleep(Duration::from_millis(100));
     let after = stream.statistics();
-    let blocks = after.blocks - before.blocks;
-    assert!((30..=120).contains(&blocks), "{blocks} blocks in 100 ms");
+    let expected = started.elapsed().as_secs_f64() * 48000.0 / 64.0;
+    let blocks = after.blocks as f64;
+    assert!(
+        blocks >= expected * 0.4 && blocks <= expected + 8.0,
+        "{blocks} blocks, {expected:.0} expected"
+    );
     assert_eq!(after.frames, after.blocks * 64);
     stream.stop();
 }

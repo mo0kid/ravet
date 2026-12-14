@@ -81,9 +81,14 @@ jobs:
       - name: Fetch checksum-pinned clap-validator 0.4.1
         run: python scripts/fetch-clap-validator.py target/ci/clap-validator
       - name: Validate the actual Delay bundle
+        # clap-validator 0.4.1 deadlocks in its own MetadataReceiver when a
+        # provider reports more than one preset, so its crawl and load tests
+        # time out for the Delay's three presets on every OS (docs/WORK_STATUS.md,
+        # factory presets). The descriptor test still runs; the in-process
+        # CLAP host tests cover crawling and loading.
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            target/ci/clap-validator/clap-validator.exe validate "target/clap/release/RAVET Delay.clap"
+            target/ci/clap-validator/clap-validator.exe validate -x 'preset-discovery-(crawl|load)' "target/clap/release/RAVET Delay.clap"
           else
-            target/ci/clap-validator/clap-validator validate "target/clap/release/RAVET Delay.clap"
+            target/ci/clap-validator/clap-validator validate -x 'preset-discovery-(crawl|load)' "target/clap/release/RAVET Delay.clap"
           fi

@@ -1163,8 +1163,8 @@ pub struct ReclaimReport {
 pub fn reclaim_vst3_graph_banks(bank: Option<BankId>) -> Result<ReclaimReport, BankError> {
     with_registry(|r| {
         let mut report = ReclaimReport::default();
-        for index in 0..MAXIMUM_BANKS {
-            let Some(slot) = r.banks[index].as_mut() else {
+        for (index, entry) in r.banks.iter_mut().enumerate().take(MAXIMUM_BANKS) {
+            let Some(slot) = entry.as_mut() else {
                 continue;
             };
             if slot.reserved
@@ -1206,7 +1206,7 @@ pub fn reclaim_vst3_graph_banks(bank: Option<BankId>) -> Result<ReclaimReport, B
             }
             match release(slot) {
                 Ok(()) => {
-                    r.banks[index] = None;
+                    *entry = None;
                     report.released += 1;
                 }
                 Err(error) => {
