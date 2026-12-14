@@ -150,9 +150,12 @@ offset as packet time stamp. When a host sets only the legacy
 `kAudioUnitProperty_MIDIOutputCallback`, AudioToolbox installs its own
 event-list callback and translates to MIDI 1 for the host: the contracts saw
 the exact bytes and sample offset arrive there. Other products' output stays
-MIDI 1 through the legacy callback. Offline evidence only: the
-`--mock midi2` contracts and `auval`, and the MPE synth example's contracts. No
-host run yet; whether Logic sends MIDI 2.0 event lists to an AUv2 is unknown.
+MIDI 1 through the legacy callback. Offline evidence: the `--mock midi2`
+contracts and `auval`, and the MPE synth example's contracts. Logic Pro 13.0.1
+plays the MPE synth as both AUv2 and AUv3 from a ROLI Lightpad Block, keeping
+the expressions of each note separate
+([owner run](WORK_STATUS.md#logic-mpe-0-2-0)). Whether Logic sends MIDI 2.0
+event lists to an AUv2 is still unknown.
 
 ### Cocoa lifetime and validation
 
@@ -298,9 +301,13 @@ registered as above, `auval -v` ("AU VALIDATION SUCCEEDED", loaded out of
 process as a version 3 implementation) and the out-of-process host check
 (render, MIDI, state round trip into a second instance, remote view controller
 size). See [work status](WORK_STATUS.md#auv3-generic). This is offline
-evidence: no DAW (Logic, GarageBand or another host) has loaded these
-extensions, and no claim of host support, real-time deadlines, x86_64 or
-production signing follows from it.
+evidence. Since then, Logic Pro 13.0.1 has loaded the MPE synth extension and
+played it with MPE ([owner run](WORK_STATUS.md#logic-mpe-0-2-0)). The Delay ran
+in Logic as AUv2 and AUv3 with its editor, value names, factory and user
+presets, automation and reopened state, and Logic accepts the Host Fixture's
+sidechain bus ([owner run](WORK_STATUS.md#logic-delay-0-2-0)). Audible
+sidechain routing, multiple outputs and extra state are not host-checked in
+AU, and no claim of real-time deadlines, x86_64 or production signing follows.
 
 iOS is not built: the adapter's view controller and editor hosting use AppKit.
 The older [AUv3/mobile reference](mobile.md) (Gain only, on the earlier

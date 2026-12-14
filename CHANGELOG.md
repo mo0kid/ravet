@@ -2,10 +2,11 @@
 
 User-facing changes since the [0.0.1 source preview](docs/releases/0.0.1.md),
 grouped in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-See the [0.1.0 release notes](docs/releases/0.1.0-notes.md) and the
-[release criteria](docs/releases/0.1.0.md).
+See the [0.2.0 release notes](docs/releases/0.2.0-notes.md) and the
+[0.2.0 plan with its known limits](docs/releases/0.2.0.md); earlier:
+[0.1.0 release notes](docs/releases/0.1.0-notes.md).
 
-## Unreleased
+## 0.2.0 — 2026-12-14
 
 ### Breaking
 

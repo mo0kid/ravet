@@ -6,6 +6,98 @@ Local Git has now been initialized and an initial commit pushed to a private
 GitHub remote. See [publication policy](publication.md): the initial private
 history captured a consumer scaffold and must be sanitized before going public.
 
+<a id="release-0-2-0"></a>
+
+## Release 0.2.0 — 14 December 2026
+
+The owner released 0.2.0 as the annotated tag `v0.2.0`. The workspace version
+is 0.2.0, and the [release notes](releases/0.2.0-notes.md) and CHANGELOG
+section were added.
+
+Earlier the same day, the owner moved the runs they cannot make to 0.3.0:
+
+- Pro Tools for Windows and Avid's validator;
+- hardware MIDI on Windows and Linux;
+- native Intel macOS;
+- AAX `.tfx` factory presets.
+
+The owner reports that Pro Tools on macOS is already well tested. The
+[release plan](releases/0.2.0.md#known-limits-at-release) ticks each criterion
+whose code ships and lists the evidence still missing as known limits. The
+earlier entries below remain the evidence.
+
+<a id="logic-mpe-0-2-0"></a>
+
+## MPE synth in Logic Pro with ROLI Blocks — 14 December 2026
+
+The owner ran `examples/mpe-synth-plugin` in Logic Pro 13.0.1 on macOS 27.2.1
+arm64, played from a ROLI Lightpad Block in MPE mode. Both generic Audio Unit
+exports were installed side by side, each on its own Software Instrument
+track: the AUv2 component (`aumu AWMS TYDS`) and the AUv3 app extension, which
+was built with `scripts/bundle-auv3.py --au-subtype MpV3` and renamed
+"RAVET MPE Synth (AUv3)" so that Logic lists the two separately. Both passed
+`auval -v` before the run. Both were release builds from local main at
+`ade476d`, ad hoc signed.
+
+The owner reports that both versions worked as expected on every check:
+
+- velocity sets the level of each note;
+- pressure takes over the level while a note is held;
+- sliding left and right glides the pitch;
+- sliding up and down changes the tone (the second harmonic);
+- with two notes held, sliding one bends only that note, so the per-note
+  expression stays separate;
+- notes release cleanly;
+- the Level parameter and a recorded region with expression play back after
+  saving, quitting and reopening the project.
+
+Limits:
+
+- This is the owner's report from listening; no captured MIDI or audio was
+  checked.
+- Which MPE mode setting Logic used for the third-party plug-ins was not
+  recorded.
+- Whether Logic sends MIDI 2.0 event lists to the AUv2, as opposed to MPE over
+  MIDI 1, is still unknown; it needs a logging build.
+- The MPE synth has no editor, presets or auxiliary buses, so this run says
+  nothing about AU presets, sidechains, multiple outputs or the web editor in
+  Logic.
+- Apple silicon only.
+
+<a id="logic-delay-0-2-0"></a>
+
+### Delay and Host Fixture in Logic Pro — 14 December 2026
+
+On the same machine and Logic version, the owner then ran
+`examples/delay-plugin` as AUv2 (`aufx QFKS TYDS`) and AUv3 (`aufx DlV3 TYDS`,
+shown as "RAVET Delay (AUv3)") on audio tracks. They also ran
+`tools/reaper-validation/host-fixture` as AUv2 (`aufx FEZD VUUQ`) and AUv3
+(`aufx HfV3 VUUQ`). All four passed `auval -v` first. The builds were the same
+as above: release, ad hoc signed, local main at `ade476d`.
+
+The owner reports that every check passed in both formats:
+
+- The web editor opens and resizes. Its controls change the sound, and Logic's
+  own parameter view follows them.
+- Division shows its value names, such as "1/8".
+- Logic's preset menu lists the three factory presets (Slapback, Ping-pong
+  eighths, Dark repeats), and choosing one changes the sound and the controls.
+- Automation of Mix or Feedback plays back, and the controls follow it.
+- Settings survive saving, quitting and reopening the project, and the editor
+  shows them.
+- A user preset saved in Logic loads back.
+- Host Fixture: Logic offers the Side Chain menu for the fixture's sidechain
+  bus, and the project saves and reopens with it set.
+
+Limits:
+
+- This is the owner's report from listening and looking; nothing was captured.
+- Sidechain audio was not heard: the fixture sends it to its second output
+  bus, and Logic does not route extra outputs from effects.
+- Neither multiple outputs from an instrument nor product extra state (the
+  fixture's SysEx-latched value) was tested in Logic.
+- Apple silicon only.
+
 <a id="clap-presets-reaper"></a>
 
 ## CLAP factory presets in REAPER — 13 December 2026

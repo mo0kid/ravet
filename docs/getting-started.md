@@ -86,7 +86,7 @@ features:
 
 ```toml
 [dependencies]
-ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.1.0", features = ["clap", "webview", "device"] }
+ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.2.0", features = ["clap", "webview", "device"] }
 ```
 
 `ravet::foundation`, `ravet::signal` and `ravet::surface` are always available.
@@ -110,7 +110,7 @@ checkout, replace the Git source with `path = "../ravet/crates/ravet"`. A
 `[patch]` redirect is not a substitute offline: Cargo still fetches the tag
 before applying it.
 
-`v0.1.0` is the first release tag. To use unreleased changes, pin an exact
+`v0.2.0` is the latest release tag. To use unreleased changes, pin an exact
 `rev` of `main` instead. Released tags are never moved.
 The repository is public, so Git dependencies need no credentials.
 

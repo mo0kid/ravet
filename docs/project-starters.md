@@ -24,7 +24,7 @@ generator writes a publish-disabled independent manifest, RAVET and public
 reference-gain dependencies, source, README and target ignore rule.
 `--ravet-source path` (the default) writes absolute paths to this checkout.
 `--ravet-source tag` writes Git dependencies on the release tag matching the
-checkout's workspace version, for example `v0.1.0`. Every RAVET dependency in a
+checkout's workspace version, for example `v0.2.0`. Every RAVET dependency in a
 generated manifest uses the same source, so Cargo builds one copy of the
 framework. The tag must exist in the public repository.
 It runs no Cargo command, device, host, window or network action by itself.
