@@ -12,6 +12,9 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Editors, controls, and visualisation for RAVET"
+# Passes the native/ and web/ directories to ravet-webview (DEP_RAVET_SURFACE_*),
+# which compiles the shared web view sources; see build.rs.
+links = "ravet_surface"
 
 [lints]
 workspace = true

@@ -8,18 +8,69 @@ fn run(command: &mut Command) {
         "native build command failed"
     );
 }
+/// ravet-surface's `native` directory, from its `links` metadata, so the
+/// build also works from the published crates (no sibling paths).
+fn native() -> PathBuf {
+    PathBuf::from(
+        env::var_os("DEP_RAVET_SURFACE_NATIVE")
+            .expect("ravet-surface passes its native directory as links metadata"),
+    )
+}
+/// A file in [`native`] as a UTF-8 string, for command arguments.
+fn path(file: &str) -> String {
+    native()
+        .join(file)
+        .into_os_string()
+        .into_string()
+        .expect("ravet-surface's path is UTF-8")
+}
 fn main() {
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetWebView.mm");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetWebView.h");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetAccessibility.inc");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetObjcNames.h");
+    // The settings popup embeds ravet-surface's theme (src/standalone.rs).
+    let web = PathBuf::from(
+        env::var_os("DEP_RAVET_SURFACE_WEB")
+            .expect("ravet-surface passes its web directory as links metadata"),
+    );
+    println!("cargo:rerun-if-changed={}", web.join("theme.css").display());
+    std::fs::copy(
+        web.join("theme.css"),
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("theme.css"),
+    )
+    .expect("ravet-surface's theme.css copies into OUT_DIR");
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetWebView.mm").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetWebView.h").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetAccessibility.inc").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetObjcNames.h").display()
+    );
     println!("cargo:rerun-if-changed=native/StandaloneWindow.mm");
     println!("cargo:rerun-if-changed=native/StandaloneWindowWindows.cpp");
     println!("cargo:rerun-if-changed=native/StandaloneWindowLinux.cpp");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetWebViewWindows.cpp");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetWebViewLinux.cpp");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetGtk.h");
-    println!("cargo:rerun-if-changed=../ravet-surface/native/RavetGtk.cpp");
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetWebViewWindows.cpp").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetWebViewLinux.cpp").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetGtk.h").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        native().join("RavetGtk.cpp").display()
+    );
     for file in [
         "RavetFileDialog.h",
         "RavetFileDialog.mm",
@@ -27,7 +78,7 @@ fn main() {
         "RavetFileDialogWindows.cpp",
         "RavetFileDialogLinux.cpp",
     ] {
-        println!("cargo:rerun-if-changed=../ravet-surface/native/{file}");
+        println!("cargo:rerun-if-changed={}", native().join(file).display());
     }
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {}
@@ -63,7 +114,7 @@ fn main() {
             "-arch",
             arch,
             "-c",
-            "../ravet-surface/native/RavetWebView.mm",
+            path("RavetWebView.mm").as_str(),
             "-o",
         ])
         .arg(out.join("webview.o")));
@@ -83,11 +134,8 @@ fn main() {
         ])
         .arg(out.join("window.o")));
     for (source, object) in [
-        ("../ravet-surface/native/RavetFileDialog.mm", "dialog.o"),
-        (
-            "../ravet-surface/native/RavetFileDialogAbi.cpp",
-            "dialog-abi.o",
-        ),
+        (path("RavetFileDialog.mm"), "dialog.o"),
+        (path("RavetFileDialogAbi.cpp"), "dialog-abi.o"),
     ] {
         run(Command::new("xcrun")
             .args([
@@ -100,7 +148,7 @@ fn main() {
                 "-arch",
                 arch,
                 "-c",
-                source,
+                source.as_str(),
                 "-o",
             ])
             .arg(out.join(object)));
@@ -172,13 +220,14 @@ fn windows() {
         .cpp(true)
         .std("c++17")
         .include(include)
+        .include(native())
         .define("NOMINMAX", None)
         .define("UNICODE", None)
         .define("_UNICODE", None)
-        .file("../ravet-surface/native/RavetWebViewWindows.cpp")
+        .file(native().join("RavetWebViewWindows.cpp"))
         .file("native/StandaloneWindowWindows.cpp")
-        .file("../ravet-surface/native/RavetFileDialogWindows.cpp")
-        .file("../ravet-surface/native/RavetFileDialogAbi.cpp");
+        .file(native().join("RavetFileDialogWindows.cpp"))
+        .file(native().join("RavetFileDialogAbi.cpp"));
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu");
     if msvc {
         build
@@ -186,7 +235,7 @@ fn windows() {
             .flag("/utf-8")
             .define("RAVET_WEBVIEW2_STATIC_LOADER", "1");
     } else {
-        build.include("../ravet-surface/native/mingw");
+        build.include(native().join("mingw"));
     }
     build.compile("ravet_webview");
     if msvc {
@@ -223,6 +272,7 @@ fn linux() {
     build
         .cpp(true)
         .std("c++17")
+        .include(native())
         .flag_if_supported("-Wno-misleading-indentation")
         .flag_if_supported("-Wno-deprecated-declarations");
     for (package, version) in [("webkit2gtk-4.1", "2.40"), ("json-glib-1.0", "1.0")] {
@@ -239,11 +289,11 @@ fn linux() {
             "RAVET_WEB_LINUX_SOFTWARE_RENDERING",
             if software { "1" } else { "0" },
         )
-        .file("../ravet-surface/native/RavetGtk.cpp")
-        .file("../ravet-surface/native/RavetWebViewLinux.cpp")
+        .file(native().join("RavetGtk.cpp"))
+        .file(native().join("RavetWebViewLinux.cpp"))
         .file("native/StandaloneWindowLinux.cpp")
-        .file("../ravet-surface/native/RavetFileDialogLinux.cpp")
-        .file("../ravet-surface/native/RavetFileDialogAbi.cpp")
+        .file(native().join("RavetFileDialogLinux.cpp"))
+        .file(native().join("RavetFileDialogAbi.cpp"))
         .compile("ravet_webview");
     println!("cargo:rustc-link-lib=dl");
     check_unlinked_gtk();

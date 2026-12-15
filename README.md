@@ -7,7 +7,8 @@ for audio plug-ins and standalone audio applications.
 
 Version **0.2.0** exports one product description as CLAP, VST3, AUv2, AUv3,
 AAX and LV2 plug-ins on macOS, Windows and Linux, with MPE and MIDI 2.0 notes,
-optional f64 processing and a standalone runner on desktop and Android. See the
+optional f64 processing and a standalone runner on desktop and Android. It is
+on [crates.io](https://crates.io/crates/ravet): `cargo add ravet`. See the
 [release notes](docs/releases/0.2.0-notes.md), the [changelog](CHANGELOG.md) and
 the [support matrix](docs/support-matrix.md) for what is included, which hosts
 and platforms have recorded evidence, and the limits. APIs may still change in

@@ -23,10 +23,12 @@ libm = { version = "=0.2.16", default-features = false }
 ravet-foundation = { path = "../ravet-foundation", version = "0.2.0", default-features = false, optional = true }
 
 [dev-dependencies]
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
 allocation-counter = "=0.8.1"
-ravet-foundation.workspace = true
-ravet-graph.workspace = true
-ravet-signal.workspace = true
+ravet-foundation = { path = "../ravet-foundation" }
+ravet-graph = { path = "../ravet-graph" }
+ravet-signal = { path = "../ravet-signal" }
 
 # Native boundary alone: deny is weakened only inside its private register and
 # intrinsic modules. The portable workspace unsafe-forbid is unchanged.

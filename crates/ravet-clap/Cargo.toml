@@ -23,6 +23,8 @@ clack-extensions = { workspace = true, features = ["clack-plugin", "params"] }
 
 
 [dev-dependencies]
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
 clack-host = { workspace = true, features = ["clack-plugin"] }
-ravet-instrument.workspace = true
+ravet-instrument = { path = "../ravet-instrument" }
 allocation-counter = "=0.8.1"

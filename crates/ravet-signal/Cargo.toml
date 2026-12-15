@@ -14,8 +14,10 @@ categories.workspace = true
 description = "Audio processing building blocks for RAVET"
 
 [dev-dependencies]
-ravet-foundation.workspace = true
-ravet-graph.workspace = true
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
+ravet-foundation = { path = "../ravet-foundation" }
+ravet-graph = { path = "../ravet-graph" }
 allocation-counter = "=0.8.1"
 
 [lints]

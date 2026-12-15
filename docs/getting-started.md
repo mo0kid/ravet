@@ -81,13 +81,21 @@ the bundler builds the default editor-enabled configuration.
 
 ## Depend on RAVET from another project
 
-Depend on the umbrella `ravet` crate alone, and enable components with Cargo
-features:
+Depend on the umbrella `ravet` crate alone, from crates.io, and enable
+components with Cargo features:
 
 ```toml
 [dependencies]
-ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.2.0", features = ["clap", "webview", "device"] }
+ravet = { version = "0.2", features = ["clap", "webview", "device"] }
 ```
+
+The release tag works too:
+`ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.2.0", features = [...] }`.
+All 25 library crates are on crates.io
+([decision 0317](decisions/0317-crates-io-publishing.md)). Building VST3, AU,
+AAX and LV2 bundles still needs a RAVET checkout at the same tag: the
+[bundle tool](bundle-plugin.md) and the SDK fetchers are scripts in the
+repository.
 
 `ravet::foundation`, `ravet::signal` and `ravet::surface` are always available.
 Each other component has a feature named after its crate without the `ravet-`
@@ -101,17 +109,18 @@ component: `compressed`, `flac-encode`, `mp3-encode`, `vorbis-encode`,
 `crypto`, `entitlement`, `plugin-clap`, `plugin-native`, `plugin-editor`, `plugin-standalone`, `convolution-transitions`, `au-hosting`, `vst3-catalogue`, `vst3-editor`,
 `vst3-hosted-audio`, `system-fonts`, `postscript-fonts` and the surface image
 and text features. `no_std` projects depend on `ravet-foundation` and
-`ravet-embedded` directly, from the same tag.
+`ravet-embedded` directly, at the same version.
 
-Take every RAVET crate from a single source: one tag, or one local path.
+Take every RAVET crate from a single source: crates.io, one tag, or one local
+path.
 Mixing a path with a Git source, or two revisions, builds two copies of the
 framework, and their traits and types do not match. To develop against a local
 checkout, replace the Git source with `path = "../ravet/crates/ravet"`. A
 `[patch]` redirect is not a substitute offline: Cargo still fetches the tag
 before applying it.
 
-`v0.2.0` is the latest release tag. To use unreleased changes, pin an exact
-`rev` of `main` instead. Released tags are never moved.
+`v0.2.0` is the latest release, on crates.io and as a tag. To use unreleased
+changes, pin an exact `rev` of `main` instead. Released tags are never moved.
 The repository is public, so Git dependencies need no credentials.
 
 ## Read and check the documentation

@@ -504,7 +504,7 @@ fn settings_document(
             saved.unwrap_or("null")
         )
     });
-    let theme = include_str!("../../ravet-surface/web/theme.css");
+    let theme = include_str!(concat!(env!("OUT_DIR"), "/theme.css"));
     if html
         .len()
         .checked_add(settings.len() + theme.len() + seed.len() + 15)

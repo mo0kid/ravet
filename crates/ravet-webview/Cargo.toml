@@ -18,6 +18,10 @@ postscript-fonts = ["system-fonts"]
 default = []
 system-fonts = []
 
+[dependencies]
+# Its links metadata locates the shared web view sources and theme (build.rs).
+ravet-surface.workspace = true
+
 [build-dependencies]
 cc = "=1.6.0"
 pkg-config = "=0.3.34"

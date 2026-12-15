@@ -2,11 +2,11 @@
 // The editor embeds through a GtkSocket because the Linux web backend attaches to
 // an X11 window ID; X11 (including XWayland) is therefore required. Sizes are GTK
 // logical pixels. Audio/MIDI settings persistence is handled in Rust.
-#include "../../ravet-surface/native/RavetWebView.h"
+#include "RavetWebView.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include "../../ravet-surface/native/RavetGtk.h"  // last: redirects GTK names to loaded functions
+#include "RavetGtk.h"  // last: redirects GTK names to loaded functions
 
 namespace {
 struct Host {

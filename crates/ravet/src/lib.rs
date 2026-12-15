@@ -12,11 +12,12 @@
 //!
 //! # Depending on RAVET
 //!
-//! Consumers depend on this crate alone, by release tag, and enable components
-//! through Cargo features:
+//! Consumers depend on this crate alone, from crates.io or by release tag, and
+//! enable components through Cargo features:
 //!
 //! ```toml
-//! ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.2.0", features = ["clap", "webview"] }
+//! ravet = { version = "0.2", features = ["clap", "webview"] }
+//! # or: ravet = { git = "https://github.com/mo0kid/ravet", tag = "v0.2.0", features = ["clap", "webview"] }
 //! ```
 //!
 //! [`foundation`], [`signal`] and [`surface`] are always available. Every other
@@ -26,7 +27,7 @@
 //! Component features such as `vst3-hosted-audio` or `flac-encode` pass through
 //! under their original names and enable their component. `ravet-embedded` is
 //! not included, because this crate requires `std`; `no_std` consumers depend
-//! on `ravet-foundation` and `ravet-embedded` from the same tag.
+//! on `ravet-foundation` and `ravet-embedded` at the same version.
 
 pub use ravet_foundation as foundation;
 pub use ravet_signal as signal;

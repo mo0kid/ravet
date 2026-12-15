@@ -25,9 +25,11 @@ ravet-signal = { workspace = true, optional = true }
 rtrb = "=0.4.0"
 
 [dev-dependencies]
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
 allocation-counter = "=0.8.1"
 ravet-gain = { path = "../../examples/gain" }
-ravet-signal.workspace = true
+ravet-signal = { path = "../ravet-signal" }
 
 # All graph code denies unsafe except the audited private typed storage module.
 [lints.rust]

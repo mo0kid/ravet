@@ -17,6 +17,10 @@
 //! the native accessibility companion is macOS only. [`FileDialog`] opens native
 //! open, multiple-open, save and folder dialogs. See `docs/native-editor.md`.
 #![deny(clippy::undocumented_unsafe_blocks)]
+
+// Linked only for its build metadata: build.rs finds the shared web view
+// sources and theme through ravet-surface's `links` key.
+use ravet_surface as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unsafe_code)]
 mod native;

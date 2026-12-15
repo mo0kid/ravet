@@ -20,5 +20,7 @@ unsafe_code = "deny"
 ravet-surface.workspace = true
 
 [dev-dependencies]
-ravet-surface = { workspace = true, features = ["raster", "text", "image"] }
-ravet-media.workspace = true
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
+ravet-surface = { path = "../ravet-surface", features = ["raster", "text", "image"] }
+ravet-media = { path = "../ravet-media" }

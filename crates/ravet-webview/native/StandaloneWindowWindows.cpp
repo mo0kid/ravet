@@ -2,7 +2,7 @@
 // Sizes crossing this ABI are logical points (96 DPI); the window is per-monitor
 // DPI aware and converts at its current DPI. Audio/MIDI settings persistence is
 // handled in Rust (see standalone.rs); this file only provides the menu action.
-#include "../../ravet-surface/native/RavetWebView.h"
+#include "RavetWebView.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>

@@ -34,8 +34,10 @@ workspace = true
 features = ["clack-host", "audio-ports", "state"]
 
 [dev-dependencies]
+# Path-only: packaging drops it, so published crates have no test-only
+# links to other RAVET crates (some would be cycles or unpublished examples).
 allocation-counter = "=0.8.1"
-ravet-graph.workspace = true
+ravet-graph = { path = "../ravet-graph" }
 clack-plugin.workspace = true
 clack-host = { workspace = true, features = ["clack-plugin"] }
 ravet-gain-clap = { path = "../../examples/gain-clap" }

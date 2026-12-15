@@ -403,7 +403,7 @@ Validated preparation, variable and zero-frame blocks, reset, deactivation, and 
 
 The ravet crate re-exports every component crate except ravet-embedded behind a Cargo feature named after it, and passes component features through under their own names.
 
-**Limits:** Distributed by Git tag or revision; no crates.io release. Enabling a feature does not extend a component's platform or host validation. ravet-embedded is excluded because the umbrella requires std. Mixing path and Git sources builds two incompatible copies.
+**Limits:** Published on crates.io from 0.2.0 (decision 0317), and also usable by Git tag or revision. Enabling a feature does not extend a component's platform or host validation. ravet-embedded is excluded because the umbrella requires std. Mixing path and Git sources builds two incompatible copies.
 
 **Source:** [`crates/ravet/Cargo.toml`](../crates/ravet/Cargo.toml), [`crates/ravet/src/lib.rs`](../crates/ravet/src/lib.rs).
 
@@ -5433,7 +5433,7 @@ With ravet-plugin's android feature and export_android!, any PluginExport produc
 
 Establish supported platform, architecture, toolchain, and DAW matrices, release packaging, and project templates. The 0.1.0 plan targets VST3, CLAP and LV2 on macOS, Windows and Linux, AU on macOS and AAX on macOS and Windows, distributed through immutable Git tags.
 
-**Limits:** In progress; see the release plan for met criteria. Packages are unpublished and crates.io publication is deferred. Minimum supported Rust 1.88 (CI-checked); the dated support matrix records scoped Delay host evidence and provisional Windows AAX; it is not broad platform qualification. Commercial agreement and release dependency notices remain pending.
+**Limits:** In progress; see the release plan for met criteria. The 25 library crates are on crates.io from 0.2.0 (decision 0317); bundling VST3, AU, AAX and LV2 still needs a repository checkout. Minimum supported Rust 1.88 (CI-checked); the dated support matrix records scoped Delay host evidence and provisional Windows AAX; it is not broad platform qualification. Commercial agreement and release dependency notices remain pending.
 
 **Documentation:** [`docs/releases/0.1.0.md`](../docs/releases/0.1.0.md), [`docs/decisions/0279-release-0-1-0-scope-and-distribution.md`](../docs/decisions/0279-release-0-1-0-scope-and-distribution.md), [`docs/WORK_STATUS.md`](../docs/WORK_STATUS.md), [`LICENSING.md`](../LICENSING.md), [`docs/decisions/0006-distribution-policy.md`](../docs/decisions/0006-distribution-policy.md), [`docs/support-matrix.md`](../docs/support-matrix.md).
 

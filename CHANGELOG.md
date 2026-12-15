@@ -6,6 +6,22 @@ See the [0.2.0 release notes](docs/releases/0.2.0-notes.md) and the
 [0.2.0 plan with its known limits](docs/releases/0.2.0.md); earlier:
 [0.1.0 release notes](docs/releases/0.1.0-notes.md).
 
+## Unreleased
+
+### Distribution
+
+- RAVET is on crates.io. The umbrella `ravet` crate and the 24 `ravet-*`
+  component crates are published at 0.2.0: the `v0.2.0` tag plus
+  packaging-only changes. Depend on `ravet = { version = "0.2", features =
+  [...] }`; the Git tag still works. Building VST3, AU, AAX and LV2 bundles
+  still needs a repository checkout. See
+  [decision 0317](docs/decisions/0317-crates-io-publishing.md).
+- `ravet-surface` declares `links = "ravet_surface"` and reports its `native/`
+  and `web/` directories to dependents. `ravet-webview` now depends on
+  `ravet-surface` and finds the shared web view sources through that
+  metadata instead of sibling paths. Dev-dependencies between RAVET crates
+  are path-only, so packaging drops them.
+
 ## 0.2.0 — 2026-12-14
 
 ### Breaking
