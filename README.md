@@ -1,4 +1,4 @@
-![RAVET logo](media/ravet_LOGO.svg)
+![RAVET logo](https://raw.githubusercontent.com/mo0kid/ravet/main/media/ravet_LOGO.svg)
 
 # RAVET
 
@@ -9,12 +9,12 @@ Version **0.2.0** exports one product description as CLAP, VST3, AUv2, AUv3,
 AAX and LV2 plug-ins on macOS, Windows and Linux, with MPE and MIDI 2.0 notes,
 optional f64 processing and a standalone runner on desktop and Android. It is
 on [crates.io](https://crates.io/crates/ravet): `cargo add ravet`. See the
-[release notes](docs/releases/0.2.0-notes.md), the [changelog](CHANGELOG.md) and
-the [support matrix](docs/support-matrix.md) for what is included, which hosts
+[release notes](https://github.com/mo0kid/ravet/blob/main/docs/releases/0.2.0-notes.md), the [changelog](https://github.com/mo0kid/ravet/blob/main/CHANGELOG.md) and
+the [support matrix](https://github.com/mo0kid/ravet/blob/main/docs/support-matrix.md) for what is included, which hosts
 and platforms have recorded evidence, and the limits. APIs may still change in
-0.x minor releases under the [compatibility policy](docs/compatibility.md).
+0.x minor releases under the [compatibility policy](https://github.com/mo0kid/ravet/blob/main/docs/compatibility.md).
 
-The [tempo-synced delay plug-in](docs/examples.md#tempo-synced-delay-plug-in)
+The [tempo-synced delay plug-in](https://github.com/mo0kid/ravet/blob/main/docs/examples.md#tempo-synced-delay-plug-in)
 shows a complete effect: one portable processor, a product description and a web
 editor, exported as CLAP, VST3, AUv2, AAX and LV2 through the prototype generic
 plug-in layer. The portable
@@ -22,31 +22,31 @@ mono/stereo gain processor remains the minimal reference, with sample-timed
 automation, linear smoothing and deterministic offline tests.
 A loadable CLAP gain prototype is now implemented and tested on macOS arm64.
 Reusable parameter/state primitives are implemented, with complete CLAP
-[gain/bypass recall](docs/session-state.md) and a prototype macOS
-[embedded editor](docs/native-editor.md). Additional
-[VST3](docs/vst3.md), [AUv2](docs/audio-unit.md), [AAX](docs/aax.md) and
-[LV2](docs/lv2.md) gain references and explicit [audio-device](docs/audio-devices.md)
+[gain/bypass recall](https://github.com/mo0kid/ravet/blob/main/docs/session-state.md) and a prototype macOS
+[embedded editor](https://github.com/mo0kid/ravet/blob/main/docs/native-editor.md). Additional
+[VST3](https://github.com/mo0kid/ravet/blob/main/docs/vst3.md), [AUv2](https://github.com/mo0kid/ravet/blob/main/docs/audio-unit.md), [AAX](https://github.com/mo0kid/ravet/blob/main/docs/aax.md) and
+[LV2](https://github.com/mo0kid/ravet/blob/main/docs/lv2.md) gain references and explicit [audio-device](https://github.com/mo0kid/ravet/blob/main/docs/audio-devices.md)
 adapters have scoped prototype evidence. See the catalogue for their limits and
 the broader DSP/state/file/MIDI/OSC components.
 
-Start with the [documentation index](docs/README.md) for setup, architecture,
-API reference, and the [feature catalogue](docs/FEATURES.md). Documentation is
-updated alongside implementation; [maintenance](docs/maintenance.md) describes
+Start with the [documentation index](https://github.com/mo0kid/ravet/blob/main/docs/README.md) for setup, architecture,
+API reference, and the [feature catalogue](https://github.com/mo0kid/ravet/blob/main/docs/FEATURES.md). Documentation is
+updated alongside implementation; [maintenance](https://github.com/mo0kid/ravet/blob/main/docs/maintenance.md) describes
 the registry, generation, and continuous checks.
 
 ## Editor examples
 
 Plug-in editors are ordinary HTML pages hosted in the platform web view. These
 are WebKit snapshots of the built CLAP bundles' editors on macOS, captured with
-[`ravet-editor-smoke`'s capture example](docs/native-editor.md#capture-editor-screenshots).
+[`ravet-editor-smoke`'s capture example](https://github.com/mo0kid/ravet/blob/main/docs/native-editor.md#capture-editor-screenshots).
 
 <p align="center">
-  <img src="media/screenshots/delay-editor.png" width="560" alt="RAVET Delay editor: Time, Feedback, Tone and Mix knobs, tempo-sync divisions, Sync, Ping-pong and Bypass buttons">
+  <img src="https://raw.githubusercontent.com/mo0kid/ravet/main/media/screenshots/delay-editor.png" width="560" alt="RAVET Delay editor: Time, Feedback, Tone and Mix knobs, tempo-sync divisions, Sync, Ping-pong and Bypass buttons">
 </p>
 <p align="center"><em>Tempo-synced delay (<a href="examples/delay-plugin/editor/index.html"><code>examples/delay-plugin/editor</code></a>)</em></p>
 
 <p align="center">
-  <img src="media/screenshots/gain-editor.png" width="480" alt="RAVET Gain (generic) editor: a gain slider at 1.40 x and a bypass checkbox">
+  <img src="https://raw.githubusercontent.com/mo0kid/ravet/main/media/screenshots/gain-editor.png" width="480" alt="RAVET Gain (generic) editor: a gain slider at 1.40 x and a bypass checkbox">
 </p>
 <p align="center"><em>Minimal gain editor with an asset stylesheet (<a href="examples/gain-plugin/editor/index.html"><code>examples/gain-plugin/editor</code></a>)</em></p>
 
@@ -61,8 +61,8 @@ This builds an ad hoc signed `RAVET Delay.clap` into Cargo's target directory
 on macOS and checks it in the development smoke host. It is not installed into a
 plug-in folder. Copy it to `~/Library/Audio/Plug-Ins/CLAP` to try it in a CLAP
 host. Named-host Delay runs and their limits are recorded in the
-[support matrix](docs/support-matrix.md). Its source is in
-[`examples/delay-plugin`](examples/delay-plugin/src/lib.rs).
+[support matrix](https://github.com/mo0kid/ravet/blob/main/docs/support-matrix.md). Its source is in
+[`examples/delay-plugin`](https://github.com/mo0kid/ravet/blob/main/examples/delay-plugin/src/lib.rs).
 
 ## Run the minimal example
 
@@ -75,11 +75,11 @@ cargo run -p ravet-gain
 This runs an eight-frame stereo fixture, applies gain events at frames 0 and 4,
 checks both channels against known outputs, and prints the result. It does not
 open an audio device. The reusable processor is in
-[`examples/gain/src/lib.rs`](examples/gain/src/lib.rs). The CLAP adapter uses the
+[`examples/gain/src/lib.rs`](https://github.com/mo0kid/ravet/blob/main/examples/gain/src/lib.rs). The CLAP adapter uses the
 same `Processor` implementation as the explicit device adapters.
 
 For MIDI synth and effect WAV renders, MPE expression and MIDI 2.0 packet
-walkthroughs, see [Small examples](docs/examples.md).
+walkthroughs, see [Small examples](https://github.com/mo0kid/ravet/blob/main/docs/examples.md).
 
 ## Build and exercise the CLAP plug-in
 
@@ -93,7 +93,7 @@ Cargo's target directory. On macOS it creates an ad hoc signed `.clap` bundle.
 `--profile debug` selects a debug build. It does not install the plug-in into a
 system or user plug-in folder. The printed path reflects `CARGO_TARGET_DIR`.
 Delay packaging and host runs on Windows/Linux are recorded in the
-[support matrix](docs/support-matrix.md); generic editors remain macOS-only.
+[support matrix](https://github.com/mo0kid/ravet/blob/main/docs/support-matrix.md); generic editors remain macOS-only.
 
 The smoke host loads the built bundle and checks mono/stereo ports, gain
 parameter metadata/text, sample-timed automation, inactive/active parameter
@@ -107,22 +107,22 @@ clap-validator validate "target/clap/release/RAVET Gain.clap"
 ```
 
 Current validator, audio smoke-host and native editor probe evidence is recorded
-in [work status](docs/WORK_STATUS.md). Native editor checks use a Cocoa main loop
+in [work status](https://github.com/mo0kid/ravet/blob/main/docs/WORK_STATUS.md). Native editor checks use a Cocoa main loop
 and do not establish DAW compatibility. See the
-[CLAP backend decision](docs/decisions/0002-clap-backend.md) for adapter limits.
+[CLAP backend decision](https://github.com/mo0kid/ravet/blob/main/docs/decisions/0002-clap-backend.md) for adapter limits.
 
 ## Project creation
 
-[RAVET Foundry](docs/foundry.md) creates and builds independent offline, application
+[RAVET Foundry](https://github.com/mo0kid/ravet/blob/main/docs/foundry.md) creates and builds independent offline, application
 and effect/instrument plug-in projects using the RAVET UI. The guide includes
 source-build instructions for Foundry on macOS, Windows and Linux, and validation
 limits for generated targets.
 
 ## Workspace
 
-The [generated package list](docs/FEATURES.md#workspace-packages) follows Cargo
-workspace manifests. See [architecture](docs/architecture.md) for crate boundaries
-and [feature status](docs/FEATURES.md) for implementation scope.
+The [generated package list](https://github.com/mo0kid/ravet/blob/main/docs/FEATURES.md#workspace-packages) follows Cargo
+workspace manifests. See [architecture](https://github.com/mo0kid/ravet/blob/main/docs/architecture.md) for crate boundaries
+and [feature status](https://github.com/mo0kid/ravet/blob/main/docs/FEATURES.md) for implementation scope.
 
 Portable processing stays independent of host, device and editor backends;
 optional codecs and drawing/text backends have their own dependencies and notices.
@@ -156,7 +156,7 @@ events are ignored by gain. Default smoothing is 5 ms. Set it to zero with
 frame across both channels and preserves output when block partitions change.
 
 See the executable API example in the gain crate's Rust documentation and the
-[processing decision](docs/decisions/0001-portable-processing.md) for lifecycle,
+[processing decision](https://github.com/mo0kid/ravet/blob/main/docs/decisions/0001-portable-processing.md) for lifecycle,
 reset, event, and failure semantics. Public APIs are provisional.
 
 ## Development checks
@@ -170,8 +170,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-See [Contributing](CONTRIBUTING.md) for documentation updates and checks appropriate
-to a change. The [documentation workflow](.github/workflows/documentation.yml)
+See [Contributing](https://github.com/mo0kid/ravet/blob/main/CONTRIBUTING.md) for documentation updates and checks appropriate
+to a change. The [documentation workflow](https://github.com/mo0kid/ravet/blob/main/.github/workflows/documentation.yml)
 checks the catalogue and builds API reference artifacts when pushed to GitHub.
 
 The allocation tests measure only the processing thread, including repeated
@@ -184,7 +184,7 @@ preparation and assertions happen outside measured callbacks.
 
 Tested development environment: Rust/Cargo 1.99.0 on macOS 27.0.1, arm64.
 This is an observed toolchain; the declared minimum Rust version is 1.88.
-The [support matrix](docs/support-matrix.md) separates actual Delay host runs
+The [support matrix](https://github.com/mo0kid/ravet/blob/main/docs/support-matrix.md) separates actual Delay host runs
 from format validators on macOS arm64, Windows 11 x64 and Arch Linux x86_64.
 A silent UMC1820 output
 probe exercised standalone callbacks; audible output and deadlines remain
@@ -193,12 +193,12 @@ Offline tests do not establish real-time deadlines.
 
 ## Project direction
 
-[Work status](docs/WORK_STATUS.md) records the implementation and next work.
-The [architecture guide](docs/architecture.md) and
-[decision records](docs/decisions/README.md) describe the design and its reasons.
+[Work status](https://github.com/mo0kid/ravet/blob/main/docs/WORK_STATUS.md) records the implementation and next work.
+The [architecture guide](https://github.com/mo0kid/ravet/blob/main/docs/architecture.md) and
+[decision records](https://github.com/mo0kid/ravet/blob/main/docs/decisions/README.md) describe the design and its reasons.
 
 Extended processing, MIDI short messages and standalone output have scoped
-implementations and validation. The [feature catalogue](docs/FEATURES.md)
+implementations and validation. The [feature catalogue](https://github.com/mo0kid/ravet/blob/main/docs/FEATURES.md)
 separates these capabilities from planned integrations. VST2 is outside the
 project's scope. Packages remain unpublished.
 
@@ -206,7 +206,7 @@ project's scope. Packages remain unpublished.
 ## Licensing
 
 RAVET uses **GPLv3 plus separate commercial licensing**. The repository's
-open-source edition is `GPL-3.0-only`; see [LICENSE](LICENSE).
+open-source edition is `GPL-3.0-only`; see [LICENSE](https://github.com/mo0kid/ravet/blob/main/LICENSE).
 
 Commercial licences for proprietary distribution are available at
 <https://djwaudio.co/ravet/licences/>: **Starter: free** (company revenue up to
@@ -219,7 +219,7 @@ royalties. Commercial rights come from an accepted Order under the RAVET
 Commercial Licence Agreement; this README grants none. These thresholds do not
 restrict GPL-compliant use.
 
-See [LICENSING.md](LICENSING.md) for the commercial policy, how an Order works,
+See [LICENSING.md](https://github.com/mo0kid/ravet/blob/main/LICENSING.md) for the commercial policy, how an Order works,
 and contribution and dependency requirements.
 
-Run the [live documentation portal](docs/documentation-site.md) for searchable guides, feature limits and the workspace API reference.
+Run the [live documentation portal](https://github.com/mo0kid/ravet/blob/main/docs/documentation-site.md) for searchable guides, feature limits and the workspace API reference.
