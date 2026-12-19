@@ -5463,7 +5463,7 @@ Extend formats, mobile/UI, graph, DSP/codec and application facilities beyond th
 
 Support Celemony ARA document controllers alongside real-time processing in the formats that carry ARA.
 
-**Limits:** Deferred to 0.3.0 by owner decision; nothing is implemented. Requires a decision record, a pinned vendor SDK fetcher and named-host evidence.
+**Limits:** Planned for 0.3.0 by owner decision: the plug-in side only, in the VST3 and AUv2 exports; no ARA hosting, CLAP or AAX. Nothing is implemented. Requires a decision record, a pinned vendor SDK fetcher and named-host evidence.
 
 **Documentation:** [`docs/releases/0.2.0.md`](../docs/releases/0.2.0.md).
 

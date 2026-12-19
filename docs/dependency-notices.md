@@ -89,6 +89,14 @@ toolchain's `share/doc/rust/COPYRIGHT-library.html` (installed with the
 | Microsoft C runtime and Windows SDK import libraries | Windows builds (CRT linked statically) | Microsoft's terms, accepted when cargo-xwin downloads them; see [the Windows C runtime](#the-windows-c-runtime) | No file required |
 | glibc, libgcc_s, libstdc++ | Linux builds | System libraries, dynamically linked (glibc LGPL-2.1+; GCC Runtime Library Exception) | No |
 
+SDK licences cover code, not names or logos. VST is a trademark of Steinberg
+Media Technologies GmbH, and the VST3 SDK's MIT licence grants no right to the
+VST name or logo. A product that shows the VST logo or uses the name in its
+marketing follows Steinberg's VST usage guidelines, published with the SDK
+documentation on Steinberg's developer portal. The same applies to other
+vendors' format names and logos (Audio Unit, AAX). RAVET's notices do not
+cover them.
+
 A Windows or Linux product that enables the `editor` feature (plug-in editors
 open on all three platforms), or any standalone application built on
 `StandaloneWindow`, links `ravet-webview` and with it the WebView2 or WebKitGTK

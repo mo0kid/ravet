@@ -15,6 +15,8 @@ track which capabilities are ready to use. Public Rust APIs remain provisional.
 | [0.1.0 release notes](releases/0.1.0-notes.md) | Highlights, limits and upgrade steps |
 | [0.2.0 release notes](releases/0.2.0-notes.md) | Highlights, upgrade steps and known limits |
 | [0.2.0 release plan](releases/0.2.0.md) | Criteria as released, known limits, and what moved to 0.3.0 |
+| [0.3.0 release plan](releases/0.3.0.md) | Draft plan: ARA, iOS, prototype promotion, MIDI latency, bundle tool, AAX presets, installers, ASIO, microtuning, editor hot reload |
+| [0.4.0 release plan](releases/0.4.0.md) | Outline: a native UI option alongside the web view |
 | [Changelog](../CHANGELOG.md) | User-facing changes since 0.0.1 |
 | [Support matrix](support-matrix.md) | Dated named-host evidence, validators and provisional platforms |
 | [Build and bundle plug-ins](bundle-plugin.md) | One product build, selected format bundles, SDK settings, signing hooks and validation |
