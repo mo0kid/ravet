@@ -19,7 +19,7 @@ from ravet_version import write_version
 
 EXCLUDED = {'WORK_STATUS.md', 'publication.md', 'documentation-site.md', 'README.md'}
 GROUPS = {
-    'Getting started':['introduction','getting-started','project-starters','architecture','FEATURES','examples'],
+    'Getting started':['introduction','getting-started','product-rules','project-starters','architecture','FEATURES','examples'],
     'Processing & events':['extended-processing','parameters','parameter-attachments','editor-control','control-data'],
     'DSP':['signal-processing','audio-graphs'],
     'Instruments & MIDI':['midi','core-midi-ump','osc','sine-clap','sidechain-clap'],

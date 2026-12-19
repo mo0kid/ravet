@@ -25,6 +25,7 @@ track which capabilities are ready to use. Public Rust APIs remain provisional.
 | [Versioning and compatibility](compatibility.md) | API, state and identity guarantees between releases |
 | [Dependency notices](dependency-notices.md) | Licences of the plug-in export graph and the notices each bundle ships |
 | [Getting started](getting-started.md) | Requirements, offline example, CLAP bundle, and local API documentation |
+| [Rules for building a product](product-rules.md) | The rules a plug-in or app built on RAVET must follow: structure, real-time, identities, editors, bundling, testing |
 | [Small examples](examples.md) | MIDI synth, effect plug-in, MPE expression and MIDI 2.0 walkthroughs |
 | [Embedded projects](embedded-projects.md) | no_std STM32 processing, native Arduino C++ subset and Pi Linux starters |
 | [RAVET Foundry](foundry.md) | Graphical project creation, saved settings, builds and platform source-build instructions |
