@@ -154,7 +154,7 @@ def build_docs(source, output, write_page, api_dir=None):
     home_soup.h1.clear()
     home_soup.h1.string='RAVET documentation.'
     home=str(home_soup)
-    home+=f'<h2>Documentation reference</h2><p>Browse <a href="/ravet/docs/api/">the API reference</a> for types, function signatures and examples, or <a href="/ravet/docs/tutorials/">the tutorial index</a> for complete source walkthroughs.</p><p class="doc-meta">This snapshot contains {len(reference["pages"])} API pages, {method_count} indexed methods and {lines:,} tutorial source lines across {len(tutorials)} files. Repository access currently requires permission.</p>'
+    home+=f'<h2>Documentation reference</h2><p>Browse <a href="/ravet/docs/api/">the API reference</a> for types, function signatures and examples, or <a href="/ravet/docs/tutorials/">the tutorial index</a> for complete source walkthroughs.</p><p class="doc-meta">This snapshot contains {len(reference["pages"])} API pages, {method_count} indexed methods and {lines:,} tutorial source lines across {len(tutorials)} files.</p>'
     add('docs/index.html','RAVET documentation',home,'home')
     counts=Counter(item['kind'] for item in records)
     navigation=navigation_tree()
