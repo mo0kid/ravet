@@ -20,7 +20,8 @@ also links to the existing CLAP exports.
 
 Run the commands below from the workspace root. CLAP bundling and dynamic loading
 have been exercised on macOS arm64. Windows and Linux packaging paths exist,
-but are not verified platform support. The project has no published packages.
+but are not verified platform support. The libraries are published on crates.io; see
+[depending on RAVET](#depend-on-ravet-from-another-project).
 
 ## Run portable processing
 
